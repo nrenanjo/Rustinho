@@ -46,15 +46,16 @@ Painel {
             Text {
                 text: dialogo.mensagem
                 textFormat: Text.PlainText
-                color: Tema.tinta
+                color: Tema.tintaNo(palette.window)
                 font: Tema.letra.corpo
-                wrapMode: Text.WordWrap
+                wrapMode: Text.Wrap
                 lineHeight: 1.15
                 Layout.fillWidth: true
             }
         }
         // O principal fica por último, no canto; se os dois não couberem lado a lado, ele fica em cima.
         Flow {
+            id: acoes
             spacing: 10
             layoutDirection: Qt.RightToLeft
             Layout.fillWidth: true
@@ -91,7 +92,11 @@ Painel {
 
     // Cada pergunta nova escolhe o foco outra vez, também a que chega com a janelinha já aberta (o onOpened não volta): o
     // foco da pergunta que saiu não pode ficar no botão, ou o Enter confirmaria uma de perigo.
-    onOpened: dialogo.escolherFoco()
+    onOpened: {
+        // Sem animação, o primeiro clique pode chegar antes do próximo quadro.
+        acoes.forceLayout()
+        dialogo.escolherFoco()
+    }
     // Com outra janelinha por cima (a senha do gerente), o foco é dela: o desta espera ele voltar.
     property bool focoEspera: false
     onActiveFocusChanged: if (dialogo.focoEspera && dialogo.activeFocus) dialogo.refazerFoco()
@@ -113,7 +118,15 @@ Painel {
 
     function perguntar(titulo, mensagem, textoBotao, funcao, tipo, enterConfirma) {
         prepararPergunta(titulo, mensagem, textoBotao, funcao, tipo, enterConfirma)
+        mostrarPergunta()
+    }
+
+    // Uma troca com o painel aberto não dispara onOpened outra vez.
+    // Posicionar os botões depois de preencher os dois textos, antes do primeiro clique.
+    function mostrarPergunta() {
         dialogo.open()
+        if (dialogo.opened)
+            acoes.forceLayout()
     }
 
     // Uma pergunta nova toma o lugar desta ainda aberta (o fim de uma operação que pergunta algo). `anterior` é a
@@ -146,6 +159,6 @@ Painel {
         prepararPergunta(titulo, mensagem, "Descartar", aoDescartar, "perigo", false)
         dialogo.textoOutro = "Anotar"
         dialogo.aoOutro = aoAnotar
-        dialogo.open()
+        mostrarPergunta()
     }
 }

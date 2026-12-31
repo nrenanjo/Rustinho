@@ -27,6 +27,105 @@ pub struct GtinFicha {
     pub origem: String,
 }
 
+pub(crate) fn proprio(origem: &str) -> bool {
+    matches!(origem, "cBarra" | "cBarraTrib")
+}
+
+// O texto exato pode coincidir independentemente da origem. A chave de 14
+// posições só cruza dois GTINs. Os prefixos separam esses dois tipos de busca.
+pub(crate) fn chaves(codigo: &str, origem: &str) -> Vec<String> {
+    let mut r = vec![format!("t:{codigo}")];
+    if !proprio(origem) && gtin::gtin_valido(codigo) {
+        r.push(format!("g:{}", gtin::chave(codigo)));
+    }
+    r
+}
+
+impl GtinFicha {
+    pub(crate) fn chaves(&self) -> Vec<String> {
+        chaves(&self.gtin, &self.origem)
+    }
+
+    pub(crate) fn valido(&self) -> bool {
+        !proprio(&self.origem) && gtin::gtin_valido(&self.gtin)
+    }
+}
+
+pub(crate) fn pode_ser_principal(codigo: &str, lista: &[GtinFicha]) -> bool {
+    gtin::gtin_valido(codigo)
+        && (!lista.iter().any(|g| g.gtin == codigo && proprio(&g.origem))
+            || lista.iter().any(|g| g.gtin == codigo && !proprio(&g.origem)))
+}
+
+// A retirada vale só nesta peça. Na auditoria que já viaja, guarde os códigos
+// como dados, sem depender da frase do histórico ou do relógio dos caixas.
+#[derive(Default)]
+pub(crate) struct Retiradas {
+    gtins: Vec<String>,
+    proprios: Vec<String>,
+}
+
+impl Retiradas {
+    pub(crate) fn incluir(&mut self, codigo: &str, como_gtin: bool) {
+        let lista = if como_gtin { &mut self.gtins } else { &mut self.proprios };
+        if !lista.iter().any(|c| c == codigo) {
+            lista.push(codigo.to_string());
+        }
+    }
+
+    pub(crate) fn vazias(&self) -> bool {
+        self.gtins.is_empty() && self.proprios.is_empty()
+    }
+
+    pub(crate) fn contem(&self, codigo: &str, origem: &str) -> bool {
+        self.proprios.iter().any(|c| c == codigo)
+            || self.gtins.iter().any(|c| c == codigo || (!proprio(origem) && gtin::chave(c) == gtin::chave(codigo)))
+    }
+
+    pub(crate) fn ler(conn: &Connection, id: &str) -> Resultado<Self> {
+        let mut consulta = conn.prepare_cached(
+            "SELECT acao, detalhes FROM auditoria WHERE entidade='produto' AND entidade_id=?1
+               AND acao IN ('produto.retirar_gtin', 'produto.retirar_barras')",
+        )?;
+        let mut linhas = consulta.query([id])?;
+        let mut r = Self::default();
+        while let Some(linha) = linhas.next()? {
+            let gtin = linha.get::<_, String>(0)? == "produto.retirar_gtin";
+            for codigo in serde_json::from_str::<Vec<String>>(&linha.get::<_, String>(1)?)? {
+                r.incluir(&codigo, gtin);
+            }
+        }
+        Ok(r)
+    }
+
+    pub(crate) fn registrar(&self, conn: &Connection, id: &str, disp: &str, usuario: &str) -> Resultado<()> {
+        for (acao, lista) in [("produto.retirar_gtin", &self.gtins), ("produto.retirar_barras", &self.proprios)] {
+            if !lista.is_empty() {
+                crate::auditoria::registrar(conn, disp, Some(usuario), acao, "produto", id, lista)?;
+            }
+        }
+        self.desligar(conn, id)
+    }
+
+    // Dois caixas podem ter gravado o mesmo código com ids diferentes.
+    // A digitação posterior no campo principal pode devolver o código à peça.
+    pub(crate) fn desligar(&self, conn: &Connection, id: &str) -> Resultado<()> {
+        for (lista, gtin) in [(&self.gtins, true), (&self.proprios, false)] {
+            for codigo in lista {
+                conn.prepare_cached(
+                    "DELETE FROM produto_gtin WHERE produto_id=?1
+                       AND (gtin=?2 OR (?3 AND origem NOT IN ('cBarra','cBarraTrib')
+                            AND gtin IN (SELECT value FROM json_each(rustinho_formas_gtin(?2)))))
+                       AND NOT (origem='manual' AND EXISTS
+                           (SELECT 1 FROM produto WHERE id=?1 AND codigo_barras=produto_gtin.gtin))",
+                )?
+                .execute(params![id, codigo, gtin])?;
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Grava os GTINs da ficha da peça (`produtos::salvar`), na ordem da ficha. O
 /// que já existe com o mesmo tipo e a mesma origem fica como está.
 pub fn registrar_gtins_da_ficha(
@@ -46,6 +145,26 @@ pub fn registrar_gtins_da_ficha(
     Ok(())
 }
 
+/// A prévia e a gravação devem concordar inclusive quando a nota tem
+/// o mesmo GTIN em campos diferentes, como comercial e tributável.
+pub(crate) fn grafia_da_mesma_origem(
+    conn: &Connection,
+    produto_id: &str,
+    codigo: &str,
+    tipo: &str,
+    origem: &str,
+) -> Resultado<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT gtin FROM produto_gtin WHERE produto_id=?1 AND tipo=?2 AND origem=?3
+           AND gtin IN (SELECT value FROM json_each(CASE WHEN ?5 THEN json_array(?4) ELSE rustinho_formas_gtin(?4) END))
+          ORDER BY ordem, gtin LIMIT 1",
+            params![produto_id, tipo, origem, codigo, proprio(origem)],
+            |l| l.get(0),
+        )
+        .optional()?)
+}
+
 /// Grava os GTINs / códigos de barras vindos do XML (`cEAN`, `cEANTrib`,
 /// `cBarra`, `cBarraTrib`) para `produto_id`, diferenciando comercial e
 /// tributável e preservando a origem, sem sobrescrever identificadores que já
@@ -61,6 +180,7 @@ pub fn registrar_gtins_xml(conn: &Connection, produto_id: &str, gtins: &[GtinFic
     let mut gravados = 0usize;
     let mut primeiro_valido_comercial = String::new();
     let mut primeiro_valido_qualquer = String::new();
+    let retiradas = Retiradas::ler(conn, produto_id)?;
     let ordem_base: i64 = conn
         .query_row("SELECT COALESCE(MAX(ordem), -1) + 1 FROM produto_gtin WHERE produto_id = ?1", [produto_id], |l| {
             l.get(0)
@@ -69,13 +189,13 @@ pub fn registrar_gtins_xml(conn: &Connection, produto_id: &str, gtins: &[GtinFic
 
     for (idx, g) in gtins.iter().enumerate() {
         let Some((codigo_valido, tipo, origem)) = codigo_do_xml(g) else { continue };
-        let de_outra: bool = conn
-            .query_row(SQL_GTIN_DE_OUTRA_PECA, params![produto_id, codigo_valido], |_| Ok(true))
-            .optional()?
-            .unwrap_or(false);
-        if de_outra {
+        if retiradas.contem(&codigo_valido, origem) || codigo_de_outra(conn, produto_id, &codigo_valido, origem)? {
             continue;
         }
+        // Respeitar o tipo e a origem. Uma nova grafia do mesmo GTIN não
+        // acrescenta outra linha nem muda a grafia existente.
+        let codigo_valido =
+            grafia_da_mesma_origem(conn, produto_id, &codigo_valido, tipo, origem)?.unwrap_or(codigo_valido);
         let n = conn.execute(
             "insert into produto_gtin (id, produto_id, gtin, tipo, origem, ordem, criado_em)
              values (?1, ?2, ?3, ?4, ?5, ?6, ?7)
@@ -85,7 +205,7 @@ pub fn registrar_gtins_xml(conn: &Connection, produto_id: &str, gtins: &[GtinFic
         if n > 0 {
             gravados += n;
         }
-        if gtin::gtin_valido(&codigo_valido) {
+        if !proprio(origem) && gtin::gtin_valido(&codigo_valido) {
             if tipo == "comercial" && primeiro_valido_comercial.is_empty() {
                 primeiro_valido_comercial = codigo_valido.clone();
             }
@@ -243,8 +363,8 @@ pub(crate) fn situacao_do_fornecedor(
 }
 
 /// R12: o texto da chave em disputa (ficha, troca de código).
-pub const TEXTO_EM_DISPUTA: &str = "dois caixas sem rede ligaram este código a peças diferentes. O gerente escolhe \
-     qual vale em Simultaneidade › Duplicatas › Diferenças entre caixas; até lá, este código não muda nem liga sozinho.";
+pub const TEXTO_EM_DISPUTA: &str = "dois caixas sem rede ligaram este código a peças diferentes. Escolha \
+     qual vale em Assistente de XML › Duplicatas › Diferenças entre caixas. Até lá, este código não muda nem liga sozinho.";
 
 /// Liga o código que o fornecedor usa a uma peça (`produto_fornecedor`), pela
 /// forma compacta do código (os zeros à esquerda ficam). O código é guardado
@@ -263,6 +383,7 @@ pub fn vincular_fornecedor(
     if compacto.is_empty() {
         return Ok(false);
     }
+    crate::cadastros::fornecedor::conferir_selecao_fornecedor(conn, fornecedor_id, "fornecedorId")?;
     // R12: chave em disputa efetiva: não grava (o lançar segue sem ligar, só desta vez).
     if fornecedor_em_disputa(conn, fornecedor_id, &compacto)?.is_some() {
         return Ok(false);
@@ -317,6 +438,8 @@ pub struct TrocaCodigoFornecedor {
     pub fornecedor_id: String,
     pub fornecedor: String,
     pub antes: String,
+    pub linha: usize,
+    pub retirar: bool,
     antes_compacto: String,
     pub codigo: String,
     compacto: String,
@@ -325,12 +448,18 @@ pub struct TrocaCodigoFornecedor {
 impl TrocaCodigoFornecedor {
     /// A frase do histórico da peça.
     pub fn detalhe(&self) -> String {
+        if self.retirar {
+            return format!("Retirou o código {} do fornecedor {}", self.antes, self.fornecedor);
+        }
+        if self.antes.is_empty() {
+            return format!("Código no fornecedor {}: {}", self.fornecedor, self.codigo);
+        }
         format!("Código no fornecedor {}: {} → {}", self.fornecedor, self.antes, self.codigo)
     }
 }
 
-/// Confere as linhas de "Código nos fornecedores" da ficha antes de gravar qualquer coisa. Só o código muda: o
-/// fornecedor, a peça e o fator ficam, e nada vai para o código original nem vem dele. Linha igual à que a tela
+/// Sem código anterior, é uma ligação nova. Na correção só o código muda: o fornecedor, a peça e o fator
+/// ficam, e nada vai para o código original nem vem dele. Linha igual à que a tela
 /// abriu não é trocada (nem a que o campo cortou em 60 caracteres). Recusa (com a linha, `codigosFornecedor.<n>`):
 /// código vazio, sem letras nem números ou comprido demais, a ligação que não está mais nesta peça (outro caixa mudou
 /// com a tela aberta), a mesma ligação em duas linhas, o código que já é de outra peça nesse fornecedor, o que esta
@@ -340,6 +469,7 @@ pub fn conferir_codigos_fornecedor(
     conn: &Connection,
     produto_id: &str,
     linhas: &[LinhaCodigoFornecedor],
+    retiradas: &[(usize, String)],
 ) -> Resultado<Vec<TrocaCodigoFornecedor>> {
     // A linha não mudou: igual à que a tela abriu, ou o mesmo código cortado em 60 caracteres pelo campo (um código
     // gravado mais comprido não é cortado em silêncio: B-6 da revisão do Fable).
@@ -358,15 +488,25 @@ pub fn conferir_codigos_fornecedor(
     let mut trocas: Vec<TrocaCodigoFornecedor> = Vec::new();
     for (i, l) in linhas.iter().enumerate() {
         let campo = format!("codigosFornecedor.{i}");
-        if !mudou(l) {
+        let nova = l.antes.is_empty();
+        let retirar = retiradas.iter().any(|(linha, _)| *linha == i);
+        if retirar && nova {
+            return Err(Erro::campo(&campo, "Só é possível retirar um código já salvo."));
+        }
+        if !retirar && !mudou(l) && (!nova || l.fornecedor_id.is_empty()) {
             continue;
         }
-        let codigo = texto::limpar(&l.codigo);
+        if nova && l.fornecedor_id.is_empty() {
+            return Err(Erro::campo(&format!("{campo}.nome"), "Digite o nome do fornecedor."));
+        }
+        crate::cadastros::fornecedor::conferir_selecao_fornecedor(conn, &l.fornecedor_id, &campo)?;
+        // A lixeira atua sobre o código aberto, mesmo se a pessoa começou uma correção antes de desistir dele.
+        let codigo = if retirar { l.antes.clone() } else { texto::limpar(&l.codigo) };
         let fornecedor: String = conn
             .query_row("SELECT nome FROM pessoa WHERE id = ?1", [&l.fornecedor_id], |r| r.get(0))
             .optional()?
             .unwrap_or_else(|| "um fornecedor sem cadastro".into());
-        if texto::tamanho(&codigo) > 60 {
+        if !retirar && texto::tamanho(&codigo) > 60 {
             return Err(Erro::campo(&campo, "Código no fornecedor: use no máximo 60 caracteres."));
         }
         let compacto = texto::compactar(&codigo);
@@ -378,7 +518,7 @@ pub fn conferir_codigos_fornecedor(
         }
         let antes_compacto = texto::compactar(&l.antes);
         // A mesma ligação em duas linhas (a tela não manda assim): recusa com texto, e não o erro do banco (O-4).
-        if trocas.iter().any(|t| t.fornecedor_id == l.fornecedor_id && t.antes_compacto == antes_compacto) {
+        if !nova && trocas.iter().any(|t| t.fornecedor_id == l.fornecedor_id && t.antes_compacto == antes_compacto) {
             return Err(Erro::campo(
                 &campo,
                 format!("O código {} de {fornecedor} veio em duas linhas. Abra a peça de novo.", l.antes),
@@ -386,22 +526,30 @@ pub fn conferir_codigos_fornecedor(
         }
         // R12: a ficha avisa e não grava a chave em disputa efetiva.
         for chave in [&antes_compacto, &compacto] {
-            if fornecedor_em_disputa(conn, &l.fornecedor_id, chave)?.is_some() {
+            if !chave.is_empty() && fornecedor_em_disputa(conn, &l.fornecedor_id, chave)?.is_some() {
                 return Err(Erro::campo(&campo, format!("O código de {fornecedor}: {TEXTO_EM_DISPUTA}")));
             }
         }
-        let ligada: Option<String> = conn
-            .query_row(
-                "SELECT produto_id FROM produto_fornecedor WHERE fornecedor_id = ?1 AND codigo_compacto = ?2",
-                params![l.fornecedor_id, antes_compacto],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if ligada.as_deref() != Some(produto_id) {
-            return Err(Erro::campo(
-                &campo,
-                format!("O código {} de {fornecedor} não está mais nesta peça. Abra a peça de novo.", l.antes),
-            ));
+        if !nova {
+            let ligada: Option<String> = conn
+                .query_row(
+                    "SELECT produto_id FROM produto_fornecedor WHERE fornecedor_id = ?1 AND codigo_compacto = ?2",
+                    params![l.fornecedor_id, antes_compacto],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if ligada.as_deref() != Some(produto_id) {
+                if retirar {
+                    return Err(Erro::campo(
+                        &campo,
+                        "A ligação mudou em outro caixa. Abra a peça de novo para conferir.",
+                    ));
+                }
+                return Err(Erro::campo(
+                    &campo,
+                    format!("O código {} de {fornecedor} não está mais nesta peça. Abra a peça de novo.", l.antes),
+                ));
+            }
         }
         if compacto != antes_compacto {
             // LEFT JOIN: a ligação de uma peça que ainda não chegou pela troca de dados também conta (O-4).
@@ -439,6 +587,8 @@ pub fn conferir_codigos_fornecedor(
             }
         }
         trocas.push(TrocaCodigoFornecedor {
+            linha: i,
+            retirar,
             fornecedor_id: l.fornecedor_id.clone(),
             fornecedor,
             antes: l.antes.clone(),
@@ -535,7 +685,6 @@ pub fn definir_codigo_interno(
     id: &str,
     codigo: &str,
     (busca, codigos): &(String, String),
-    _agora: &str,
     dispositivo: &str,
 ) -> Resultado<bool> {
     let n = conn.execute(
@@ -728,28 +877,46 @@ pub(crate) fn por_quantidade(mut achados: Vec<String>) -> BuscaId {
 /// o SQLite só o usa se a consulta também disser `codigo_barras <> ''`; com o
 /// `OR EXISTS` de antes, lia a tabela de peças inteira a cada código. Mesmo
 /// resultado para código não vazio (o único que os chamadores mandam).
-pub(crate) const SQL_PECAS_PELO_GTIN: &str = "SELECT id FROM produto WHERE codigo_barras = ?1 AND codigo_barras <> ''
-     UNION SELECT produto_id FROM produto_gtin WHERE gtin = ?1
+pub(crate) const SQL_PECAS_PELO_GTIN: &str = "WITH formas AS (SELECT value FROM json_each(rustinho_formas_gtin(?1)))
+     SELECT id FROM produto WHERE codigo_barras IN formas AND codigo_barras <> ''
+     UNION SELECT produto_id FROM produto_gtin WHERE gtin IN formas
+       AND (gtin=?1 OR origem NOT IN ('cBarra','cBarraTrib'))
      ORDER BY 1";
 
 /// N07: há outra peça (que não ?1) com este código ?2, no código de barras ou
 /// num GTIN? Cada metade pelo seu índice (veja `SQL_PECAS_PELO_GTIN`).
-pub(crate) const SQL_GTIN_DE_OUTRA_PECA: &str =
-    "SELECT 1 FROM produto WHERE id <> ?1 AND codigo_barras = ?2 AND codigo_barras <> ''
-     UNION ALL SELECT 1 FROM produto_gtin WHERE produto_id <> ?1 AND gtin = ?2
+pub(crate) const SQL_GTIN_DE_OUTRA_PECA: &str = "WITH formas AS (SELECT value FROM json_each(rustinho_formas_gtin(?2)))
+     SELECT 1 FROM produto WHERE id <> ?1 AND codigo_barras IN formas AND codigo_barras <> ''
+     UNION ALL SELECT 1 FROM produto_gtin WHERE produto_id <> ?1 AND gtin IN formas
+       AND (gtin=?2 OR origem NOT IN ('cBarra','cBarraTrib'))
      LIMIT 1";
+
+const SQL_PROPRIO: &str = "SELECT id FROM produto WHERE codigo_barras=?1 AND codigo_barras <> ''
+     UNION SELECT produto_id FROM produto_gtin WHERE gtin=?1 ORDER BY 1";
+
+pub(crate) fn ids_com_codigo(conn: &Connection, codigo: &str, origem: &str) -> Resultado<Vec<String>> {
+    let sql = if proprio(origem) { SQL_PROPRIO } else { SQL_PECAS_PELO_GTIN };
+    let mut stmt = conn.prepare_cached(sql)?;
+    let ids = stmt.query_map([codigo], |l| l.get(0))?.collect::<Result<_, _>>()?;
+    Ok(ids)
+}
+
+pub(crate) fn codigo_de_outra(conn: &Connection, id: &str, codigo: &str, origem: &str) -> Resultado<bool> {
+    if proprio(origem) {
+        return Ok(ids_com_codigo(conn, codigo, origem)?.iter().any(|p| p != id));
+    }
+    Ok(conn.query_row(SQL_GTIN_DE_OUTRA_PECA, params![id, codigo], |_| Ok(true)).optional()?.unwrap_or(false))
+}
 
 /// As peças que têm algum destes códigos como código de barras principal ou
 /// como GTIN, sem repetir, na ordem em que aparecem.
-pub(crate) fn pecas_pelos_gtins(conn: &Connection, codigos: &[String]) -> Resultado<BuscaId> {
+pub(crate) fn pecas_pelos_gtins(conn: &Connection, codigos: &[GtinFicha]) -> Resultado<BuscaId> {
     let mut achados: Vec<String> = Vec::new();
-    let mut stmt = conn.prepare_cached(SQL_PECAS_PELO_GTIN)?;
     for cod in codigos {
-        if cod.is_empty() {
+        if cod.gtin.is_empty() {
             continue;
         }
-        let linhas: Vec<String> = stmt.query_map([cod], |l| l.get(0))?.collect::<Result<_, _>>()?;
-        for pid in linhas {
+        for pid in ids_com_codigo(conn, &cod.gtin, &cod.origem)? {
             if !achados.contains(&pid) {
                 achados.push(pid);
             }
@@ -866,16 +1033,21 @@ pub(crate) fn candidatos_por_codigo_original(conn: &Connection, compacto: &str) 
 // os GTINs guardados dela (`produto_gtin`); antes, as duplicatas e o bloqueio
 // da etiqueta olhavam só o código de barras.
 
-/// Os GTINs que levam a mais de uma peça: (GTIN, peça), por GTIN e nome.
-pub(crate) fn gtins_em_mais_de_uma_peca(conn: &Connection) -> Resultado<Vec<(String, String)>> {
+/// O rótulo pode ser o mesmo em dois grupos diferentes. Entregar também a chave de comparação.
+pub(crate) fn gtins_em_mais_de_uma_peca(conn: &Connection) -> Resultado<Vec<(String, String, String)>> {
     let mut c = conn.prepare_cached(
-        "WITH g AS (SELECT codigo_barras AS gtin, id AS produto_id FROM produto WHERE codigo_barras <> ''
-                    UNION SELECT gtin, produto_id FROM produto_gtin WHERE gtin <> '')
-         SELECT g.gtin, g.produto_id FROM g JOIN produto p ON p.id = g.produto_id
-          WHERE g.gtin IN (SELECT gtin FROM g GROUP BY gtin HAVING COUNT(DISTINCT produto_id) > 1)
-          ORDER BY g.gtin, p.nome, g.produto_id",
+        "WITH g AS (SELECT codigo_barras AS gtin, id AS produto_id, 0 AS proprio FROM produto WHERE codigo_barras <> ''
+                    UNION SELECT gtin, produto_id, origem IN ('cBarra','cBarraTrib') FROM produto_gtin WHERE gtin <> ''),
+              codigos AS (SELECT 'g:' || rustinho_chave_gtin(gtin) AS chave, gtin, produto_id FROM g WHERE NOT proprio
+                          UNION ALL SELECT 't:' || gtin, gtin, produto_id FROM g
+                            WHERE gtin IN (SELECT gtin FROM g WHERE proprio)),
+              repetidos AS (SELECT chave, MIN(gtin) AS rotulo FROM codigos
+                            GROUP BY chave HAVING COUNT(DISTINCT produto_id) > 1)
+         SELECT DISTINCT r.rotulo, c.produto_id, c.chave FROM codigos c JOIN repetidos r USING (chave)
+           JOIN produto p ON p.id = c.produto_id
+          ORDER BY r.rotulo, c.chave, p.nome, c.produto_id",
     )?;
-    let linhas = c.query_map([], |l| Ok((l.get(0)?, l.get(1)?)))?.collect::<Result<_, _>>()?;
+    let linhas = c.query_map([], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?)))?.collect::<Result<_, _>>()?;
     Ok(linhas)
 }
 
@@ -884,13 +1056,18 @@ pub(crate) fn gtins_em_mais_de_uma_peca(conn: &Connection) -> Resultado<Vec<(Str
 pub(crate) fn gtin_de_outra_peca(conn: &Connection, produto_id: &str) -> Resultado<Option<(String, String)>> {
     Ok(conn
         .query_row(
-            "WITH meus AS (SELECT codigo_barras AS gtin FROM produto WHERE id = ?1 AND codigo_barras <> ''
-                           UNION SELECT gtin FROM produto_gtin WHERE produto_id = ?1 AND gtin <> ''),
-                  outros AS (SELECT codigo_barras AS gtin, id AS produto_id FROM produto
-                              WHERE codigo_barras <> '' AND id <> ?1
-                             UNION SELECT gtin, produto_id FROM produto_gtin WHERE produto_id <> ?1)
-             SELECT o.gtin, p.nome FROM outros o JOIN meus m ON m.gtin = o.gtin JOIN produto p ON p.id = o.produto_id
-              ORDER BY o.gtin, p.nome LIMIT 1",
+            "WITH meus AS (SELECT codigo_barras AS gtin, 0 AS proprio FROM produto WHERE id=?1 AND codigo_barras <> ''
+                           UNION SELECT gtin, origem IN ('cBarra','cBarraTrib') FROM produto_gtin
+                            WHERE produto_id=?1 AND gtin <> ''),
+                  formas AS (SELECT m.gtin, f.value AS codigo FROM meus m,
+                              json_each(CASE WHEN m.proprio THEN json_array(m.gtin) ELSE rustinho_formas_gtin(m.gtin) END) f),
+                  candidatos AS (
+                    SELECT m.gtin, p.id FROM formas m JOIN produto p ON p.codigo_barras=m.codigo AND p.codigo_barras <> ''
+                    UNION SELECT m.gtin, g.produto_id FROM formas m JOIN produto_gtin g ON g.gtin=m.codigo
+                        WHERE g.gtin=m.gtin OR g.origem NOT IN ('cBarra','cBarraTrib'))
+             SELECT c.gtin, p.nome FROM candidatos c JOIN produto p ON p.id=c.id
+              WHERE c.id<>?1 AND NOT EXISTS (SELECT 1 FROM produto_apagado a WHERE a.produto_id=c.id)
+              ORDER BY c.gtin, p.nome LIMIT 1",
             [produto_id],
             |l| Ok((l.get(0)?, l.get(1)?)),
         )
@@ -903,10 +1080,11 @@ pub(crate) fn gtin_de_outra_peca(conn: &Connection, produto_id: &str) -> Resulta
 /// alfanuméricos compactados. Código vazio, só símbolos ou muito curto sem
 /// GTIN vai para registro provisório (`xml_pendencia_identificacao`).
 pub(crate) fn tem_identidade_forte(gtins: &[GtinFicha], gtin_fallback: &str, codigo_fornecedor: &str) -> bool {
-    if !gtin_fallback.is_empty() && gtin::gtin_valido(gtin_fallback) {
+    if pode_ser_principal(gtin_fallback, gtins) {
         return true;
     }
-    if gtins.iter().any(|g| codigo_do_xml(g).is_some_and(|(cod, _, _)| gtin::gtin_valido(&cod))) {
+    if gtins.iter().any(|g| !proprio(&g.origem) && codigo_do_xml(g).is_some_and(|(cod, _, _)| gtin::gtin_valido(&cod)))
+    {
         return true;
     }
     texto::compactar(codigo_fornecedor).len() >= 3
@@ -1205,11 +1383,123 @@ mod testes_n07 {
     }
 
     #[test]
+    fn mor16_nao_ligar_a_outra_peca_nem_escolher_em_caso_de_duvida() {
+        let b = Banco::em_memoria().unwrap();
+        let (c, d) = (&b.conn, b.dispositivo.as_str());
+        let u = usuarios::criar(c, d, "Teste", "1234", true).unwrap().id;
+        crate::faixas::comecar_loja(c).unwrap();
+        let mut f = produtos::ficha_nova(c).unwrap();
+        f.precos[0].preco = "10,00".into();
+        f.nome = "Primeira".into();
+        f.codigo_barras = "036000291452".into();
+        let a = produtos::salvar(c, d, &u, &f).unwrap();
+        let outro = "00036000291452";
+        assert_eq!(crate::importar::peca_por_barras(c, outro).unwrap(), Some(a.clone()));
+        f.nome = "Segunda".into();
+        f.codigo_barras = outro.into();
+        assert!(produtos::salvar(c, d, &u, &f).is_err());
+        f.codigo_barras.clear();
+        let b = produtos::salvar(c, d, &u, &f).unwrap();
+        let g = GtinFicha { gtin: outro.into(), tipo: "comercial".into(), origem: "cEAN".into() };
+        assert_eq!(registrar_gtins_xml(c, &b, std::slice::from_ref(&g)).unwrap(), 0);
+        assert!(gtins_em_mais_de_uma_peca(c).unwrap().is_empty());
+        // Uma segunda ficha veio de outro caixa. Conservar ambas para a conferência.
+        registrar_gtins_da_ficha(c, &b, &[g], &tempo::agora()).unwrap();
+        let achei = pecas_pelos_gtins(c, &[GtinFicha { gtin: "0036000291452".into(), ..Default::default() }]).unwrap();
+        assert!(matches!(achei, BuscaId::Ambiguo(ref ids) if ids.len()==2 && ids.contains(&a) && ids.contains(&b)));
+        assert_eq!(gtins_em_mais_de_uma_peca(c).unwrap().len(), 2);
+        for lido in ["036000291452", "0036000291452", outro] {
+            let opcoes = crate::busca::pelo_codigo_exato(c, lido).unwrap();
+            assert_eq!(opcoes.len(), 2, "{lido}");
+            assert!(opcoes.iter().any(|p| p.id == a && p.codigo_achado == "036000291452"));
+            assert!(opcoes.iter().any(|p| p.id == b && p.codigo_achado == outro));
+        }
+        assert_eq!(gtin_de_outra_peca(c, &a).unwrap().unwrap(), ("036000291452".into(), "Segunda".into()));
+        assert_eq!(gtin_de_outra_peca(c, &b).unwrap().unwrap(), (outro.into(), "Primeira".into()));
+        assert_eq!(gtin_de_outra_peca(c, &b).unwrap().unwrap().1, "Primeira");
+    }
+
+    #[test]
+    fn mor16_duplicatas_separa_texto_e_gtin_mesmo_com_rotulos_iguais() {
+        let b = Banco::em_memoria().unwrap();
+        let (c, d) = (&b.conn, b.dispositivo.as_str());
+        let u = usuarios::criar(c, d, "Teste", "1234", true).unwrap().id;
+        crate::faixas::comecar_loja(c).unwrap();
+        for (nome, codigo, origem) in
+            [("A", "0036000291452", "cEAN"), ("B", "036000291452", "cEAN"), ("C", "0036000291452", "cBarra")]
+        {
+            let mut f = produtos::ficha_nova(c).unwrap();
+            f.nome = nome.into();
+            f.precos[0].preco = "10,00".into();
+            let id = produtos::salvar(c, d, &u, &f).unwrap();
+            let g = GtinFicha { gtin: codigo.into(), tipo: "comercial".into(), origem: origem.into() };
+            registrar_gtins_da_ficha(c, &id, &[g], &tempo::agora()).unwrap();
+        }
+        let mut pares: Vec<_> = crate::faixas::repetidos(c)
+            .unwrap()
+            .into_iter()
+            .filter(|g| g.tipo == "barras")
+            .map(|g| g.pecas.iter().map(|p| p.nome.as_str()).collect::<String>())
+            .collect();
+        pares.sort();
+        assert_eq!(pares, ["AB", "AC"]);
+    }
+
+    #[test]
+    fn mor16_duplicatas_uma_vez_para_mesmo_rotulo_e_mesmas_pecas() {
+        let b = Banco::em_memoria().unwrap();
+        let (c, d) = (&b.conn, b.dispositivo.as_str());
+        let u = usuarios::criar(c, d, "Teste", "1234", true).unwrap().id;
+        crate::faixas::comecar_loja(c).unwrap();
+        let codigo = "0036000291452";
+        for nome in ["A", "B"] {
+            let mut f = produtos::ficha_nova(c).unwrap();
+            f.nome = nome.into();
+            f.precos[0].preco = "10,00".into();
+            let id = produtos::salvar(c, d, &u, &f).unwrap();
+            let gtin =
+                |origem: &str| GtinFicha { gtin: codigo.into(), tipo: "comercial".into(), origem: origem.into() };
+            registrar_gtins_da_ficha(c, &id, &[gtin("cEAN")], &tempo::agora()).unwrap();
+            if nome == "A" {
+                registrar_gtins_da_ficha(c, &id, &[gtin("cBarra")], &tempo::agora()).unwrap();
+            }
+        }
+        let grupos = crate::faixas::repetidos(c).unwrap();
+        let pares: Vec<_> = grupos.iter().filter(|g| g.tipo == "barras" && g.codigo == codigo).collect();
+        assert_eq!(pares.len(), 1, "{pares:?}");
+        assert_eq!(pares[0].pecas.len(), 2);
+    }
+
+    #[test]
+    fn mor16_balao_nao_substitui_gtin_por_codigo_proprio() {
+        let b = Banco::em_memoria().unwrap();
+        let (c, d) = (&b.conn, b.dispositivo.as_str());
+        let u = usuarios::criar(c, d, "Teste", "1234", true).unwrap().id;
+        crate::faixas::comecar_loja(c).unwrap();
+        let mut f = produtos::ficha_nova(c).unwrap();
+        f.nome = "Peça".into();
+        f.precos[0].preco = "10,00".into();
+        f.gtins = vec![
+            GtinFicha { gtin: "036000291452".into(), tipo: "comercial".into(), origem: "cBarra".into() },
+            GtinFicha { gtin: "0036000291452".into(), tipo: "comercial".into(), origem: "cEAN".into() },
+        ];
+        produtos::salvar(c, d, &u, &f).unwrap();
+        for (lido, esperado) in
+            [("0036000291452", "0036000291452"), ("00036000291452", "0036000291452"), ("036000291452", "036000291452")]
+        {
+            let opcoes = crate::busca::pelo_codigo_exato(c, lido).unwrap();
+            assert_eq!(opcoes.len(), 1);
+            assert_eq!(opcoes[0].codigo_achado, esperado);
+        }
+    }
+
+    #[test]
     fn n07_as_buscas_usam_os_indices() {
         let b = Banco::em_memoria().unwrap();
         let c = &b.conn;
         for (sql, n, indices) in [
             (SQL_PECAS_PELO_GTIN, 1, &["produto_codigo_barras", "produto_gtin_codigo"][..]),
+            (SQL_PROPRIO, 1, &["produto_codigo_barras", "produto_gtin_codigo"][..]),
             (SQL_GTIN_DE_OUTRA_PECA, 2, &["produto_codigo_barras", "produto_gtin_codigo"][..]),
             (SQL_PECAS_POR_PREFIXO_BUSCA, 2, &["produto_texto_de_busca"][..]),
             (produtos::SQL_BARRAS_DE_OUTRA_PECA, 2, &["produto_codigo_barras", "produto_gtin_codigo"][..]),
@@ -1292,7 +1582,7 @@ mod testes_n07 {
         // A função inteira: o mesmo BuscaId de antes para cada código.
         for g in &codigos {
             let antes = todos(ANTES_PECAS_PELO_GTIN, &[g]);
-            let agora = pecas_pelos_gtins(c, std::slice::from_ref(g)).unwrap();
+            let agora = pecas_pelos_gtins(c, &[GtinFicha { gtin: g.clone(), ..Default::default() }]).unwrap();
             let quantos = match &agora {
                 BuscaId::Nenhum => 0,
                 BuscaId::Unico(_) => 1,
@@ -1301,7 +1591,7 @@ mod testes_n07 {
             assert_eq!(quantos, antes.len(), "{g}: {agora:?}");
         }
         // Código vazio não acha nada (as peças sem código de barras não contam).
-        assert!(matches!(pecas_pelos_gtins(c, &[String::new()]).unwrap(), BuscaId::Nenhum));
+        assert!(matches!(pecas_pelos_gtins(c, &[GtinFicha::default()]).unwrap(), BuscaId::Nenhum));
     }
 
     /// T111 (Achado 10): `pecas_por_descricao_compacta` encontra variações de

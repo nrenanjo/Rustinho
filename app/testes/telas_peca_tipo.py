@@ -136,8 +136,9 @@ def main():
         base.montar_loja(modelo)
 
         def servico_com_ncm(rr):
-            return (digitar(rr, "8 números", "1234") and tocar(rr, "Serviço (sem estoque)")
-                    and tocar(rr, "Preço digitado na hora da venda") and nome_da_peca(rr, "Troca T1"))
+            # A ficha pelo PDF (30/12): o NCM mora em Fiscal › Conferir, e o preço na hora em Outros preços. Esc volta à ficha.
+            return (tocar(rr, "Conferir") and digitar(rr, "8 números", "1234") and voltar_a_ficha(rr)
+                    and tocar(rr, "Serviço (sem estoque)") and preco_na_hora(rr) and nome_da_peca(rr, "Troca T1"))
 
         def conferir_t1(linha, res, nome):
             res.conferir(f"{nome}: gravado como serviço e sem NCM", linha is not None and linha[0] == "servico"
@@ -146,8 +147,7 @@ def main():
         def produto_com_iss(rr):
             ok = tocar(rr, "Serviço (sem estoque)") and tocar(rr, "ISS")
             ok = ok and digitar(rr, "Ex.: 14.01", "CODIGO-LONGO-DEMAIS") if achar(rr, "Ex.: 14.01") else False
-            return (ok and tocar(rr, "Produto") and tocar(rr, "Preço digitado na hora da venda")
-                    and nome_da_peca(rr, "Troca T2"))
+            return ok and tocar(rr, "Produto") and preco_na_hora(rr) and nome_da_peca(rr, "Troca T2")
 
         def conferir_t2(linha, res, nome):
             fiscal = json.loads(linha[2]) if linha else {}
@@ -170,6 +170,16 @@ def main():
     for f in res.falhas:
         print("  ✘ " + f)
     sys.exit(0 if not res.falhas else 1)
+
+
+def voltar_a_ficha(rr):
+    base.xdo("key", "Escape")
+    time.sleep(0.8)
+    return achar(rr, "Outros preços") is not None
+
+
+def preco_na_hora(rr):
+    return tocar(rr, "Outros preços") and tocar(rr, "Preço digitado na hora da venda") and voltar_a_ficha(rr)
 
 
 def nome_da_peca(rr, nome):

@@ -89,7 +89,7 @@ fn loja_em_arquivo(pasta: &Path) -> Loja {
     Loja { db, peca, cliente, parcela }
 }
 
-/// Estraga a lista de páginas livres do banco: o `quick_check` acusa, mas as
+/// Estraga a lista de páginas livres do banco: a conferência do esquema acusa, mas as
 /// tabelas continuam legíveis e a cópia (`VACUUM INTO`) ainda sai. É o caso
 /// "conferência falha, cópia sai" que faltava testar (PEND-28).
 pub(crate) fn estragar_lista_livre(db: &Path) {
@@ -118,8 +118,78 @@ pub(crate) fn estragar_lista_livre(db: &Path) {
     bytes[inicio + 4..inicio + 8].copy_from_slice(&5000u32.to_be_bytes());
     std::fs::write(db, &bytes).unwrap();
     let c = rusqlite::Connection::open(db).unwrap();
-    let r: String = c.query_row("PRAGMA quick_check", [], |l| l.get(0)).unwrap();
+    let r: String = c.query_row("PRAGMA main.quick_check(sqlite_schema)", [], |l| l.get(0)).unwrap();
     assert_ne!(r, "ok", "o banco devia estar com defeito");
+}
+
+#[test]
+fn a3_lista_livre_antes_de_abrir_e_gerar_copias() {
+    let db = pasta_nova("lista").join("rustinho.db");
+    let b = Banco::abrir(&db).unwrap();
+    crate::banco::conferir_integridade(&b.conn).unwrap();
+    drop(b);
+    estragar_lista_livre(&db);
+    let antes = sha(&db);
+    let rapida = crate::dados::estrutura::conferir_arquivo(&db, false);
+    let completa = crate::dados::estrutura::conferir_arquivo(&db, true);
+    let c = rusqlite::Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let origem = crate::banco::conferir_integridade(&c);
+    assert_eq!(sha(&db), antes);
+    assert!(rapida.is_some() && completa.is_some() && origem.is_err(), "{rapida:?} {completa:?} {origem:?}");
+}
+
+#[test]
+fn a3_mesma_leitura_enquanto_outra_conexao_aloca_e_libera_paginas() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    let db = pasta_nova("leitura-wal").join("rustinho.db");
+    let b = Banco::abrir(&db).unwrap();
+    let gravar = rusqlite::Connection::open(&db).unwrap();
+    gravar.execute_batch("INSERT INTO lembranca_tela VALUES('caixa','','prova_wal','0','2026-01-01')").unwrap();
+    let (enviar, receber) = std::sync::mpsc::channel();
+    let mut tamanho = 262144;
+    b.conn
+        .authorizer(Some(move |ctx: AuthContext<'_>| {
+            if let AuthAction::Pragma { pragma_name: "quick_check", pragma_value: Some("sqlite_schema") } = ctx.action {
+                // A prova geral já leu o banco. A segunda conexão altera a ocupação
+                // entre as provas. Um leitor ainda ativo retém as páginas anteriores.
+                let medicao = gravar
+                    .execute(
+                        "UPDATE lembranca_tela SET estado_json=printf('%*s',?1,'0') WHERE tela='prova_wal'",
+                        [tamanho],
+                    )
+                    .and_then(|_| {
+                        gravar.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |l| {
+                            Ok((l.get::<_, i64>(1)?, l.get::<_, i64>(2)?))
+                        })
+                    });
+                let _ = enviar.send(medicao);
+                tamanho = 1;
+            }
+            Authorization::Allow
+        }))
+        .unwrap();
+    for tamanho in [262144, 1] {
+        crate::banco::conferir_integridade(&b.conn).unwrap();
+        let (total, copiadas) = receber.try_recv().unwrap().unwrap();
+        assert!(total > copiadas, "a conferência soltou a leitura antes do fim ({total}, {copiadas})");
+        assert!(b.conn.is_autocommit());
+        assert_eq!(
+            b.conn
+                .query_row("SELECT length(estado_json) FROM lembranca_tela WHERE tela='prova_wal'", [], |l| l
+                    .get::<_, i64>(0))
+                .unwrap(),
+            tamanho
+        );
+    }
+    drop(b);
+    assert!(crate::dados::estrutura::conferir_arquivo(&db, true).is_none());
+    let b = Banco::abrir(&db).unwrap();
+    assert!(crate::banco::defeito(&db).is_none());
+    let tx = b.conn.unchecked_transaction().unwrap();
+    crate::banco::conferir_integridade(&tx).unwrap();
+    assert!(!tx.is_autocommit());
+    tx.commit().unwrap();
+    backup::fazer(&db, false).expect("a leitura concorrente não transforma uma cópia boa em cópia para suporte");
 }
 
 /// Banco com defeito: abre em modo seguro, consulta funciona, entrar
@@ -136,6 +206,10 @@ fn a3_banco_com_defeito_entra_em_modo_seguro_e_nao_grava() {
     let bia = s.banco_para_teste().conn.query_row("SELECT id FROM usuario", [], |l| l.get::<_, String>(0)).unwrap();
     ok(&mut s, "entrar", json!({ "id": bia, "senha": "12345678" }));
     // Consultas continuam.
+    // Caminho até a cópia pelo gerente no banco atual, inclusive na primeira abertura com defeito.
+    for cmd in ["config_ler", "sync_ler", "gerente_ler", "backup_ler"] {
+        ok(&mut s, cmd, json!({}));
+    }
     ok(&mut s, "produtos_buscar", json!({ "texto": "filtro" }));
     ok(&mut s, "receber_painel", json!({ "texto": "" }));
     ok(&mut s, "venda_calcular", json!({ "itens": [{ "produtoId": l.peca, "quantidade": "1" }], "tabela": 1 }));
@@ -154,7 +228,10 @@ fn a3_banco_com_defeito_entra_em_modo_seguro_e_nao_grava() {
         ("aviso_esconder", json!({ "id": "banco_defeito" })),
         ("trabalho_motivo_guardar", json!({ "id": "t1", "motivo": "O cliente desistiu" })),
         ("computador_salvar", json!({ "caixa": "Caixa 9" })),
+        ("impressao_salvar", json!({ "imprimirDireto": true })),
+        ("loja_documentos_salvar", json!({ "requisito": "loja.cnpj", "cnpj": "11.444.777/0001-61" })),
         ("precos_aplicar", json!({ "acao": "reaplicar", "tabela": 1 })),
+        ("etiquetas_guardar_opcoes", json!({ "modelo": "65", "barras": true })),
     ];
     for (cmd, d) in tentativas {
         let r = chamar(&mut s, cmd, d);
@@ -318,6 +395,27 @@ fn a3_backup_de_banco_com_defeito_nao_vira_backup_bom() {
     }
     assert_eq!(sha(&l.db), antes, "o banco com defeito não mudou");
     let _ = std::fs::remove_dir_all(&pasta);
+}
+
+#[test]
+fn ser02_modo_seguro_espera_sem_gravar_no_banco_com_defeito() {
+    let _vez = backup::testes::um_por_vez();
+    let pasta = pasta_nova("ser02");
+    let l = loja_em_arquivo(&pasta);
+    let bom = backup::listar(&pasta.join("backups")).into_iter().next().unwrap().caminho;
+    estragar_lista_livre(&l.db);
+    let mut s = crate::Servico::abrir_para_teste(&l.db, false).unwrap();
+    let ana = s.banco_para_teste().conn.query_row("SELECT id FROM usuario", [], |l| l.get::<_, String>(0)).unwrap();
+    ok(&mut s, "entrar", json!({"id":ana,"senha":"12345678"}));
+    for i in 0..7 {
+        let cmd = if i % 2 == 0 { "backup_restaurar" } else { "backup_conferir" };
+        let r = chamar(&mut s, cmd, json!({"arquivo":bom,"nuvem":false,"senha":"incorreta-ser02"}));
+        assert_eq!(r["campo"], "senha", "{r}");
+        assert_eq!(r.to_string().contains("Muitas senhas erradas"), i >= 5, "{r}");
+        let c = &s.banco_para_teste().conn;
+        assert_eq!(c.query_row("PRAGMA query_only", [], |l| l.get::<_, i64>(0)).unwrap(), 1);
+        assert_eq!(crate::usuarios::falhas(c, "backup").unwrap(), None);
+    }
 }
 
 /// A saída do modo seguro: o gerente restaura um backup bom. A cópia de antes

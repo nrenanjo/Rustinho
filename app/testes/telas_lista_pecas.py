@@ -10,7 +10,7 @@ Confere os requisitos da lista de peças registrados no histórico de decisões 
 proprietário (dossiê dev.3.3, Categoria A, itens 1, 2 e 5):
 
   L1  a lista carrega peças;
-  L2  densidade: cerca de 10 peças visíveis em 1080p (8 a 13);
+  L2  densidade: a linha de 56 da imagem oficial, 14 peças visíveis em 1080p (12 a 15);
   L3  o nome da peça sempre visível (nunca colapsa);
   L4  a primeira coluna se chama "Cód. forn." (H07; antes "Código");
   L5  sem código de fornecedor, a primeira coluna mostra o traço "—";
@@ -28,7 +28,7 @@ proprietário (dossiê dev.3.3, Categoria A, itens 1, 2 e 5):
   L15 PageDown anda pela lista inteira: passa da linha 100 sem página (a
       próxima parte vem sozinha) até a 120ª peça, e PageUp volta 8 linhas;
   L16 o aviso das pendências de XML aparece e não muda enquanto se digita;
-  L17 o cabeçalho da primeira coluna cabe inteiro na coluna (84 px, sem
+  L17 o cabeçalho da primeira coluna cabe inteiro na coluna (96 px, sem
       reticências), em 1920 × 1080 e em 1366 × 768; no celular (360 × 780,
       --celular) não há cabeçalho e cada linha diz "Cód. forn.: …" (H07: o
       texto novo não pode quebrar a largura da coluna).
@@ -62,7 +62,7 @@ TELA = u.TELA
 
 ESPERADAS = {}
 LARGURA_1A_COLUNA = 152  # o nome da peça começa em x = 152 (GEO:nomePeca)
-LARGURA_COLUNA_CODIGO = 84  # a coluna do código do fornecedor (TelaPecas e LinhaPeca)
+LARGURA_COLUNA_CODIGO = 96
 
 
 def montar_loja(pasta):
@@ -87,8 +87,8 @@ def nomes_das_pecas(textos):
 
 
 def aviso_xml(textos):
-    # O texto do cartão (TelaPecas, contrato §8): "1 item de XML espera virar peça." / "N itens de XML esperam ...".
-    return next((t for _, _, t in textos if "de XML espera" in t), "")
+    # A pílula à esquerda dos filtros (imagem oficial do dono, 30/12/2026): "1 pendência XML", "2 pendências XML".
+    return next((t for _, _, t in textos if re.fullmatch(r"\d+ pendências? XML", t)), "")
 
 
 def texto_com(textos, trecho):
@@ -114,17 +114,17 @@ def cabecalho_1a_coluna(textos):
         if t.startswith("RET:"):
             numeros, _, componente, texto = t[4:].split("|", 3)
             rets.append(([float(v) for v in numeros.split(",")], componente, texto))
-    peca = [v for v, c, tx in rets if c == "Rotulo" and tx.startswith("Peça")]
+    peca = [v for v, c, tx in rets if c == "CabecalhoPecas" and tx.startswith("Peça")]
     if not peca:
         return None
     x_peca, y_peca = peca[0][0], peca[0][1]
     antes = sorted((v[0], v[2], v[6], tx) for v, c, tx in rets
-                   if c == "Rotulo" and abs(v[1] - y_peca) < 4 and v[0] < x_peca)
+                   if c == "CabecalhoPecas" and abs(v[1] - y_peca) < 4 and v[0] < x_peca)
     return antes[0] if antes else None
 
 
 def cabe_na_coluna(cab):
-    """O cabeçalho existe, a coluna continua com 84 px e o texto cabe inteiro."""
+    """O cabeçalho existe, a coluna continua com 96 px e o texto cabe inteiro."""
     return cab is not None and abs(cab[1] - LARGURA_COLUNA_CODIGO) < 0.5 and cab[2] <= cab[1] + 0.5
 
 
@@ -188,7 +188,7 @@ def main():
 
             conferir("L1", "a lista carrega peças", len(nomes_geo) >= 8, f"{len(nomes_geo)} linhas")
             visiveis = [n for n in nomes_geo if 0 < n[1] < 1080]
-            conferir("L2", "cerca de 10 peças visíveis em 1080p", 8 <= len(visiveis) <= 13, f"{len(visiveis)} visíveis")
+            conferir("L2", "a linha de 56 da imagem oficial: cerca de 14 peças visíveis em 1080p", 12 <= len(visiveis) <= 15, f"{len(visiveis)} visíveis")
             larguras = [float(tx.rsplit(":", 1)[1].split(",")[2]) for _, _, tx in nomes_geo]
             conferir("L3", "o nome da peça sempre visível", larguras and min(larguras) > 40, f"larguras {larguras[:5]}")
             cabecalho = [tx for x, y, tx in t if x < LARGURA_1A_COLUNA and tx in ("Código", "Cód. forn.", "CÓD. FORNECEDOR")]
@@ -276,7 +276,7 @@ def main():
             linhas_celular = [tx for _, _, tx in tc if tx.startswith("Cód. forn.: ")]
         finally:
             rc.fechar()
-        conferir("L17", "o cabeçalho da 1ª coluna cabe inteiro na coluna de 84 px (1920 e 1366); no celular, "
+        conferir("L17", "o cabeçalho da 1ª coluna cabe inteiro na coluna de 96 px (1920 e 1366); no celular, "
                         "sem cabeçalho e \"Cód. forn.: …\" na linha",
                  cabe_na_coluna(cab_1920) and cabe_na_coluna(cab_1366) and cab_celular is None and len(linhas_celular) >= 1,
                  f"1920: {cab_1920}; 1366: {cab_1366}; celular: cabeçalho {cab_celular}, "

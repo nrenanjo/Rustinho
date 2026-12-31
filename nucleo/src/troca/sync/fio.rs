@@ -7,6 +7,73 @@
 
 use super::*;
 
+#[path = "bluetooth.rs"]
+pub(super) mod bluetooth;
+
+#[cfg(test)]
+#[path = "testes_bt4.rs"]
+mod testes_bt4;
+
+/// A mesma rota abre uma sessão autenticada por lote, página ou pedido de faixa.
+/// O endereço de um rádio serve ao adaptador, nunca ao cadastro de IPs da loja.
+pub(super) enum Rota<'a> {
+    Rede(SocketAddr, Option<&'a Saida>),
+    Bluetooth { dono: &'a str, conectar: Box<ConectarRadio<'a>> },
+}
+
+type ConectarRadio<'a> = dyn Fn(&str, Option<&AtomicBool>) -> Resultado<Box<dyn Fio + Send>> + 'a;
+
+impl<'a> Rota<'a> {
+    pub(super) fn bluetooth<F: crate::troca::fluxo::Fluxo>(
+        caminho: &'a Path,
+        dono: &'a str,
+        abrir: impl Fn() -> Resultado<F> + 'a,
+    ) -> Self {
+        let conectar = move |d: &str, parar: Option<&AtomicBool>| bluetooth::conectar(caminho, abrir()?, d, parar);
+        Self::Bluetooth { dono, conectar: Box::new(conectar) }
+    }
+
+    pub(super) fn abrir(
+        &self,
+        conn: &Connection,
+        ctx: Option<&p4::ContextoP4>,
+        dono: &str,
+        parar: Option<&AtomicBool>,
+    ) -> Resultado<(Box<dyn Fio>, Option<rede_local::Confirmacao>)> {
+        match self {
+            Self::Rede(alvo, saida) => {
+                let (fio, conf) = abrir_fio(conn, alvo, *saida, ctx, dono, parar)?;
+                Ok((fio, Some(conf)))
+            }
+            Self::Bluetooth { dono: esperado, conectar } => {
+                if ctx.is_none() || (!esperado.is_empty() && !dono.is_empty() && *esperado != dono) {
+                    return Err(Erro::validacao(crate::troca::protocolo4::canal::TEXTO_RECUSA));
+                }
+                let dispositivo = if dono.is_empty() { *esperado } else { dono };
+                Ok((conectar(dispositivo, parar)?, None))
+            }
+        }
+    }
+
+    pub(super) fn registrar(&self, conn: &Connection, dispositivo: &str, nome: &str) -> Resultado<()> {
+        match self {
+            Self::Rede(alvo, _) => registrar_par(conn, dispositivo, nome, &alvo.to_string()),
+            Self::Bluetooth { .. } => registrar_sem_ip(conn, dispositivo, nome),
+        }
+    }
+}
+
+/// O cursor pertence ao caixa. Uma troca por rádio não substitui o endereço
+/// de rede conhecido, nem inventa um endereço para quem nunca usou IP.
+pub(super) fn registrar_sem_ip(conn: &Connection, dispositivo: &str, nome: &str) -> Resultado<()> {
+    conn.execute(
+        "INSERT INTO sync_par (dispositivo, nome, visto_em) VALUES (?1, ?2, ?3)
+         ON CONFLICT (dispositivo) DO UPDATE SET nome = excluded.nome, visto_em = excluded.visto_em",
+        params![dispositivo, nome, tempo::agora()],
+    )?;
+    Ok(())
+}
+
 /// Por onde vão e voltam as mensagens de uma conexão da troca.
 pub(super) trait Fio {
     /// Manda uma mensagem.
@@ -16,6 +83,10 @@ pub(super) trait Fio {
     fn receber(&mut self, limite: usize, prazo: Duration, parar: Option<&AtomicBool>) -> Resultado<Value>;
     /// O endereço do outro lado (para guardar o par e para o aviso de outra loja).
     fn origem(&self) -> Option<SocketAddr>;
+    /// A sessão de rádio confirma o dispositivo antes do primeiro pedido.
+    fn dispositivo_bluetooth(&self) -> Option<&str> {
+        None
+    }
     /// A chave autenticada do outro caixa, quando o fio é o do protocolo 4.
     fn chave_do_par(&self) -> Option<crate::troca::protocolo4::Chave> {
         None

@@ -76,7 +76,8 @@ def d14(fotos):
             raise RuntimeError(f"não achei o botão Cancelar venda (veja {r.saida})")
         time.sleep(1.5)
         certo &= t.conferir("d14: a caixa de cancelar explica o caixa fechado", r.foto("-2"), r.textos(),
-                            tem=["Cancelar a venda?", "caixa já fechado ou aberto em outro computador", "aquela gaveta não muda"])
+                            tem=["Cancelar venda de caixa fechado?", "As peças voltam ao estoque.", "Aquele caixa não muda.",
+                                 "Os R$ 100,00 saem da gaveta aberta neste computador."])
         t.xdo("type", "--delay", "60", "cliente voltou")
         t.xdo("key", "Return")
         time.sleep(3)
@@ -130,14 +131,11 @@ def portatil(fotos):
     certo = True
     try:
         banco = os.path.join(raiz, "dados", "rustinho.db")
-        for _ in range(40):
-            if os.path.exists(banco):
-                break
-            time.sleep(0.5)
-        time.sleep(4)
         r = t.Rustinho.__new__(t.Rustinho)
-        r.saida, r.fotos, r.nome = saida, fotos, "portatil"
-        certo &= t.conferir("portátil: abre a loja nova (não a instalada)", r.foto(), r.textos(),
+        r.p, r.saida, r.fotos, r.nome = p, saida, fotos, "portatil"
+        # O banco já existe enquanto a janela ainda diz "Abrindo o Rustinho".
+        textos = r.esperar_vao(lambda tx: any(t.simples(s) == "nome da loja" for _, _, s in tx), 40)
+        certo &= t.conferir("portátil: abre a loja nova (não a instalada)", r.foto(), textos,
                             tem=["Nome da loja"])
         ok = os.path.exists(banco)
         print(("✔ " if ok else "✘ ") + "portátil: o banco ficou em dados/ da pasta portátil")

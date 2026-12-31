@@ -26,7 +26,12 @@ Menu {
     modal: true
     dim: false
     padding: 6
+    // Inteiro na janela ou, numa janelinha, no lugar dela.
+    readonly property Item _camadaDoMenu: Overlay.overlay
+    readonly property rect _lugarDoMenu: _camadaDoMenu ? ServicosDaTela.lugarParaAbrir(_camadaDoMenu) : Qt.rect(0, 0, 0, 0)
     margins: 8
+    topMargin: 8 + _lugarDoMenu.y
+    bottomMargin: 8 + (_lugarDoMenu.height > 0 ? _camadaDoMenu.height - _lugarDoMenu.y - _lugarDoMenu.height : 0)
     implicitWidth: {
         let maior = 180
         for (let i = 0; i < count; ++i)

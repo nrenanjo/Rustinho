@@ -9,7 +9,7 @@ AbstractButton {
     // O que o leitor de tela diz, quando só o texto não basta ("Ver todas" → "Ver todas as contas de hoje").
     property string descricao: ""
     readonly property color superficie: palette.window
-    readonly property color cor: enabled ? Tema.azulEscuroNo(superficie) : Tema.apagadoNo(superficie)
+    readonly property color cor: enabled ? Tema.azulEscuroNo(superficie) : Tema.desligadoNo(superficie)
 
     // O lugar de clicar tem 40 de altura (48 no celular), mesmo com o texto baixo.
     implicitHeight: Math.max(Tema.medida.alvo, Tema.toqueMinimo)

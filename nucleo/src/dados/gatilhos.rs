@@ -20,6 +20,24 @@ pub(crate) struct Gatilho {
     pub sql: String,
 }
 
+/// Reutiliza a declaração da própria estrutura. Na reabertura e na restauração
+/// valem as mesmas regras de chegada das vendas de uma loja recém-criada.
+pub(crate) fn dos_orcamentos() -> Resultado<Vec<Gatilho>> {
+    let fonte = include_str!("../migracoes/0055_conferencias.sql");
+    ["orcamento_apos_chegada", "orcamento_apos_mudanca"]
+        .into_iter()
+        .map(|nome| {
+            let inicio = format!("CREATE TRIGGER {nome} ");
+            let sql = fonte
+                .find(&inicio)
+                .and_then(|i| fonte[i..].split_once("\nEND;"))
+                .map(|(corpo, _)| format!("{corpo}\nEND"))
+                .ok_or_else(|| crate::erro::Erro::Interno(format!("faltou a definição de {nome} na estrutura 55")))?;
+            Ok(Gatilho { nome: nome.into(), sql })
+        })
+        .collect()
+}
+
 /// Dos `certos`, os que faltam no banco ou estão lá diferentes, com o mesmo nome. Só lê.
 pub(crate) fn a_mudar<'a>(conn: &Connection, certos: &'a [Gatilho]) -> Resultado<Vec<&'a Gatilho>> {
     let guardados: BTreeMap<String, String> = conn

@@ -64,6 +64,9 @@ TestCase {
         const ok = d => ({ok: true, dados: d})
         const conta = {saldo: "120,00", jurosSugerido: "0,00", juros: "0,00", desconto: "0,00", total: "120,00", troco: "0,00", continuaDevendo: "0,00", abates: [], erro: ""}
         Api.respostas = {
+            // A busca de cada tela (R8, BuscasDaTela): recusada, o programa repete o pedido até o núcleo confirmar.
+            lembranca_ler: () => ok({de: "u1", estado: null}),
+            lembranca_guardar: d => ok(d.estado === null ? {guardado: false, apagado: true} : {guardado: true}),
             menu: ok({todos: []}), trabalho_guardar: ok({id: "t1", guardadoHora: "14:32", resumoSha256: "h1", resumo: {id: "t1"}}), trabalho_concluir: ok({}), avisos_do_dia: ok([]), vales_abertos: ok([]), usuarios_listar: ok([]),
             formas_pagamento: ok([["dinheiro", "Dinheiro"], ["pix", "Pix"], ["cheque", "Cheque"], ["crediario", "Crediário"]].map(f => ({forma: f[0], nome: f[1], disponivel: true}))),
             caixa_estado: ok({aberto: true, caixa: "Caixa 1", souGaveta: true, historico: [], resumo: {sessao: {id: "s1", abertoEm: "2026-12-23T08:00:00", abertoPor: "Ana"}}}),
@@ -78,7 +81,7 @@ TestCase {
             receber_calcular: d => ok(Object.assign({}, conta, {cheques: cheques("120,00", d.cheques)})),
             fluxo_caixa: ok({de: "01/12/2026", ate: "31/12/2026", entradas: "0,00", saidas: "0,00", resultado: "0,00", resultadoNegativo: false, realizado: [], saldoHoje: "0,00",
                 atrasadoReceber: "0,00", atrasadoPagar: "0,00", previsto: [], saldoPrevisto: "0,00", saldoPrevistoNegativo: false}),
-            dre_indicadores: ok(null), comissoes: ok({podeFechar: true, vendedores: [], fechamentos: []}),
+            dre_apurar: ok({periodo:{dias:20}}), dre_indicadores: ok(null), comissoes: ok({podeFechar: true, vendedores: [], fechamentos: []}),
             backup_ler: ok({rclone: true, reconectar: false, loteErro: "", fazendo: "", sincronizacao: false, drive: true, driveNaVersao: true, nuvem: true, temSenha: true, pasta: "/x", pastaPadrao: "/x", hora: "18:00", dias: 30, lista: [], ocupado: false, situacao: {nuvemErro: "", nuvemUltimo: "", erro: "", ultimo: "", ultimoTamanho: 0}, protecao: null, interrompida: null}),
             produto_abrir: ok(Object.assign(vazia(), {id: "p0", nome: "Pastilha de freio dianteira Gol G5", codigo: "0142", ncm: "87083090", unidade: "UN", estoque: "12", estoqueValor: 12, verCustos: true, precos: []})),
             produto_sugestoes: ok({marcas: [], categorias: [], montadoras: [], modelos: [], locais: [], unidades: [], origens: [], csosns: [{texto: "Automático", valor: ""}]}),
@@ -145,7 +148,19 @@ TestCase {
     // clique de propósito (N6: Main.cliqueDescartado, decisão do dono de 18/11); o recado de um teste ainda saía no seguinte.
     function clicar(i) {
         tryVerify(() => !w.descartandoClique, 3000, "as telas não pararam")
+        rolarAte(i)
         mouseClick(i)
+    }
+    // No vão (dono, 30/12/2026) a janelinha é mais baixa, e o que não cabe rola: a pessoa rola até ver o que vai tocar.
+    function rolarAte(item) {
+        let m = item.parent
+        while (m && !(m.contentY !== undefined && m.contentHeight > m.height + 0.5))
+            m = m.parent
+        if (!m)
+            return
+        const y = item.mapToItem(m.contentItem, 0, 0).y
+        m.contentY = Math.max(0, Math.min(m.contentHeight - m.height, Math.min(y - 8, Math.max(y + item.height + 8 - m.height, m.contentY))))
+        wait(20)
     }
     function digitar(c, texto) {
         c.entrada.forceActiveFocus()
@@ -156,6 +171,14 @@ TestCase {
     }
 
     // ---- a janelinha de pagamento, com o crediário ou o cheque à vista ----
+    function formaDaVenda(j, nome) {
+        const botao = todos(j.contentItem, i => i.text === nome && i.clicked && aVista(i))[0]
+        botao.forceActiveFocus()
+        keyClick(Qt.Key_Return)
+        const valor = () => todos(j.contentItem, i => i.prefixo === "R$" && i.entrada && i.rotulo === nome && aVista(i))[0]
+        tryVerify(() => !!valor(), 2000, "o valor em " + nome)
+        return valor()
+    }
     function pagamento(forma) {
         tela("TelaVender")
         t.carrinho = [{produtoId: "p1", nome: "Pastilha", codigo: "0142", quantidade: "1", preco: "92,45", unidade: "UN"}]
@@ -164,10 +187,9 @@ TestCase {
         const j = janelinhas(t).find(d => typeof d.dadosPagamento === "function")
         tryVerify(() => j.opened, 2000)
         if (forma) {
-            const valores = todos(j.contentItem, i => i.prefixo === "R$" && i.entrada && aVista(i))
-            compare(valores.length, 4)
-            digitar(valores[0], "0,00")
-            digitar(valores[forma === "cheque" ? 2 : 3], "92,45")
+            // Dev4: só as formas escolhidas mostram o campo.
+            const nome = forma === "cheque" ? "Cheque" : "Crediário"
+            digitar(formaDaVenda(j, nome), "92,45")
             wait(50)
         }
         return j
@@ -277,8 +299,10 @@ TestCase {
         verify(concluir.activeFocus, "ENTER: só dinheiro, vai ao Concluir")
         // Dividido em três, com o crediário e os cheques abertos: o Enter vai de valor em valor, sem parar nas pílulas.
         digitar(valores[0], "12,45")
-        digitar(valores[2], "40,00")
-        digitar(valores[3], "40,00")
+        for (const [i, nome] of [[2, "Cheque"], [3, "Crediário"]]) {
+            valores[i] = formaDaVenda(j, nome)
+            digitar(valores[i], "40,00")
+        }
         verify(aVista(grupo(j.contentItem, "Prazo do crediário")) && aVista(grupo(j.contentItem, "Prazo dos cheques")))
         valores[0].focar()
         for (const [n, i] of [["Cheque", valores[2].entrada], ["Crediário", valores[3].entrada], ["Concluir", concluir]]) {
@@ -350,6 +374,10 @@ TestCase {
         if (d.tag === "peca")
             verify(antes.includes("Nome da peça=Pastilha de freio") && antes.includes("NCM=87083090"), antes)
         for (const nome of d.grupos) {
+            if (d.tela === "TelaPeca" && nome === "Imposto") {
+                t.mudarVista("fiscal")
+                waitForPolish(w)
+            }
             const g = grupo(t, nome), estava = acesa(g)
             for (const p of todos(g, i => i.modelData !== undefined)) {
                 const chamados = Api.chamados.length
@@ -424,10 +452,13 @@ TestCase {
         keyClick(Qt.Key_Return)
         compare(pedido(), "personalizado 01/12/2026 15/12/2026")
         compare(acesa(g), "Escolher datas")
-        // Vistas as datas, tocar nela de novo não muda nada: as datas continuam à vista.
+        // O cartão recolhe. A pílula acesa não relê e Mudar repõe o que foi digitado.
         const vistas = pedidos().length
         clicar(pilula(g, "Escolher datas"))
-        compare(datas().length + acesa(g) + (pedidos().length - vistas), "2Escolher datas0")
+        compare(datas().length + acesa(g) + (pedidos().length - vistas), "0Escolher datas0")
+        clicar(todos(t, i => i.text === "Mudar" && typeof i.clicked === "function" && aVista(i))[0])
+        tryVerify(() => datas().length === 2)
+        compare(datas()[0].texto + " " + datas()[1].texto, "01/12/2026 15/12/2026")
         // Outro período fecha as datas e mostra os números dele.
         clicar(pilula(g, "Mês anterior"))
         compare(datas().length + acesa(g), "0Mês anterior")
@@ -443,8 +474,9 @@ TestCase {
     function test_clique_com_o_recado_saindo() {
         tela("TelaPainel", {secao: "pecas"})
         const g = grupo(t, "Período"), datas = () => todos(t, i => i.dica === "dd/mm/aaaa" && aVista(i)).length
-        w.avisar("Sem internet agora.", "erro")
         const recado = findChild(w.contentItem, "cartaoDoAviso")
+        w.abismoLigado = false // com o abismo, nada muda de lugar em cima dele: a regra é do cartão
+        w.avisar("Sem internet agora.", "erro")
         tryVerify(() => aVista(recado) && !w.descartandoClique, 3000, "o recado não chegou")
         mouseClick(recado)
         tryCompare(w, "descartandoClique", true, 1000)
@@ -452,12 +484,14 @@ TestCase {
         compare(datas(), 0, "o clique valeu com as telas mudando de lugar")
         clicar(pilula(g, "Escolher datas"))
         tryVerify(() => datas() === 2, 1000, "ESCOLHER_DATAS")
+        w.abismoLigado = true
     }
     // A lista da nuvem que não veio: a pílula volta ao computador, e tocar nela tenta de novo.
     function test_nuvem_de_novo() {
         const c = Qt.createQmlObject("import rustinho; SecaoBackup { width: 900 }", w.contentItem)
         try {
             c.carregar()
+            c.todas = true
             wait(50)
             const g = grupo(c, "Onde o backup está guardado")
             c.y = 300 - g.mapToItem(c, 0, 0).y
@@ -471,9 +505,8 @@ TestCase {
             compare(pedidos(), antes + 2, "NUVEM: não dá para tentar de novo")
             compare(acesa(g), "No Google Drive")
         } finally {
-            // O recado da falha fica até o toque e empurra a tela: sai antes do próximo caso.
-            const recado = findChild(w.contentItem, "cartaoDoAviso")
-            if (aVista(recado)) mouseClick(recado)
+            // O recado da falha fica até o toque e encurta a tela: sai antes do próximo caso.
+            w.avisosDoAbismo.esvaziar()
             c.destroy()
             wait(400)
         }

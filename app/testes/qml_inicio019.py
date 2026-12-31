@@ -139,6 +139,31 @@ Item {
             compare(parcial,cedo,"REPETIU")
             compare(c.log,esperado,"TOTAL")
         }
+        function test_botaoDoMouse_data() {
+            return [{tag:"pílula",estrela:false},{tag:"estrela",estrela:true}]
+        }
+        function test_botaoDoMouse(d) {
+            const a=d.estrela?b(1):p(1), t=ponto(a)
+            let pedidos=0, longos=0
+            a.pedido.connect(()=>++pedidos)
+            a.longo.connect(()=>++longos)
+            for (const botao of [Qt.RightButton,Qt.MiddleButton]) {
+                mouseClick(raiz,t.x,t.y,botao)
+                compare(c.log,"","BOTAO_SECUNDARIO")
+                compare(pedidos,0)
+                compare(longos,0)
+            }
+            N.botao(raiz,t,Qt.LeftButton,true)
+            N.botao(raiz,t,Qt.RightButton,true)
+            N.botao(raiz,t,Qt.RightButton,false)
+            compare(c.log,"","SOLTURA_DIREITA")
+            verify(a.armado,"MANTER_PRIMARIO")
+            N.botao(raiz,t,Qt.LeftButton,false)
+            mouseMove(raiz,1,1)
+            compare(c.log,d.estrela?"Fpecas":"Apecas","SOLTURA_PRIMARIA")
+            compare(pedidos,1)
+            compare(longos,0)
+        }
         function test_acoes() {
             for (let a of [p(1),b(1)]) {
                 const z=N.ax(a,-1)
@@ -265,6 +290,28 @@ Item {
             compare(c.log,"")
             // Sem a estrelinha, o lugar dela volta a ser da pílula depois de um instante.
             if (k==="oculta") { passar(440); mouseClick(raiz,t.x,t.y); compare(c.log,"Apecas","DEPOIS") }
+        }
+        function test_focoSemSalto_data() {
+            return [{tag:"pílula",estrela:false},{tag:"estrela",estrela:true}]
+        }
+        function test_focoSemSalto(d) {
+            tamanho(320,700)
+            const f=c.fluxo, a=d.estrela?b(0):p(0)
+            f.contentY+=p(0).mapToItem(f,0,0).y+18
+            medir()
+            const y=f.contentY, t=ponto(a)
+            verify(a.pode && t.y>f.y && p(0).mapToItem(f,0,0).y<0,"PARTE_VISIVEL")
+            mousePress(raiz,t.x,t.y)
+            const foco=a.activeFocus, destino=f.contentY
+            mouseRelease(raiz,t.x,t.y)
+            verify(foco,"FOCO_DO_MOUSE")
+            compare(destino,y,"SALTO_AO_APERTAR")
+            compare(f.contentY,y,"SALTO_AO_SOLTAR")
+            compare(c.log,d.estrela?"Fvender":"Avender","ACAO_NO_LUGAR")
+            c.zero.forceActiveFocus()
+            a.forceActiveFocus(Qt.TabFocusReason)
+            medir()
+            verify(a.activeFocus && f.contentY<y,"REVELAR_COM_TECLADO")
         }
         function test_parcial() {
             c.isolada=true

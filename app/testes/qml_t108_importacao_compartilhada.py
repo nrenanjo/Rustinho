@@ -10,17 +10,15 @@ verdade (PEND-09: ele só confia nas autoridades de verdade); por isso esta prov
 
 Confere:
   N1  (2ª conferência): UMA mensagem só no fim da importação de Compras; com erro, ela é de erro.
-      Revisão 35, achado 1: com erro, o aviso só diz quantos arquivos não entraram (cabe nas 4 linhas). Cada motivo,
-      as notas importadas e as que já estavam em Compras ficam no cartão da tela (`errosImportacao` e
-      `resumoImportacao`), inteiros. A importação seguinte começa sem eles.
-      Revisão 35, achado 1b: sem erro, uma parte só fica no aviso "ok"; duas ou mais (o pior caso, com as 4, cortava
-      a 340 px e sumia em 4 s) vão ao cartão "Importação concluída" (`resumoImportacao`, uma parte por linha), e o
-      aviso só diz onde está o resumo. A visibilidade do cartão e o "Fechar" saem da própria TelaCompras.
+      023: ela vai ao abismo, com as frases curtas de 024/04 §3.4. Com erro, diz só quantos arquivos não entraram e traz
+      o "Ver os motivos"; cada motivo (`errosImportacao`) e o que entrou (`resumoImportacao`) ficam na janelinha, inteiros
+      (revisão 35, achado 1). Sem erro, o aviso é o resumo inteiro; com item a decidir, traz o "Conferir itens".
+      A importação seguinte começa sem os motivos e troca o aviso no lugar (o mesmo assunto).
   A3 (FI-1 da opção nova): "Compras" prende "Fornecedores", na 1ª leitura e ao trazer de volta, com o porquê.
   A8  a linha das notas de compra aparece também só com as que não servem para Compras, e diz quantas.
   N5  o singular: "1 já existe" (as que já estavam em Compras).
   D22 (T038, porta única): a Compra com pendência mostra "Conferir pendências (N)" e o clique chama
-      `abrirPendencias(chave da nota)`, que abre a TelaPendenciasXml com essa chave; sem compra, a chave vai vazia.
+      o assistente com a chave da nota pelo mediador da tela. Sem compra, a chave vai vazia.
       A correção item a item (abrirPendencia/resolverComoNova e o comando xml_pendencia_resolver) não existe mais:
       o teste confere que ela saiu. O que ela cobria passou para o assistente (telas_pendencias_xml_016.py):
       o nome mudado é o T-03, o "já existe" é o T-04 e o erro do nome repetido é o T-18 (e o M8 de telas_layout_72).
@@ -53,7 +51,10 @@ QtObject {
     function gravar(comando, dados, chave) { gravacoes.push({ comando: comando, dados: dados, chave: chave }); return respostas.shift() }
     function gravarDemorado(comando, dados, texto, depois, chave) { gravacoesDemoradas.push({ comando: comando, dados: dados, texto: texto, chave: chave }); depois(respostas.shift()) }
     function chamarDemorado(comando, dados, texto, depois) { depois(respostas.shift()) }
-    function chamar(comando, dados) { return respostas.shift() }
+    function chamar(comando, dados) {
+        if (comando === "compras_espera_guardar") return {ok:true}
+        return respostas.shift()
+    }
 }
 """
 
@@ -68,23 +69,24 @@ QtObject {
 
 TESTE = """import QtQuick
 import QtTest
-import falsos
+import rustinho
 
 TestCase {
     name: "T108"
 
-    // Revisão 35, achado 1b: o aviso "ok" de uma importação sem erro com duas partes ou mais.
-    readonly property string avisoDoResumo: "Importação concluída. O resumo está na tela de Compras."
-    readonly property string quebra: String.fromCharCode(10)
+    function initTestCase() { verify(ServicosDaTela.registrar(janelaFalsa)) }
+    function cleanupTestCase() { ServicosDaTela.desregistrar(janelaFalsa) }
 
     QtObject {
         id: janelaFalsa
+        property var retirados: []
+        function retirarAviso(assunto) { retirados = retirados.concat(assunto) }
         property var avisos: []
         property var abertas: []
         property var abertasProps: []
         property var confirmacoes: []
         property bool guiarRetorno: false
-        function avisar(texto, tipo) { avisos.push({ texto: texto, tipo: tipo }) }
+        function avisar(texto, tipo, opcoes) { avisos.push(Object.assign({ texto: texto, tipo: tipo }, opcoes || {})) }
         function abrir(nome, propriedades) { abertas.push(nome); abertasProps.push({ nome: nome, props: propriedades || {} }) }
         function abrirFuncao(f) { abertas.push("funcao:" + f.id) }
         function guiar(campo, erro, depois) { return guiarRetorno }
@@ -95,9 +97,7 @@ TestCase {
 
     QtObject {
         id: telaInicioFalsa
-        property var janela: janelaFalsa
-        function funcao(id) { return { id: id, disponivel: true } }
-%ABRIR_AVISO%
+%LEVAR_AVISO%
     }
 
     QtObject {
@@ -133,12 +133,26 @@ TestCase {
         function mostrar(c) { mostrados.push(c) }
     }
 
+    // A pergunta de qual ficha do fornecedor vale (EscolherFornecedorNota.qml): guarda o que perguntou e a resposta espera.
     QtObject {
-        id: listaNaoImportadas
-        property real contentY: 0
-        property real contentHeight: 300
-        property real height: 150
-        function forceLayout() {}
+        id: escolhaFornecedor
+        property var perguntas: []
+        function conferir(lista, anteriores, fim) { perguntas.push({ lista: lista, anteriores: anteriores, fim: fim }) }
+    }
+
+    // A lista das notas de outro CNPJ mora em NotasDeOutroCnpj (qml_023_faixas a confere de verdade).
+    QtObject {
+        id: outras
+        function refazerNoLugar(mudar) { mudar() }
+    }
+    QtObject {
+        id: listaDasNotas
+        function noMesmoLugar(mudar) { mudar() }
+    }
+    QtObject {
+        id: janelaDosMotivos
+        property int aberturas: 0
+        function open() { ++aberturas }
     }
 
     QtObject {
@@ -150,9 +164,14 @@ TestCase {
     QtObject {
         id: tela
         property var janela: janelaFalsa
+        property bool visible: true
+        property bool importando: false
+        property var arquivosDaEspera: []
+        function lerEspera() { return false }
         property var itens: []
         property var pendentes: []
-        property string avisoPendentes: ""
+        property var arquivosSumidos: []
+        property bool faltaCnpj: false
         property var naoImportadas: []
         property var errosImportacao: []
         property string resumoImportacao: ""
@@ -162,7 +181,9 @@ TestCase {
 %IMPORTAR%
 %CHAVE_NOTA%
 %ARQUIVOS_NOTA%
-%TEXTO_ARQUIVOS_NOTA%
+%CONTAR%
+%FRASE_NAO_ENTRARAM%
+%VER_MOTIVOS%
 %GUARDAR_NAO_IMPORTADAS%
 %DESCARTAR_NAO_IMPORTADA%
     }
@@ -177,6 +198,7 @@ TestCase {
         property var leitura: null
         property var linhas: []
         property var fora: ({})
+        property bool incluirOutroDestinatario: false
         property int passo: 2
         property string trabalho: ""
         property var andamento: null
@@ -208,7 +230,6 @@ TestCase {
 %CHEGOU%
 %ENTRA_E_FORA%
 %DEPOIS_IMPORTAR%
-%ABRIR_PENDENCIAS%
     }
     QtObject {
         id: lista
@@ -228,20 +249,14 @@ TestCase {
     }
 
     // D22: o botão "Conferir pendências" da Compra, com a expressão e o clique copiados da TelaCompra.qml.
-    // `pendenciasXml` é o ImportarCadastros que a Compra tem dentro dela; aqui, o painel com o abrirPendencias real.
     function botaoPendenciasVisivel(rascunho, compra) {
         const tela = { rascunho: rascunho, compra: compra }
         return %VIS_CONFERIR_PENDENCIAS%
     }
     function clicarConferirPendencias(compra) {
         const tela = { compra: compra }
-        const pendenciasXml = painel
         %CLIQUE_CONFERIR_PENDENCIAS%
     }
-
-    // Revisão 35, achado 1b: a visibilidade e o "Fechar" do cartão "Importação concluída", copiados da TelaCompras.qml.
-    function cartaoResumoVisivel() { return %VIS_CARTAO_RESUMO% }
-    function fecharResumo() { %FECHAR_CARTAO_RESUMO% }
 
     function previa(campos) {
         const p = { clientesNovos: 0, clientesJa: 0, fornecedoresNovos: 0, fornecedoresJa: 0, pecasLojaNovas: 0,
@@ -261,6 +276,7 @@ TestCase {
 
     function init() {
         janelaFalsa.avisos = []
+        janelaFalsa.retirados = []
         janelaFalsa.abertas = []
         janelaFalsa.abertasProps = []
         janelaFalsa.confirmacoes = []
@@ -271,6 +287,8 @@ TestCase {
         tela.itens = []
         tela.naoImportadas = []
         conflitoCnpj.mostrados = []
+        escolhaFornecedor.perguntas = []
+        tela.visible = true
         travaDescartar.running = false
         linhaCompraFalsa.item = ({})
         painel.fechou = false
@@ -300,94 +318,127 @@ TestCase {
         compare(janelaFalsa.avisos.length, 1, JSON.stringify(janelaFalsa.avisos))
         const a = janelaFalsa.avisos[0]
         compare(a.tipo, "erro")
-        // Revisão 35, achado 1: o aviso só diz quantos não entraram (cabe nas 4 linhas); o motivo e o resumo ficam
-        // no cartão da tela, inteiros.
-        compare(a.texto, "1 arquivo não entrou. O motivo está na tela.")
+        // O aviso só diz quantos não entraram; o motivo e o que entrou ficam na janelinha, inteiros.
+        compare(a.texto, "1 arquivo não entrou.")
         compare(tela.errosImportacao, ["x.xml: XML alterado"])
-        verify(tela.resumoImportacao.indexOf("2 notas importadas") >= 0, tela.resumoImportacao)
-        verify(tela.resumoImportacao.indexOf("1 nota já estava em Compras") >= 0, tela.resumoImportacao)
+        compare(tela.resumoImportacao, "2 notas importadas. 1 nota já estava aqui.")
+        compare(a.botao, "Ver os motivos")
+        a.acao()
+        compare(janelaDosMotivos.aberturas, 1, "o botão abre os motivos")
+        compare(janelaFalsa.retirados, ["importacao_de_notas"], "o aviso ficou repetido embaixo dos motivos")
+        // Já tirados da lista, o botão de um aviso velho diz isso, em vez de abrir uma lista vazia.
+        tela.errosImportacao = []
+        a.acao()
+        compare(janelaDosMotivos.aberturas, 1)
+        compare(janelaFalsa.avisos[1].texto, "Estes arquivos já saíram da lista.")
     }
 
-    function test_r35_a1_muitos_erros_todos_no_cartao_e_o_aviso_curto() {
+    function test_r35_a1_muitos_erros_todos_nos_motivos_e_o_aviso_curto() {
         const erros = []
         for (let i = 0; i < 9; ++i)
             erros.push("nota-" + i + ".xml: este arquivo não é uma nota fiscal eletrônica")
         Api.respostas = [{ ok: true, dados: { compras: [{ id: "a" }, { id: "b" }], erros: erros, conflitos: [] } }]
         tela.importar(["pasta"])
         compare(janelaFalsa.avisos.length, 1, JSON.stringify(janelaFalsa.avisos))
-        compare(janelaFalsa.avisos[0].texto, "9 arquivos não entraram. Os motivos estão na tela.")
+        compare(janelaFalsa.avisos[0].texto, "9 arquivos não entraram.")
         compare(tela.errosImportacao.length, 9, "os 9, sem o '… e mais'")
         compare(tela.errosImportacao[8], erros[8])
-        // A importação seguinte, sem erro, tira o cartão.
+        // A importação seguinte, sem erro, começa sem eles.
         Api.respostas = [{ ok: true, dados: { compras: [{ id: "c" }, { id: "d" }], erros: [], conflitos: [] } }]
         tela.importar(["pasta"])
         compare(tela.errosImportacao.length, 0)
         compare(tela.resumoImportacao, "")
     }
 
-    // Revisão 35, achado 1b: sem erro, as 4 partes no aviso davam 8 linhas a 340 px (o aviso mostra 4) e sumiam em
-    // 4 s. O aviso só diz onde está o resumo; o cartão "Importação concluída" fica com uma parte por linha, inteiras,
-    // até o "Fechar".
-    function test_r35_a1b_varias_partes_aviso_curto_e_resumo_no_cartao() {
+    // Revisão 35, achado 1b: o resumo inteiro, com as 4 partes, num aviso só. As frases curtas cabem também no cartão de
+    // reserva, na menor janela (qml_aviso_estados_016); nada fica para trás na tela.
+    function test_r35_a1b_o_resumo_inteiro_num_aviso_so() {
         Api.respostas = [{ ok: true, dados: { compras: [{ id: "a" }, { id: "b" }], erros: [], conflitos: [],
                                               pecasCadastradas: 340, pendenciasIdentificacao: 25, jaEmCompras: 12 } }]
         tela.importar(["pasta"])
         compare(janelaFalsa.avisos.length, 1, JSON.stringify(janelaFalsa.avisos))
-        compare(janelaFalsa.avisos[0].tipo, "ok")
-        compare(janelaFalsa.avisos[0].texto, avisoDoResumo)
+        const a = janelaFalsa.avisos[0]
+        compare(a.tipo, "ok")
+        compare(a.texto, "2 notas importadas. 340 peças novas. 25 itens a decidir. 12 notas já estavam aqui.")
+        // Há o que fazer: o botão o segura até o clique, e leva ao assistente mesmo com a tela fechada.
+        compare([a.botao, a.destino.funcao], ["Conferir itens", "TelaPendenciasXml"])
         compare(tela.errosImportacao.length, 0)
-        compare(tela.resumoImportacao.split(quebra),
-                ["2 notas importadas. Abra cada uma para conferir e lançar.",
-                 "340 peças novas cadastradas automaticamente.",
-                 "25 itens com identificação duvidosa enviados para conferência em Peças.",
-                 "12 notas já estavam em Compras e não entraram de novo."])
-        verify(cartaoResumoVisivel(), "o cartão do resumo aparece")
-        fecharResumo()
         compare(tela.resumoImportacao, "")
-        verify(!cartaoResumoVisivel(), "o Fechar tira o cartão")
     }
 
-    // Com uma nota, a Compra abre por cima; a tela de Compras fica viva embaixo (a pilha empilha), com o cartão.
-    function test_r35_a1b_uma_nota_abre_a_compra_e_o_resumo_espera_em_compras() {
+    // Com uma nota, a Compra abre por cima; o resumo diz o que ela não mostra.
+    function test_r35_a1b_uma_nota_abre_a_compra_e_o_aviso_diz_o_resto() {
         Api.respostas = [{ ok: true, dados: { compras: [{ id: "a" }], erros: [], conflitos: [], jaEmCompras: 1,
                                               pecasCadastradas: 1 } }]
         tela.importar(["pasta"])
         compare(janelaFalsa.abertas, ["TelaCompra"])
         compare(janelaFalsa.avisos.length, 1, JSON.stringify(janelaFalsa.avisos))
-        compare(janelaFalsa.avisos[0].texto, avisoDoResumo)
-        compare(tela.resumoImportacao.split(quebra),
-                ["1 peça nova cadastrada automaticamente.", "1 nota já estava em Compras e não entrou de novo."])
-        verify(cartaoResumoVisivel())
+        compare(janelaFalsa.avisos[0].texto, "1 nota importada. 1 peça nova. 1 nota já estava aqui.")
+        verify(!janelaFalsa.avisos[0].botao)
+        // Só ela: a Compra aberta já diz que entrou.
+        Api.respostas = [{ ok: true, dados: { compras: [{ id: "b" }], erros: [], conflitos: [] } }]
+        tela.importar(["pasta"])
+        compare([janelaFalsa.abertas.length, janelaFalsa.avisos.length], [2, 1])
     }
 
-    // Uma parte só cabe no aviso (a medida a 340 px está no qml_aviso_estados_016): fica como era, sem cartão.
-    function test_r35_a1b_uma_parte_so_fica_no_aviso() {
+    // A nota de outro CNPJ entra na conta, uma vez, mesmo repetida em dois arquivos.
+    function test_023_nota_de_outro_cnpj_no_resumo() {
+        const c = n => ({ arquivo: n + ".xml", numero: "7", serie: "1", emitenteDocumento: "11", destinatarioDocumento: "22", emitenteNome: "A" })
+        Api.respostas = [{ ok: true, dados: { compras: [{ id: "a" }, { id: "b" }], erros: [], conflitos: [c("a"), c("b")] } }]
+        tela.importar(["pasta"])
+        compare(janelaFalsa.avisos.length, 1, JSON.stringify(janelaFalsa.avisos))
+        compare(janelaFalsa.avisos[0].texto, "2 notas importadas. 1 nota é de outro CNPJ e não entrou.")
+        compare(conflitoCnpj.mostrados.length, 1)
+    }
+
+    function test_r35_a1b_uma_parte_so() {
         Api.respostas = [{ ok: true, dados: { compras: [{ id: "a" }, { id: "b" }], erros: [], conflitos: [] } }]
         tela.importar(["pasta"])
         compare(janelaFalsa.avisos.length, 1, JSON.stringify(janelaFalsa.avisos))
         compare(janelaFalsa.avisos[0].tipo, "ok")
-        compare(janelaFalsa.avisos[0].texto, "2 notas importadas. Abra cada uma para conferir e lançar.")
+        compare(janelaFalsa.avisos[0].texto, "2 notas importadas.")
         compare(tela.resumoImportacao, "")
-        verify(!cartaoResumoVisivel())
     }
 
-    // Com erro, o resumo fica no cartão "não entraram" (achado 1); o "Importação concluída" não aparece junto.
-    // E a importação seguinte, de uma parte só, tira o resumo da anterior.
-    function test_r35_a1b_com_erro_so_o_cartao_dos_que_nao_entraram() {
+    // Com erro, o que entrou espera com os motivos; a importação seguinte, sem erro, começa limpa e troca o aviso no lugar.
+    function test_r35_a1b_com_erro_o_resumo_vai_com_os_motivos() {
         Api.respostas = [{ ok: true, dados: { compras: [{ id: "a" }, { id: "b" }], erros: ["x.xml: falha"],
                                               conflitos: [], pecasCadastradas: 2 } }]
         tela.importar(["pasta"])
         compare(janelaFalsa.avisos[0].tipo, "erro")
-        verify(tela.resumoImportacao !== "", "o resumo vai ao cartão dos que não entraram")
-        verify(!cartaoResumoVisivel(), "com erro, o cartão do resumo não aparece")
-        Api.respostas = [{ ok: true, dados: { compras: [{ id: "c" }, { id: "d" }], erros: [], conflitos: [],
-                                              pecasCadastradas: 2 } }]
-        tela.importar(["pasta"])
-        verify(cartaoResumoVisivel(), "sem erro e com duas partes, o cartão do resumo")
+        compare(tela.resumoImportacao, "2 notas importadas. 2 peças novas.")
         Api.respostas = [{ ok: true, dados: { compras: [], erros: [], conflitos: [], jaEmCompras: 1 } }]
         tela.importar(["pasta"])
         compare(tela.resumoImportacao, "")
-        verify(!cartaoResumoVisivel(), "a importação seguinte, de uma parte, tira o resumo da anterior")
+        compare(janelaFalsa.avisos[1].texto, "1 nota já estava aqui.")
+        verify(janelaFalsa.avisos[0].assunto !== "" && janelaFalsa.avisos[0].assunto === janelaFalsa.avisos[1].assunto)
+    }
+
+    // O emitente tem mais de uma ficha de fornecedor: nada entra nem é avisado antes da escolha, e a mesma lista volta ao
+    // núcleo com a ficha escolhida. Fechar a pergunta, ou já ter saído da tela, não importa.
+    function test_fornecedor_com_duas_fichas_pergunta_antes_data() {
+        return [{ tag: "escolheu", fichas: { "11222333000181": "f2" }, entra: true },
+                { tag: "fechou a pergunta", fichas: null, entra: false },
+                { tag: "saiu da tela", fichas: { "11222333000181": "f2" }, saiu: true, entra: false }]
+    }
+    function test_fornecedor_com_duas_fichas_pergunta_antes(d) {
+        const grupos = [{ documento: "11222333000181", nome: "Fornecedor A", fichas: [{ id: "f1" }, { id: "f2" }] }]
+        Api.respostas = [{ ok: true, dados: { fornecedoresConferir: grupos } },
+                         { ok: true, dados: { compras: [{ id: "a" }], erros: [], conflitos: [], jaEmCompras: 1 } }]
+        tela.importar(["a.xml", "b.xml"])
+        compare(escolhaFornecedor.perguntas.map(p => p.lista), [grupos])
+        compare([janelaFalsa.avisos.length, janelaFalsa.abertas.length, tela.importando], [0, 0, false], "antes da escolha")
+        compare(Api.gravacoesDemoradas.map(g => g.dados.fornecedoresEscolhidos), [undefined])
+        tela.visible = !d.saiu
+        escolhaFornecedor.perguntas[0].fim(d.fichas)
+        compare(Api.gravacoesDemoradas.length, d.entra ? 2 : 1)
+        compare(janelaFalsa.abertas, d.entra ? ["TelaCompra"] : [])
+        compare(janelaFalsa.avisos.length, d.entra ? 1 : 0)
+        verify(!tela.importando)
+        if (d.entra)
+            compare([Api.gravacoesDemoradas[1].comando, Api.gravacoesDemoradas[1].dados.caminhos,
+                     Api.gravacoesDemoradas[1].dados.fornecedoresEscolhidos],
+                    ["compra_importar", ["a.xml", "b.xml"], d.fichas])
     }
 
     function test_n1_uma_nota_e_as_que_ja_estavam() {
@@ -396,14 +447,14 @@ TestCase {
         compare(janelaFalsa.abertas, ["TelaCompra"])
         compare(janelaFalsa.avisos.length, 1, JSON.stringify(janelaFalsa.avisos))
         compare(janelaFalsa.avisos[0].tipo, "ok")
-        verify(janelaFalsa.avisos[0].texto.indexOf("2 notas já estavam em Compras") >= 0, janelaFalsa.avisos[0].texto)
+        compare(janelaFalsa.avisos[0].texto, "1 nota importada. 2 notas já estavam aqui.")
     }
 
     function test_n1_so_as_que_ja_estavam() {
         Api.respostas = [{ ok: true, dados: { compras: [], erros: [], conflitos: [], jaEmCompras: 3 } }]
         tela.importar(["pasta"])
         compare(janelaFalsa.avisos.length, 1, JSON.stringify(janelaFalsa.avisos))
-        verify(janelaFalsa.avisos[0].texto.indexOf("3 notas já estavam em Compras") >= 0, janelaFalsa.avisos[0].texto)
+        compare(janelaFalsa.avisos[0].texto, "3 notas já estavam aqui.")
     }
 
     function test_t111_aviso_pecas_cadastradas_e_pendencias_uma_mensagem_so() {
@@ -413,11 +464,7 @@ TestCase {
         compare(janelaFalsa.abertas, ["TelaCompra"])
         compare(janelaFalsa.avisos.length, 1, JSON.stringify(janelaFalsa.avisos))
         compare(janelaFalsa.avisos[0].tipo, "ok")
-        // Revisão 35, achado 1b: duas partes vão ao cartão do resumo, inteiras; o aviso diz onde ele está.
-        compare(janelaFalsa.avisos[0].texto, avisoDoResumo)
-        verify(tela.resumoImportacao.indexOf("3 peças novas cadastradas automaticamente") >= 0, tela.resumoImportacao)
-        verify(tela.resumoImportacao.indexOf("1 item com identificação duvidosa enviado para conferência") >= 0,
-               tela.resumoImportacao)
+        compare(janelaFalsa.avisos[0].texto, "1 nota importada. 3 peças novas. 1 item a decidir.")
     }
 
     function test_t111_singular_e_plural_com_erro() {
@@ -426,10 +473,7 @@ TestCase {
         tela.importar(["pasta"])
         compare(janelaFalsa.avisos.length, 1, JSON.stringify(janelaFalsa.avisos))
         compare(janelaFalsa.avisos[0].tipo, "erro")
-        // Revisão 35, achado 1: o resumo e o motivo no cartão da tela.
-        verify(tela.resumoImportacao.indexOf("1 peça nova cadastrada automaticamente") >= 0, tela.resumoImportacao)
-        verify(tela.resumoImportacao.indexOf("2 itens com identificação duvidosa enviados para conferência") >= 0,
-               tela.resumoImportacao)
+        compare(tela.resumoImportacao, "2 notas importadas. 1 peça nova. 2 itens a decidir.")
         compare(tela.errosImportacao, ["z.xml: falha"])
     }
 
@@ -512,7 +556,7 @@ TestCase {
         compare(janelaFalsa.abertasProps.length, 1)
         compare(janelaFalsa.abertasProps[0].nome, "TelaPendenciasXml")
         compare(janelaFalsa.abertasProps[0].props.chaveNfe, "")
-        painel.abrirPendencias(undefined)
+        clicarConferirPendencias({})
         compare(janelaFalsa.abertasProps[1].props.chaveNfe, "", "chave ausente vira texto vazio, nunca undefined")
     }
 
@@ -531,9 +575,7 @@ TestCase {
         compare(Api.gravacoesDemoradas[0].comando, "compra_importar")
         compare(Api.gravacoesDemoradas[0].dados.caminhos.length, 2, JSON.stringify(Api.gravacoesDemoradas[0].dados))
         compare(janelaFalsa.avisos.length, 1)
-        // Revisão 35, achado 1b: três partes; o "2 notas importadas" fica no cartão do resumo.
-        compare(janelaFalsa.avisos[0].texto, avisoDoResumo)
-        verify(tela.resumoImportacao.indexOf("2 notas importadas") >= 0, tela.resumoImportacao)
+        compare(janelaFalsa.avisos[0].texto, "2 notas importadas. 2 peças novas. 1 item a decidir.")
     }
 
     function test_t111_h9_linha_item_editavel_motivo_e_baixou() {
@@ -567,12 +609,12 @@ TestCase {
 
     function test_t111_fiscal_notas_navega_para_compras_filtrada_ou_nota_unica() {
         Api.respostas = [{ ok: true }, { ok: true }]
-        telaInicioFalsa.abrirAviso({ id: "fiscal_notas", funcao: "compras", alvo: "" })
+        telaInicioFalsa.levar({ funcao: "compras", vista: "aguardando_autorizacao", alvo: "" }, { id: "fiscal_notas" })
         compare(janelaFalsa.abertasProps.length, 1)
         compare(janelaFalsa.abertasProps[0].nome, "TelaCompras")
         compare(janelaFalsa.abertasProps[0].props.filtro, "aguardando_autorizacao")
 
-        telaInicioFalsa.abrirAviso({ id: "fiscal_notas", funcao: "compras", alvo: "cp-unica" })
+        telaInicioFalsa.levar({ funcao: "compras", vista: "aguardando_autorizacao", alvo: "cp-unica" }, { id: "fiscal_notas" })
         compare(janelaFalsa.abertasProps.length, 2)
         compare(janelaFalsa.abertasProps[1].nome, "TelaCompra")
         compare(janelaFalsa.abertasProps[1].props.compraId, "cp-unica")
@@ -585,7 +627,7 @@ TestCase {
         verify(linhaCompraFalsa.aguardandoConferencia, "deve oferecer botão Conferir")
 
         linhaCompraFalsa.item = { situacao: "rascunho", pendentes: 0, autorizacao: "negada", podeLancar: false }
-        compare(linhaCompraFalsa.textoSituacao(), "Nota bloqueada")
+        compare(linhaCompraFalsa.textoSituacao(), "Bloqueada")
         verify(!linhaCompraFalsa.aguardandoConferencia, "nota bloqueada não oferece Conferir")
 
         linhaCompraFalsa.item = { situacao: "rascunho", pendentes: 0, autorizacao: "confirmada_gerente", podeLancar: true }
@@ -603,7 +645,7 @@ TestCase {
     }
 
     function test_t111_tela_compra_tem_conferencia_no_cartao_e_copiar_chave() {
-        verify(%TEM_ATALHO_CONFERENCIA%, "TelaCompra.qml deve oferecer conferência no cartão Para lançar")
+        verify(%TEM_ATALHO_CONFERENCIA%, "TelaCompra.qml deve oferecer conferência entre as abas e o quadro")
         verify(%TEM_COPIAR_CHAVE%, "TelaCompra.qml deve oferecer botão Copiar chave no painel de conferência")
     }
 
@@ -614,7 +656,7 @@ TestCase {
         ])
         compare(tela.naoImportadas.length, 1, "D-IMG-1: mesma nota em dois arquivos conta uma única vez")
         compare(tela.naoImportadas[0].arquivos.length, 2, "D-IMG-1: preserva os dois arquivos agrupados")
-        verify(tela.textoArquivosDaNota(tela.naoImportadas[0]).indexOf("+1 arquivo") >= 0)
+        compare(tela.naoImportadas[0].arquivo, "498752-nfe.xml, 498752-nfe (1).xml", "D-IMG-1: nenhum dos dois nomes some")
         compare(conflitoCnpj.mostrados.length, 1)
     }
 
@@ -625,19 +667,21 @@ TestCase {
             { arquivo: "c.xml", numero: "103", serie: "1", emitenteDocumento: "11", destinatarioDocumento: "22", emitenteNome: "C" }
         ])
         compare(tela.naoImportadas.length, 3)
-        tela.descartarNaoImportada(tela.naoImportadas[0], false)
+        tela.descartarNaoImportada(tela.naoImportadas[0])
         compare(tela.naoImportadas.length, 2)
+        compare(janelaFalsa.avisos.pop().texto, "A nota 101 foi descartada.")
         verify(travaDescartar.running)
         // Segundo clique imediato durante a janela de 400 ms é bloqueado (na lista e na janelinha).
-        tela.descartarNaoImportada(tela.naoImportadas[0], false)
-        tela.descartarNaoImportada(tela.naoImportadas[0], true)
+        tela.descartarNaoImportada(tela.naoImportadas[0])
+        tela.descartarNaoImportada(tela.naoImportadas[0])
         compare(tela.naoImportadas.length, 2, "T054-C2-R7: clique duplo rápido não pode descartar a nota seguinte")
+        compare(janelaFalsa.avisos.length, 0, "disse que descartou, e não descartou")
         // Após a janela de 400 ms, descartar pela janelinha remove a nota e também rearma a trava.
         travaDescartar.running = false
-        tela.descartarNaoImportada(tela.naoImportadas[0], true)
+        tela.descartarNaoImportada(tela.naoImportadas[0])
         compare(tela.naoImportadas.length, 1)
         verify(travaDescartar.running, "T054-C2-R7: descarte pela janelinha também rearma trava pós-fechamento")
-        tela.descartarNaoImportada(tela.naoImportadas[0], false)
+        tela.descartarNaoImportada(tela.naoImportadas[0])
         compare(tela.naoImportadas.length, 1, "T054-C2-R7: clique imediato na lista após fechar janelinha fica bloqueado")
     }
 
@@ -648,7 +692,9 @@ TestCase {
         const txt = janelaFalsa.avisos[0].texto
         verify(txt.indexOf("Nada novo") < 0, "N5.1: não pode dizer Nada novo quando há compras: " + txt)
         verify(!txt.startsWith(" "), "T110-P3: não pode começar com espaço: '" + txt + "'")
-        verify(txt.indexOf("abra em Compras") >= 0, "T110-P3: singular correto para 1 nota: " + txt)
+        compare(txt, "2 códigos de fornecedor ligados às peças. 1 nota de compra foi para Compras, em rascunho.", "T110-P3: singular correto para 1 nota")
+        // 023: falta conferir e lançar, então o aviso fica até o clique e leva lá.
+        compare([janelaFalsa.avisos[0].tipo, janelaFalsa.avisos[0].botao, janelaFalsa.avisos[0].destino.funcao], ["acao", "Abrir Compras", "TelaCompras"])
         compare([rascunho.concluidos, painel.fechou], [1, true], "cadastrado: o rascunho acaba e a janelinha fecha")
     }
     // 024 T119: com algo escrito nas pendências, o rascunho continua, e a janelinha passa para elas com a mesma frase.
@@ -733,47 +779,47 @@ def executar_qml(programa, pasta, arquivo, esperado=None):
     if not qt or (esperado and esperado != qt):
         sys.exit("T108: versão ausente ou divergente")
     if arquivo == "tst_t108.qml" and not re.search(
-            r"^Totals: 33 passed, 0 failed, 0 skipped, 0 blacklisted,", r.stdout, re.M):
+            r"^Totals: 37 passed, 0 failed, 0 skipped, 0 blacklisted,", r.stdout, re.M):
         sys.exit("T108: resultado incompleto")
     return qt
 
 
 def main():
-    inicio = open(os.path.join(RAIZ, "app", "qml", "TelaInicio.qml"), encoding="utf-8").read()
+    destinos = open(os.path.join(RAIZ, "app", "qml", "DestinosDosAvisos.qml"), encoding="utf-8").read()
     compras = open(os.path.join(RAIZ, "app", "qml", "TelaCompras.qml"), encoding="utf-8").read()
     linha_compra = open(os.path.join(RAIZ, "app", "qml", "LinhaCompra.qml"), encoding="utf-8").read()
     compra = open(os.path.join(RAIZ, "app", "qml", "TelaCompra.qml"), encoding="utf-8").read()
     linha_item = open(os.path.join(RAIZ, "app", "qml", "LinhaItemCompra.qml"), encoding="utf-8").read()
     cad = open(os.path.join(RAIZ, "app", "qml", "ImportarCadastros.qml"), encoding="utf-8").read()
     resolver_antigo = resolver_por_item(os.path.join(RAIZ, "app", "qml"))
-    nota_bloco = achar(r"Nota \{\n\s*visible: text !== \"\"\n\s*text: \{\n(.*?)\n\s*\}\n\s*font\.pixelSize: 13", linha_item, "nota do item", 1)
+    nota_bloco = achar(r"Nota \{\n\s*visible: text !== \"\"\n\s*text: \{\n(.*?)\n\s*\}\n\s*font\.pixelSize: Tema\.letra\.apoio\.pixelSize", linha_item, "nota do item", 1)
     situacao_bloco = achar(r"readonly property string textoSituacao: \{\n(.*?)\n    \}\n", linha_compra, "textoSituacao", 1)
     trocas = {
-        "%ABRIR_AVISO%": achar(r"^    function abrirAviso\(aviso\) \{\n.*?^    \}\n", inicio, "abrirAviso"),
+        "%LEVAR_AVISO%": achar(r"^    function levar\(botao, aviso\) \{\n.*?^    \}\n", destinos, "levar"),
         "%TEXTO_SITUACAO_COMPRA%": f"(function() {{\n{situacao_bloco}\n}})()",
         "%CONFERIR_COMPRA%": achar(r"^    function conferirCompra\(indice\) \{\n.*?^    \}\n", compras, "conferirCompra"),
-        "%IMPORTAR%": achar(r"^    function importar\(arquivos\) \{\n.*?^    \}\n", compras, "importar"),
-        "%VIS_CARTAO_RESUMO%": achar(r"objectName: \"cartaoResumoImportacao\"[^}]*?\n\s*visible: ([^\n]+)\n", compras,
-                                     "visible do cartão do resumo", 1),
-        "%FECHAR_CARTAO_RESUMO%": achar(r"objectName: \"botaoFecharResumoImportacao\"[^}]*?\n\s*onClicked: ([^\n]+)\n",
-                                        compras, "Fechar do cartão do resumo", 1),
+        "%IMPORTAR%": achar(r"^    function importar\(arquivos, fornecedores\) \{\n.*?^    \}\n", compras, "importar"),
         "%CHAVE_NOTA%": achar(r"^    function chaveDaNota\(c\) \{\n.*?^    \}\n", compras, "chaveDaNota"),
         "%ARQUIVOS_NOTA%": achar(r"^    function arquivosDaNota\(c\) \{\n.*?^    \}\n", compras, "arquivosDaNota"),
-        "%TEXTO_ARQUIVOS_NOTA%": achar(r"^    function textoArquivosDaNota\(c\) \{\n.*?^    \}\n", compras, "textoArquivosDaNota"),
-        "%GUARDAR_NAO_IMPORTADAS%": achar(r"^    function guardarNaoImportadas\(conflitos\) \{\n.*?^    \}\n", compras, "guardarNaoImportadas"),
-        "%DESCARTAR_NAO_IMPORTADA%": achar(r"^    function descartarNaoImportada\(c, daJanelinha\) \{\n.*?^    \}\n", compras, "descartarNaoImportada"),
+        "%CONTAR%": achar(r"^    function contar\(quantos, um, varios\) \{[^\n]*\}\n", compras, "contar"),
+        "%FRASE_NAO_ENTRARAM%": achar(r"^    function fraseDosQueNaoEntraram\(\) \{\n.*?^    \}\n", compras, "fraseDosQueNaoEntraram"),
+        "%VER_MOTIVOS%": achar(r"^    function verMotivos\(\) \{\n.*?^    \}\n", compras, "verMotivos"),
+        "%GUARDAR_NAO_IMPORTADAS%": achar(r"^    function guardarNaoImportadas\(conflitos, jaVistas\) \{\n.*?^    \}\n", compras, "guardarNaoImportadas"),
+        "%DESCARTAR_NAO_IMPORTADA%": achar(r"^    function descartarNaoImportada\(c\) \{\n.*?^    \}\n", compras, "descartarNaoImportada"),
         "%DESCARTAR%": achar(r"^    function descartar\(\) \{\n.*?^    \}\n", compra, "descartar"),
         "%NOTA_ITEM%": f"(function() {{\n{nota_bloco.replace('linha.', 'linhaItem.')}\n}})()",
         "%VIS_BAIXOU%": achar(r"// O custo baixou: o preço baixa junto\?\n\s*SuperficieCartao \{\n\s*visible: ([^\n]+)", linha_item, "visivel custoBaixou", 1).replace("linha.", "linhaItem."),
-        # D22: o atalho agora passa a chave da nota (abrirPendencias(tela.compra ? tela.compra.chave : "")).
-        "%TEM_ATALHO_PENDENCIAS%": "true" if ("pendenciasXml.abrirPendencias(" in compra and "Conferir pendências" in compra) else "false",
+        # D22 e TEL-23. A compra chama o mesmo mediador, sem montar a janela da importação.
+        "%TEM_ATALHO_PENDENCIAS%": "true" if ('ServicosDaTela.abrir("TelaPendenciasXml"' in compra
+                                            and "Conferir pendências" in compra and "ImportarCadastros {" not in compra) else "false",
         "%VIS_CONFERIR_PENDENCIAS%": achar(r"visible: (tela\.rascunho && !!tela\.compra && tela\.compra\.pendentes > 0)\n\s*text: \"Conferir pendências",
                                            compra, "visible do botão Conferir pendências", 1),
-        "%CLIQUE_CONFERIR_PENDENCIAS%": achar(r"text: \"Conferir pendências.*?onClicked: (pendenciasXml\.abrirPendencias\([^\n]*\))\n",
-                                              compra, "onClicked do botão Conferir pendências", 1),
+        "%CLIQUE_CONFERIR_PENDENCIAS%": achar(r"text: \"Conferir pendências.*?onClicked: (ServicosDaTela\.abrir\([^\n]*\))\n",
+                                              compra, "onClicked do botão Conferir pendências", 1)
+                                              .replace("ServicosDaTela.", "janelaFalsa."),
         "%SEM_RESOLVER_POR_ITEM%": "false" if resolver_antigo else "true",
         "%ONDE_RESOLVER%": ", ".join(resolver_antigo).replace('"', "'"),
-        "%TEM_ATALHO_CONFERENCIA%": "true" if ("Conferir autorização…" in compra and "abrirConferenciaAoAbrir" in compra) else "false",
+        "%TEM_ATALHO_CONFERENCIA%": "true" if ("Registrar conferência" in compra and "onClicked: tela.abrirConferencia()" in compra and "abrirConferenciaAoAbrir" in compra) else "false",
         "%TEM_COPIAR_CHAVE%": "true" if ("Copiar chave" in compra and "chaveSemEspacos.copy()" in compra) else "false",
         "%TEXTO%": achar(r"^    function texto\(n, um, varios\) \{\n.*?^    \}\n", cad, "texto"),
         "%CHEGOU%": achar(r"^    function chegouAPrevia\(r, oQue, opcoes\) \{\n.*?^    \}\n", cad, "chegouAPrevia"),
@@ -781,8 +827,6 @@ def main():
                                 "o que entra e o que fica de fora"),
         "%DEPOIS_IMPORTAR%": achar(r"^    function depoisDeImportar\(r\) \{\n.*?^    \}\n", cad, "depoisDeImportar")
                              .replace("ServicosDaTela.", "janelaFalsa."),
-        "%ABRIR_PENDENCIAS%": achar(r"^    function abrirPendencias\(chaveNfe\) \{\n.*?^    \}\n", cad, "abrirPendencias")
-                              .replace("ServicosDaTela.", "janelaFalsa."),
     }
     if FALTANDO:
         sys.exit("T108: o QML mudou e estes trechos não foram achados (o teste não monta QML quebrado): "
@@ -795,14 +839,17 @@ def main():
         sys.exit("T108: marcadores sem troca no QML do teste: " + ", ".join(sobrou))
     pasta = tempfile.mkdtemp(prefix="rustinho-qml-t108-")
     try:
-        mod = os.path.join(pasta, "falsos")
+        # O nome do módulo é o do programa: o ServicosDaTela de verdade o importa.
+        mod = os.path.join(pasta, "rustinho")
         os.makedirs(mod)
         with open(os.path.join(mod, "Api.qml"), "w", encoding="utf-8") as f:
             f.write(API)
         with open(os.path.join(mod, "Tema.qml"), "w", encoding="utf-8") as f:
             f.write(TEMA)
+        shutil.copyfile(os.path.join(RAIZ, "app", "base", "ServicosDaTela.qml"), os.path.join(mod, "ServicosDaTela.qml"))
         with open(os.path.join(mod, "qmldir"), "w", encoding="utf-8") as f:
-            f.write("module falsos\nsingleton Api 1.0 Api.qml\nsingleton Tema 1.0 Tema.qml\n")
+            f.write("module rustinho\nsingleton Api 1.0 Api.qml\nsingleton Tema 1.0 Tema.qml\n")
+            f.write("singleton ServicosDaTela 1.0 ServicosDaTela.qml\n")
         with open(os.path.join(pasta, "tst_t108.qml"), "w", encoding="utf-8") as f:
             f.write(teste)
         programa = runner()

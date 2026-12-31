@@ -34,11 +34,12 @@ CASOS = [
 
 
 def ligacao_no_cenario():
-    """B3 da revisão E1: o controle do D no roteiro usa mesmo `controle_valido(natural, como_controle)` (sem isso, a
-    prova da função passaria com o roteiro voltando ao critério antigo)."""
+    """B3 da revisão E1: todo controle do D no roteiro (com o vão e sem ele) usa mesmo `controle_valido(natural,
+    como_controle)` (sem isso, a prova da função passaria com o roteiro voltando ao critério antigo)."""
     import ast
     caminho = os.path.join(os.path.dirname(os.path.abspath(__file__)), "telas_avisos_topo.py")
     arvore = ast.parse(open(caminho, encoding="utf-8").read())
+    controles = []
     for no in ast.walk(arvore):
         if (isinstance(no, ast.Call) and isinstance(no.func, ast.Name) and no.func.id == "ok" and no.args
                 and isinstance(no.args[0], ast.Constant)
@@ -46,8 +47,8 @@ def ligacao_no_cenario():
             usa = [c for c in ast.walk(no.args[1]) if isinstance(c, ast.Call)
                    and isinstance(c.func, ast.Name) and c.func.id == "controle_valido"
                    and [a.id for a in c.args if isinstance(a, ast.Name)] == ["natural", "como_controle"]]
-            return bool(usa)
-    return False
+            controles.append(bool(usa))
+    return len(controles) == 2 and all(controles)
 
 
 def main():

@@ -85,16 +85,22 @@ Item {
             const icones = filhos(tela, "iconeDoRascunho")
             compare(icones.length, lista.length * 2, "um desenho por rascunho, nas duas listas")
             icones.forEach((icone, i) => {
-                const tipo = lista[i % lista.length], linha = icone.parent
+                const tipo = lista[i % lista.length]
+                // O ícone passou a morar num círculo dentro da LinhaBase.
+                let linha = icone.parent
+                while (linha && linha.modelData === undefined)
+                    linha = linha.parent
+                verify(linha)
+                const desenho = icone.mapToItem(linha, 0, 0)
                 verify(icone.visible && icone.width === 24 && icone.desenhos[icone.nome], tipo + " tem desenho: " + icone.nome)
                 compare(icone.nome === "rascunho", tipos[tipo] === undefined, tipo + ": só o desconhecido usa o desenho dos Rascunhos")
                 const nome = textos(linha).find(t => t.text.indexOf(tipos[tipo] || "Trabalho guardado") >= 0)
                 verify(nome, tipo + " mostra o nome")
                 for (const t of textos(linha)) {
                     const p = t.mapToItem(linha, 0, 0)
-                    verify(p.x >= icone.x + icone.width || p.y >= icone.y + icone.height, tipo + ": o desenho não cobre " + t.text)
+                    verify(p.x >= desenho.x + icone.width || p.y >= desenho.y + icone.height, tipo + ": o desenho não cobre " + t.text)
                 }
-                verify(icone.y + icone.height <= linha.height, tipo + ": o desenho cabe na linha")
+                verify(desenho.y >= 0 && desenho.y + icone.height <= linha.height, tipo + ": o desenho cabe na linha")
             })
             // Tipos diferentes, desenhos diferentes: é isso que deixa achar num olhar.
             const usados = icones.slice(0, lista.length).map(i => i.nome)

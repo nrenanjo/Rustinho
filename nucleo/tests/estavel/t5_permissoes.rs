@@ -56,12 +56,16 @@ fn dados_para(c: &str, p: &Povo) -> Value {
 /// sem senha com "Digite a senha de um gerente" (campo `senha`), não com "Só o gerente". Lista fechada, igual à do
 /// `api.rs` (`SENHA_NO_PEDIDO`): um comando fora dela continua exigindo "Só o gerente".
 fn pede_a_senha_no_pedido(comando: &str, r: &Value) -> bool {
-    const SENHA_NO_PEDIDO: [&str; 5] = [
+    const SENHA_NO_PEDIDO: [&str; 9] = [
         "p4_gerar_convite",
         "p4_aprovar_este_computador",
         "caixa_retirar",
         "p4_retirar_aprovados_por",
         "gerente_salvar",
+        "usuario_retirar_gerencia",
+        "usuario_confirmar_gerencia",
+        "usuario_conferir_juncao",
+        "usuario_juntar",
     ];
     SENHA_NO_PEDIDO.contains(&comando)
         && r["ok"] == false
@@ -199,7 +203,9 @@ fn t5_6_mudanca_feita_em_outro_caixa_vale_na_hora() {
     // Outro caixa tirou o "gerente" da Cida (chega pela troca de dados).
     l.executar("UPDATE usuario SET gerente = 0 WHERE nome = 'Cida'");
     let m = l.erro("estoque_ajustar", json!({ "produtoId": p.filtro, "quantidade": "6", "motivo": "contagem" }));
-    assert!(m.contains("Só o gerente"), "{m}");
+    assert!(m.contains("Você deixou de ser gerente"), "{m}");
+    let segunda = l.erro("estoque_ajustar", json!({ "produtoId": p.filtro, "quantidade": "6", "motivo": "contagem" }));
+    assert!(segunda.contains("Só o gerente"), "{segunda}");
     // Outro caixa desativou a Bia enquanto ela estava usando.
     l.entrar("Bia", SENHA_BIA);
     l.executar("UPDATE usuario SET ativo = 0 WHERE nome = 'Bia'");
@@ -214,14 +220,17 @@ fn t5_6_mudanca_feita_em_outro_caixa_vale_na_hora() {
 #[test]
 fn t5_9_simultaneidade_uma_senha_so_para_consultar() {
     let (mut l, p) = loja_com_bia();
-    for c in ["troca_historico", "auditoria_listar", "conflitos_listar", "codigos_situacao", "backup_ler"] {
+    for c in ["conflitos_listar", "codigos_situacao"] {
+        l.ok(c, json!({}));
+    }
+    for c in ["troca_historico", "auditoria_listar", "backup_ler"] {
         let m = l.erro(c, json!({}));
         assert!(m.contains("Só o gerente"), "{c}: {m}");
     }
     // Ação desconhecida na lista: recusa sem liberar nada.
     let m = l.erro("gerente_liberar", json!({ "senha": SENHA_ANA, "acoes": ["configuracoes", "inventada"] }));
     assert!(m.contains("para que"), "{m}");
-    assert!(l.erro("conflitos_listar", json!({})).contains("Só o gerente"));
+    assert!(l.erro("troca_historico", json!({})).contains("Só o gerente"));
     // FALHA-05: a Simultaneidade tem consulta própria; a pílula Gerente não abre.
     l.ok("gerente_liberar", json!({ "senha": SENHA_ANA, "acoes": ["configuracoes", "backup", "simultaneidade"] }));
     for c in ["troca_historico", "auditoria_listar", "conflitos_listar", "codigos_situacao", "backup_ler"] {
@@ -232,8 +241,6 @@ fn t5_9_simultaneidade_uma_senha_so_para_consultar() {
     }
     assert_eq!(l.ok("permissao", json!({ "acao": "gerente", "consulta": true }))["pode"], false);
     // Só leitura: gravar ainda pede a senha para a gravação.
-    let m = l.erro("conflitos_manter_todos", json!({}));
-    assert!(m.contains("Só o gerente"), "{m}");
     let m = l.erro("estoque_ajustar", json!({ "produtoId": p.filtro, "quantidade": "1", "motivo": "x" }));
     assert!(m.contains("Só o gerente"), "{m}");
     // Uma linha na auditoria, com as três partes.
@@ -246,7 +253,7 @@ fn t5_9_simultaneidade_uma_senha_so_para_consultar() {
         )
         .unwrap();
     assert!(
-        d.contains("consultar configurações da loja; backup e restaurar; a Simultaneidade (duplicatas, histórico e caixas da loja) (só leitura"),
+        d.contains("consultar configurações da loja; backup e restaurar; a Simultaneidade (histórico e caixas da loja) (só leitura"),
         "{d}"
     );
     // A auditoria geral mostra quem, onde e o quê, do mais novo para o mais velho.
@@ -258,13 +265,15 @@ fn t5_9_simultaneidade_uma_senha_so_para_consultar() {
     assert_eq!(primeiro["caixa"], "Caixa 1", "o nome configurado deste caixa: {primeiro}");
     let h = l.ok("troca_historico", json!({}));
     assert!(h["caixas"].is_array() && h["encerradas"].is_array(), "{h}");
+    // O lote vazio de Duplicatas não trata pagamentos. É outra ação auditada.
+    l.ok("conflitos_manter_todos", json!({}));
     // Ao sair da tela, acaba.
     l.ok("gerente_encerrar", json!({}));
     assert!(l.erro("troca_historico", json!({})).contains("Só o gerente"));
 }
 
 /// FALHA-05 (auditoria da 0.9.15): a senha da Simultaneidade abre só a
-/// consulta da Simultaneidade (Duplicatas, Histórico e Caixas da loja, mais
+/// consulta da Simultaneidade (Histórico e Caixas da loja, mais
 /// as Configurações e o Backup que ficam ali), uma vez só para tudo isso; a
 /// pílula Gerente continua pedindo a senha dela, e mexer nas permissões
 /// também.

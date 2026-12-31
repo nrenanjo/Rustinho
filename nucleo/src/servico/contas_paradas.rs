@@ -53,7 +53,7 @@ fn da_troca(conn: &Connection, dispositivo: &str) -> Resultado<Troca> {
             )
             .optional()?;
         let Some((relogio_ms, recente, completo)) = par else { continue };
-        t.relogio_em_duvida |= recente && relogio_ms.abs() > DIA_MS;
+        t.relogio_em_duvida |= recente && !(-DIA_MS..=DIA_MS).contains(&relogio_ms);
         t.em_contato |= recente;
         falta_receber |= recente && !completo;
     }
@@ -66,10 +66,14 @@ fn da_troca(conn: &Connection, dispositivo: &str) -> Resultado<Troca> {
 /// da transação de quem chama.
 pub fn conferir(tx: &Connection, dispositivo: &str, sessao: Option<(&str, bool)>) -> Resultado<()> {
     let Some(estado) = acao::estado_em_memoria(tx)? else { return Ok(()) };
+    let pausado = sem_uso::relogio::anotar(tx)?;
     if let Some((id, _)) = sessao {
         if sem_uso::de_operador(tx, id)? == Some(true) {
             sem_uso::marcar(tx, id, Marca::Uso)?;
         }
+    }
+    if pausado {
+        return Ok(());
     }
     let Troca { relogio_em_duvida, em_contato, em_dia } = da_troca(tx, dispositivo)?;
     let deixaram = estado.deixaram_de_ser_gerente();
@@ -84,6 +88,20 @@ pub fn conferir(tx: &Connection, dispositivo: &str, sessao: Option<(&str, bool)>
         refazer(tx, &estado)?;
     }
     Ok(())
+}
+
+/// Só a sessão de um gerente pode confirmar o relógio deste computador.
+pub(crate) fn confirmar_relogio(tx: &Connection, dispositivo: &str, gerente: &str, alvo: &str) -> Resultado<()> {
+    let estado =
+        acao::estado_em_memoria(tx)?.ok_or_else(|| Erro::validacao("Entre na loja para conferir o relógio."))?;
+    if !matches!(estado.situacao_da_linha(gerente), crate::troca::protocolo4::contas::SituacaoDaLinha::Gerente) {
+        return Err(Erro::validacao("Só um gerente pode confirmar a data e a hora."));
+    }
+    let troca = da_troca(tx, dispositivo)?;
+    if troca.relogio_em_duvida || !troca.em_contato || !troca.em_dia {
+        return Err(Erro::validacao("Confira os relógios dos caixas e aguarde a troca de dados de hoje."));
+    }
+    sem_uso::relogio::confirmar(tx, dispositivo, gerente, alvo)
 }
 
 /// O passo único das contas. Quem voltou pode ter o mesmo nome de um cadastro novo.
@@ -102,12 +120,19 @@ pub fn manter(tx: &Connection, dispositivo: &str, gerente_id: &str, usuario_id: 
         Some(false) => return Err(Erro::validacao(TEXTO_JA_NAO_E_OPERADOR)),
         None => return Err(Erro::NaoEncontrado("Usuário".into())),
     }
-    if sem_uso::marcar(tx, usuario_id, Marca::Manter)? {
+    let retida = sem_uso::relogio::manter(tx, usuario_id)?;
+    if sem_uso::marcar(tx, usuario_id, Marca::Manter)? || retida {
         let detalhe = "Conta mantida: os dias sem uso recomeçam".to_string();
         auditoria::registrar(tx, dispositivo, Some(gerente_id), "usuario.alterar", "usuario", usuario_id, &[detalhe])?;
     }
     if let Some(estado) = acao::estado_em_memoria(tx)? {
-        refazer(tx, &estado)?;
+        if retida {
+            if guardado::refazer_com_conta_mantida(tx, &estado, Some(usuario_id))? > 0 {
+                usuarios::resolver_nomes_repetidos(tx, &substituta::nomes_das_contas(tx)?)?;
+            }
+        } else {
+            refazer(tx, &estado)?;
+        }
     }
     Ok(())
 }

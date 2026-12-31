@@ -3,114 +3,70 @@ import QtQuick.Layouts
 import rustinho
 
 // Um dia do fluxo de caixa: entradas e saídas, com barrinhas.
-Rectangle {
+LinhaBase {
     id: linha
     property var dia: ({})
     property int indice: 0
     property bool mostrarSaldo: false
-
-    radius: Tema.raioCampo
-    // Faixas alternadas (V-6); "hoje" fica destacado no papel (claro).
-    readonly property bool par: (indice + 1) % 2 === 0
-    readonly property bool escura: !dia.hoje && par
-    color: dia.hoje ? Tema.papel : Tema.faixa(par)
-    palette.window: Tema.superficie(color)
-    implicitHeight: coluna.implicitHeight + 16
+    property bool expandida: false
+    readonly property bool compacta: width < Tema.medida.janelinhaLista
+    readonly property real valor: Tema.medida.linhaDupla * 2 + Tema.e2
+    readonly property string periodo: [dia.hoje ? "Hoje" : dia.diaSemana, dia.data].filter(Boolean).join(" · ")
+    readonly property string entrada: "+ " + Tema.valor(dia.entradas)
+    readonly property string saida: "− " + Tema.valor(dia.saidas)
+    readonly property string resultado: "R$ " + Tema.valor(mostrarSaldo ? dia.saldo : dia.resultado)
+    readonly property string detalhes: expandida ? Tema.sigiloTexto((dia.detalhes || []).join(" · ")) : ""
+    ordemDaLinha: indice
+    nomeDaLinha: [periodo, entrada, saida, resultado, expandida ? "aberto" : "recolhido", detalhes].filter(Boolean).join(", ")
+    onAbriuLinha: expandida = !expandida
 
     ColumnLayout {
-        id: coluna
-        x: 14
-        y: 8
-        width: parent.width - 28
-        spacing: 4
-        RowLayout {
-            spacing: 10
+        Layout.fillWidth: true
+        Layout.preferredWidth: 0
+        spacing: Tema.e1
+        ColunaDaLoja {
+            titulo: linha.periodo
+            apoio: linha.compacta ? [linha.entrada, linha.saida, (linha.mostrarSaldo ? "Saldo " : "Resultado ") + linha.resultado].join(" · ") : ""
+            quebrar: true
+        }
+        ColunaDaLoja { visible: linha.detalhes !== ""; apoio: linha.detalhes; quebrar: true }
+        ColumnLayout {
+            visible: linha.expandida && !Tema.oculto
             Layout.fillWidth: true
-            Text {
-                text: linha.dia.data
-                textFormat: Text.PlainText
-                color: Tema.tintaDaFaixa(linha.escura)
-                font.family: Tema.texto
-                font.weight: Font.DemiBold
-                font.pixelSize: 14
-                Layout.preferredWidth: Tema.estreito ? 57 : 82
-            }
-            Text {
-                text: linha.dia.hoje ? "hoje" : linha.dia.diaSemana
-                textFormat: Text.PlainText
-                color: Tema.apagadoDaFaixa(linha.escura)
-                font.family: Tema.serifa
-                font.italic: true
-                font.pixelSize: 13
-                Layout.preferredWidth: 36
-            }
-            // barrinhas
-            Item {
-                id: barras
-                Layout.fillWidth: true
-                implicitHeight: 15
-                Rectangle {
-                    visible: linha.dia.entradas !== "0,00"
-                    y: 0
-                    radius: 3
-                    height: 6
-                    width: Math.max(6, barras.width * linha.dia.barraEntrada)
-                    color: Tema.verdeEscuroDaFaixa(linha.escura)
-                    opacity: 0.55
-                }
-                Rectangle {
-                    visible: linha.dia.saidas !== "0,00"
-                    y: 9
-                    radius: 3
-                    height: 6
-                    width: Math.max(6, barras.width * linha.dia.barraSaida)
-                    color: Tema.vermelhoDaFaixa(linha.escura)
-                    opacity: 0.5
+            spacing: Tema.e1
+            Repeater {
+                model: [linha.dia.barraEntrada || 0, linha.dia.barraSaida || 0]
+                delegate: Rectangle {
+                    required property int index
+                    required property real modelData
+                    visible: modelData > 0
+                    implicitHeight: Tema.e1
+                    Layout.preferredWidth: Math.max(Tema.e1, parent.width * modelData)
+                    radius: Tema.e1
+                    color: index === 0 ? Tema.verdeEscuro : Tema.vermelho
                 }
             }
-            Text {
-                text: linha.dia.entradas !== "0,00" ? "+ " + Tema.valor(linha.dia.entradas) : ""
-                textFormat: Text.PlainText
-                color: Tema.verdeEscuroDaFaixa(linha.escura)
-                font.family: Tema.texto
-                font.weight: Font.DemiBold
-                font.pixelSize: 14
-                horizontalAlignment: Text.AlignRight
-                Layout.preferredWidth: Tema.estreito ? 67 : 96
-            }
-            Text {
-                text: linha.dia.saidas !== "0,00" ? "− " + Tema.valor(linha.dia.saidas) : ""
-                textFormat: Text.PlainText
-                color: Tema.vermelhoDaFaixa(linha.escura)
-                font.family: Tema.texto
-                font.weight: Font.DemiBold
-                font.pixelSize: 14
-                horizontalAlignment: Text.AlignRight
-                Layout.preferredWidth: Tema.estreito ? 67 : 96
-            }
-            Text {
-                visible: linha.mostrarSaldo
-                text: "R$ " + Tema.valor(linha.dia.saldo)
-                textFormat: Text.PlainText
-                color: linha.dia.negativo ? Tema.vermelhoDaFaixa(linha.escura) : Tema.tintaDaFaixa(linha.escura)
-                font.family: Tema.texto
-                font.weight: Font.Bold
-                font.pixelSize: 14
-                horizontalAlignment: Text.AlignRight
-                Layout.preferredWidth: Tema.estreito ? 73 : 104
-            }
         }
-        Text {
-            text: (linha.dia.detalhes || []).join("  ·  ")
-            textFormat: Text.PlainText
-            visible: text !== ""
-            color: Tema.tintaSuaveDaFaixa(linha.escura)
-            font.family: Tema.serifa
-            font.italic: true
-            font.pixelSize: 12
-            elide: Text.ElideRight
-            Layout.fillWidth: true
-            Layout.leftMargin: 128
-        }
+    }
+    ColunaDaLoja {
+        largura: linha.valor
+        visible: !linha.compacta
+        direita: true
+        titulo: linha.entrada
+        tinta: Tema.tintaNo(linha.corDoFundo, Tema.verdeEscuro)
+    }
+    ColunaDaLoja {
+        largura: linha.valor
+        visible: !linha.compacta
+        direita: true
+        titulo: linha.saida
+        tinta: Tema.tintaNo(linha.corDoFundo, Tema.vermelho)
+    }
+    ColunaDaLoja {
+        largura: linha.valor
+        visible: !linha.compacta
+        direita: true
+        titulo: linha.resultado
+        tinta: !Tema.oculto && linha.dia.negativo ? Tema.tintaNo(linha.corDoFundo, Tema.vermelho) : linha.corDoTexto
     }
 }

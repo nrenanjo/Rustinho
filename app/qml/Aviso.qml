@@ -4,7 +4,7 @@ import rustinho
 
 // Aviso curto reservado acima do conteúdo da janela.
 // O comportamento é a proposta (a) da Decisão 4a, a máquina de estados do contrato §12:
-// - ok e info contam 4 s; o erro não conta tempo;
+// - ok e info contam 4 s; o erro não conta tempo, e "acao" (o que pede um gesto) segue as regras do erro;
 // - o erro sai com o toque, com uma troca de tela DEPOIS do gesto que o criou (o erro de um gesto que avisa e volta
 //   pertence à tela de chegada), quando uma janelinha fecha ou abre depois do gesto, ou quando um aviso diferente
 //   chega com ele à vista há 5 s ou mais (só o erro velho é trocado);
@@ -21,6 +21,8 @@ SuperficieCartao {
     readonly property real espaco: 10
     // Aparecendo agora. O espaço reservado depende disto, e não da animação da opacidade (não oscila).
     property bool ativo: false
+    // O erro e o que pede um gesto ("acao": "Feche e abra o Rustinho…") não passam sozinhos.
+    readonly property bool fica: tipo === "erro" || tipo === "acao"
     readonly property real alturaNoAlto: ativo ? height + 2 * espaco : 0
     // O Main liga: a tela de cima da pilha e quantas janelinhas estão abertas.
     property var telaAtual: null
@@ -143,7 +145,7 @@ SuperficieCartao {
         objectName: "tempoDoAviso"
         interval: 4000
         onTriggered: {
-            if (aviso.ativo && aviso.tipo !== "erro")
+            if (aviso.ativo && !aviso.fica)
                 aviso.sair("tempo")
         }
     }
@@ -160,19 +162,19 @@ SuperficieCartao {
     }
 
     onTelaAtualChanged: {
-        if (ativo && tipo === "erro" && telaDoErro !== null && telaAtual !== telaDoErro) {
+        if (ativo && fica && telaDoErro !== null && telaAtual !== telaDoErro) {
             fila = []
             fechadoPor = "tela"
             ativo = false
         }
     }
     onJanelinhasChanged: {
-        if (ativo && tipo === "erro" && janelinhasDoErro >= 0 && janelinhas !== janelinhasDoErro)
+        if (ativo && fica && janelinhasDoErro >= 0 && janelinhas !== janelinhasDoErro)
             sair("janelinha")
     }
 
     function marcarDonoDoErro() {
-        if (!ativo || tipo !== "erro")
+        if (!ativo || !fica)
             return
         telaDoErro = telaAtual
         janelinhasDoErro = janelinhas
@@ -187,7 +189,7 @@ SuperficieCartao {
         desde = Date.now()
         telaDoErro = null
         janelinhasDoErro = -1
-        if (tp === "erro") {
+        if (fica) {
             tempo.stop()
             // Depois do gesto: um erro avisado junto com um voltar() fica na tela de chegada.
             Qt.callLater(marcarDonoDoErro)
@@ -216,7 +218,7 @@ SuperficieCartao {
         // Revisão 35, achado 2: com a fila cheia, sai o ok ou o info mais antigo; um erro ainda não visto fica (só
         // sai o erro mais antigo quando a fila inteira é de erros).
         while (nova.length > 3) {
-            const comum = nova.findIndex(f => f.tipo !== "erro")
+            const comum = nova.findIndex(f => f.tipo !== "erro" && f.tipo !== "acao")
             nova.splice(comum >= 0 ? comum : 0, 1)
         }
         fila = nova
@@ -233,11 +235,11 @@ SuperficieCartao {
         }
         if (tx === texto && tp === tipo) {
             // O igual não repete: só renova o tempo (no erro, nada muda).
-            if (tp !== "erro")
+            if (!fica)
                 tempo.restart()
             return
         }
-        if (tipo === "erro" && Date.now() - desde >= 5000) {
+        if (fica && Date.now() - desde >= 5000) {
             // Só o erro velho é trocado pelo aviso novo; a fila segue atrás.
             fechadoPor = "troca"
             exibir(tx, tp)

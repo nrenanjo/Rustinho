@@ -35,11 +35,16 @@ GridLayout {
 
     // O preço que não cabe inteiro ao lado do lucro vai para baixo dele: ao lado, só apareceria o fim ("69,00" de
     // "2.469,00"). No cartão mais estreito (a menor janela, o celular em pé), o principal fica sempre embaixo.
-    readonly property real ladoDoPreco: width - lucro.Layout.preferredWidth - columnSpacing
-    readonly property real precoPede: preco.entrada.contentWidth + preco.entrada.leftPadding + preco.entrada.rightPadding + 2
-    columns: (destaque && width < 288) || ladoDoPreco < precoPede ? 1 : 2
-    columnSpacing: 12
-    rowSpacing: 12
+    // São os mesmos editores na principal e na tabela. O cálculo nunca depende da vista.
+    property Item lugarDoLucro: null
+    property Item lugarDoPreco: null
+    property real larguraValor: 0
+    readonly property bool resumo: lugarDoPreco !== null
+    readonly property real precoPede: preco.entrada.contentWidth + preco.entrada.leftPadding + preco.entrada.rightPadding + Tema.e1
+    readonly property bool emBloco: Tema.estreito || larguraValor < precoPede
+    columns: emBloco ? 1 : 3
+    columnSpacing: Tema.medida.vaoLinha
+    rowSpacing: Tema.e2
 
     function mostrar(textoLucro, textoPreco) {
         if (lucro.texto !== textoLucro)
@@ -132,43 +137,56 @@ GridLayout {
             campo.texto = r.dados.texto
     }
 
+    Text {
+        visible: !linha.resumo
+        text: linha.nome + (linha.digitado !== "" ? "  ✎" : "")
+        textFormat: Text.PlainText
+        wrapMode: Text.Wrap
+        font: linha.destaque ? Tema.letra.rotulo : Tema.letra.corpo
+        color: Tema.tinta
+        Layout.fillWidth: true
+    }
     Campo {
         id: lucro
+        enabled: linha.enabled
+        parent: linha.lugarDoLucro || linha
         // OLHO-1: com o olho fechado, o % de lucro some com o título; o preço fica.
         visible: linha.verLucro && !Tema.oculto
         sensivel: true
-        rotulo: linha.destaque ? "% sobre o custo" : linha.nome
+        rotulo: linha.resumo || linha.emBloco ? "Lucro" : ""
+        entrada.Accessible.name: "Lucro · " + linha.nome
         tituloInteiro: true
-        alturaDoTitulo: linha.columns > 1 ? preco.tituloPede : 0
+        alturaDoTitulo: linha.resumo ? preco.tituloPede : 0
         sufixo: "%"
         numerico: true
         maximo: 12
         texto: linha.lucroInicial
-        tamanhoFonte: linha.destaque ? 18 : 16
-        altura: linha.destaque ? 46 : 40
-        Layout.preferredWidth: linha.destaque ? 130 : 120
+        Layout.fillWidth: linha.resumo || linha.emBloco
+        Layout.preferredWidth: Layout.fillWidth ? 0 : linha.larguraValor
+        entrada.horizontalAlignment: linha.resumo ? Text.AlignLeft : Text.AlignRight
         onEditado: linha.digitou("lucro")
         onSaiu: linha.formatar(lucro, "percentual")
     }
 
     Campo {
         id: preco
+        enabled: linha.enabled
+        parent: linha.lugarDoPreco || linha
         // M1 da revisão (OLHO-1): com o olho fechado, o % de lucro (que leva o nome da tabela) some; o preço
         // passa a levar o nome da tabela, para não ficarem quatro campos só "Preço".
         // 016 T080 (D-T080-revenda, pedido do dono): com o olho fechado, o título do preço principal ("Preço de
         // revenda") some; o valor continua à vista e pode ser mudado.
-        rotulo: linha.destaque ? (Tema.oculto ? "" : "Preço de " + linha.nome.toLowerCase())
-                               : (linha.verLucro && !Tema.oculto ? "Preço" : linha.nome)
+        rotulo: linha.resumo ? (Tema.oculto ? "" : linha.nome) : linha.emBloco ? "Preço" : ""
+        entrada.Accessible.name: "Preço · " + linha.nome
         tituloInteiro: true
-        alturaDoTitulo: lucro.visible && linha.columns > 1 ? lucro.tituloPede : 0
+        alturaDoTitulo: linha.resumo && lucro.visible ? lucro.tituloPede : 0
         prefixo: "R$"
         numerico: true
         maximo: 18
         texto: linha.precoInicial
-        tamanhoFonte: linha.destaque ? 22 : 16
-        altura: linha.destaque ? 46 : 40
-        entrada.font.weight: linha.destaque ? Font.Bold : Font.Normal
-        Layout.fillWidth: true
+        Layout.fillWidth: linha.resumo || linha.emBloco
+        Layout.preferredWidth: Layout.fillWidth ? 0 : linha.larguraValor
+        entrada.horizontalAlignment: linha.resumo ? Text.AlignLeft : Text.AlignRight
         onEditado: linha.digitou("preco")
         onSaiu: linha.formatar(preco, "dinheiro")
     }

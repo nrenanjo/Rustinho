@@ -10,8 +10,8 @@ import rustinho
 //
 // Usado pelo Cabecalho (as telas), pelo Painel (as janelinhas, com titulo e subtitulo), pela TelaVender, pela
 // TelaJuntar e pela espera do aperto (Main.qml). Colunas: a seta, o título (com o subtítulo e o complemento
-// embaixo), o estado do trabalho ("Guardado às 14:32", "Não salvo") e os botões (016 T080: o olho, só com o ícone, é um
-// deles; não há mais canto). O estado e os botões ficam à direita, na faixa do título; na janela fina, ou quando tudo não
+// embaixo), o estado do trabalho ("Rascunho retomado"; "Guardado às" e "Não salvo" só onde não há o abismo) e os botões
+// (016 T080: o olho, só com o ícone, é um deles; não há mais canto). O estado e os botões ficam à direita, na faixa do título; na janela fina, ou quando tudo não
 // cabe lado a lado, os botões descem para baixo do título (só depois disso o título quebra linha). O estado nunca desce:
 // fica à vista, no alto, à direita (024, T069). O título nunca é cortado com "…": quebra linha.
 GridLayout {

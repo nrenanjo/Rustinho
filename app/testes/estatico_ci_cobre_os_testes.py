@@ -40,6 +40,7 @@ FERRAMENTAS = {
     "telas_t023_cartao.py": "precisa do build de teste (--teste-cartao-codigo) e da entrada do núcleo; só pelo executor",
     "telas_t024_print.py": "precisa do build de teste (--teste-destino-salvar) e do programa da loja; só pelo executor",
     "t024_gravacao.py": "precisa do build de teste (--teste-salvar-cartao); só pelo executor",
+    "print_ao_fechar.py": "precisa do build de teste (--teste-fechar-gravando); só pelo executor",
     "telas_luz_guia_temas.py": "aposentado na T077 (mede a luz antiga); o qml_luz_escolher.py usa funções dele",
     "janela_que_nao_carrega.sh": "monta uma cópia do programa com erro de propósito no Main.qml; só pelo executor",
 }

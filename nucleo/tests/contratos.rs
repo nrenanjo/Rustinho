@@ -212,7 +212,7 @@ fn gerente_backup_e_caixas() {
         &y,
         &[("ligado", "sim/nao"), ("pares", "lista"), ("pendencias", "numero"), ("porta", "numero"), ("p4", "objeto")],
     );
-    // T013 (protocolo 4): o que Configurações › Caixas da loja e Juntar leem.
+    // T013 (protocolo 4): o que Configurações › Simultaneidade › Caixas e Juntar leem.
     tem(&y["p4"], &[("temRaiz", "sim/nao"), ("aprovado", "sim/nao"), ("convitesAtivos", "numero")]);
     // T006b (D15): a senha da rede e a convivência com os caixas antigos saíram (a tela não as recebe mais).
     assert!(y.get("temSenha").is_none() && y.get("senhaFraca").is_none(), "{y}");
@@ -234,7 +234,7 @@ fn drv_beta_o_programa_sai_sem_o_google_drive() {
     let pasta = std::env::temp_dir().join(format!("rustinho-drv-beta-{}", std::process::id()));
     std::fs::create_dir_all(&pasta).unwrap();
     let texto = rustinho_nucleo::backup::conectar_drive(pasta.join("rustinho.db")).unwrap_err().to_string();
-    assert!(texto.contains("volta na versão 0.9.20"), "{texto}");
+    assert!(texto.contains("está indisponível nesta Beta"), "{texto}");
     let b = rustinho_nucleo::banco::Banco::em_memoria().unwrap();
     // Mesmo com o ajuste ligado numa versão anterior, nada vai para o Drive.
     rustinho_nucleo::config::gravar(&b.conn, "backup_nuvem", "1").unwrap();
