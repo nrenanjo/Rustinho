@@ -473,22 +473,63 @@ fn linhas_das_tabelas(c: &Connection) -> Foto {
     f
 }
 
-/// As linhas do banco, em ordem, sem o registro de quem entrou (depois da queda se entra mais uma vez) e sem o contador
+/// As linhas do banco, em ordem, sem o registro de quem entrou e saiu (depois da queda se entra mais uma vez) e sem o contador
 /// dos códigos das peças (um código dado e perdido na queda é pulado de propósito: veja `catalogo::faixas`). O que muda a
-/// cada vez que se faz a mesma coisa vira um sinal: veja [`sem_o_que_muda`].
+/// cada vez que se faz a mesma coisa vira um sinal: veja [`sem_o_que_muda`]. A hora que o caixa viu por último muda a cada
+/// abertura e também vira um sinal; a pausa e as contas que estão fora, na mesma linha, continuam comparadas: veja
+/// [`sem_a_hora_do_relogio`].
 fn foto(c: &Connection, conhecidos: &BTreeSet<String>) -> Foto {
     let mut f = linhas_das_tabelas(c);
     for (tabela, linhas) in &mut f {
         linhas.retain(|l| match tabela.as_str() {
-            "auditoria" => !l.contains(" acao='entrar' "),
-            "alteracao" => !l.contains("\"acao\":\"entrar\""),
+            "auditoria" => !["entrar", "sair"].iter().any(|a| l.contains(&format!(" acao='{a}' "))),
+            "alteracao" => !["entrar", "sair"].iter().any(|a| l.contains(&format!("\"acao\":\"{a}\""))),
             "config" => !l.contains("chave='codigos_"),
             _ => true,
         });
+        if tabela == "config" {
+            linhas.iter_mut().for_each(|l| *l = sem_a_hora_do_relogio(l));
+        }
         linhas.iter_mut().for_each(|l| *l = sem_o_que_muda(l, |id| conhecidos.contains(id)));
         linhas.sort();
     }
     f
+}
+
+/// Só na linha do relógio das contas (016 T102, `cadastros::sem_uso::relogio`), troca por um sinal o instante em
+/// milissegundos. Nada mais dessa linha sai da comparação, nem número algum das outras linhas de `config`.
+fn sem_a_hora_do_relogio(linha: &str) -> String {
+    const MS: &str = "\"ms\":";
+    if !linha.contains("chave='contas_relogio_local'") {
+        return linha.to_string();
+    }
+    let mut partes = linha.split(MS);
+    let mut saida = partes.next().unwrap_or_default().to_string();
+    for parte in partes {
+        let resto = parte.trim_start_matches(|c: char| c.is_ascii_digit());
+        assert!(resto.len() < parte.len(), "o instante do relógio não é um número: {linha}");
+        saida += MS;
+        saida += "<instante>";
+        saida += resto;
+    }
+    saida
+}
+
+/// Só o instante sai: a pausa, as contas de fora e as outras linhas de `config` continuam na comparação.
+#[test]
+fn so_a_hora_do_relogio_sai_da_foto() {
+    let linha = |ms: &str, pausa: &str, fora: &str| {
+        format!("chave='contas_relogio_local' valor='{{\"maior\":{{\"ms\":{ms},\"local\":\"x\"}},\"pausa\":{pausa},\"fora\":{fora}}}'")
+    };
+    let foto = |ms, pausa, fora| sem_a_hora_do_relogio(&linha(ms, pausa, fora));
+    let certa = foto("1798594263289", "null", "{}");
+    assert_eq!(certa, linha("<instante>", "null", "{}"));
+    assert_eq!(certa, foto("1798594267128", "null", "{}"));
+    let pausa = "{\"id\":\"a\",\"observado\":{\"ms\":5,\"local\":\"x\"}}";
+    assert_ne!(certa, foto("1798594263289", pausa, "{}"));
+    assert_ne!(certa, foto("1798594263289", "null", "{\"conta\":[\"a\",\"b\"]}"));
+    let outra = "chave='caixa_loja' valor='{\"ms\":1798594263289}'";
+    assert_eq!(sem_a_hora_do_relogio(outra), outra);
 }
 
 /// Os números sorteados (os ids) que já estão no banco.
@@ -501,7 +542,7 @@ fn sorteados(c: &Connection) -> BTreeSet<String> {
 }
 
 /// Troca por um sinal os dias, as horas, os números sorteados que não são `conhecido` e os códigos das peças e das
-/// pessoas novas (numa loja copiada, eles começam em 2100000).
+/// pessoas novas (cada cópia da loja dá os dela, com outro prefixo: veja [`tem_um_codigo`]).
 fn sem_o_que_muda(texto: &str, mut conhecido: impl FnMut(&str) -> bool) -> String {
     let mut saida = String::with_capacity(texto.len());
     let mut resto = texto;
@@ -518,7 +559,7 @@ fn sem_o_que_muda(texto: &str, mut conhecido: impl FnMut(&str) -> bool) -> Strin
         } else if let Some(hora) = tem_a_forma(resto, "dd:dd") {
             saida += "<hora>";
             resto = resto[hora.len()..].trim_start_matches(|c: char| c.is_ascii_digit() || ":.".contains(c));
-        } else if let Some(codigo) = tem_a_forma(resto, "21000dd") {
+        } else if let Some(codigo) = tem_um_codigo(resto).filter(|_| !saida.ends_with(|c: char| c.is_alphanumeric())) {
             saida += "<código>";
             resto = &resto[codigo.len()..];
         } else {
@@ -527,6 +568,43 @@ fn sem_o_que_muda(texto: &str, mut conhecido: impl FnMut(&str) -> bool) -> Strin
         }
     }
     saida + resto
+}
+
+/// O código automático no começo de `texto`, se ele é uma palavra inteira: "C", os doze símbolos do prefixo do caixa, o
+/// hífen e a contagem (`catalogo::faixas::prefixo`), ou o mesmo em minúsculas, com e sem o hífen, como a busca guarda.
+fn tem_um_codigo(texto: &str) -> Option<&str> {
+    let fim = texto.find(|c: char| !c.is_ascii_alphanumeric() && c != '-').unwrap_or(texto.len());
+    let palavra = &texto[..fim];
+    let (prefixo, contagem) = palavra.split_once('-').or_else(|| palavra.split_at_checked(13))?;
+    let caixa = |c: char| c.is_ascii_uppercase() == palavra.starts_with('C') || c.is_ascii_digit();
+    let certo = prefixo.len() == 13
+        && prefixo.starts_with(['C', 'c'])
+        && prefixo.chars().all(|c| c.is_ascii_alphanumeric() && caixa(c))
+        && (4..=6).contains(&contagem.len())
+        && contagem.bytes().all(|b| b.is_ascii_digit());
+    certo.then_some(palavra)
+}
+
+/// Só o código automático vira um sinal: o que a pessoa digitou, o de barras e um pedaço de outra palavra ficam.
+#[test]
+fn so_o_codigo_automatico_vira_um_sinal() {
+    let troca = |t: &str| sem_o_que_muda(t, |_| true);
+    assert_eq!(troca("codigo='C7FG0J2V1WMHG-0001' x"), "codigo='<código>' x");
+    assert_eq!(
+        troca("busca='filtro c7fg0j2v1wmhg-0012 c7fg0j2v1wmhg0012 789'"),
+        "busca='filtro <código> <código> 789'"
+    );
+    for fica in [
+        "'7891234567895'",
+        "'C-0001'",
+        "'C7FG0J2V1WMHG'",
+        "'C7FG0J2V1WMHG-A001'",
+        "'xC7FG0J2V1WMHG-0001'",
+        "'C7FG0J2V1WMHG-00011234'",
+        "'C7fG0J2V1WMHG-0001'",
+    ] {
+        assert_eq!(troca(fica), fica);
+    }
 }
 
 /// O começo de `texto`, se ele tem esta forma (`x`: algarismo hexadecimal; `d`: algarismo; o resto, igual).
@@ -718,11 +796,24 @@ impl Prova<'_> {
         format!("{} cortes do diário ({sem} sem a operação toda)", cortes.len())
     }
 
-    /// A terceira: o banco não pode crescer mais que `folga` páginas, e a folga aumenta até a operação caber.
+    /// A terceira: o banco não pode crescer mais que `folga` páginas, e a folga aumenta até a operação caber. Uma operação
+    /// pequena pode caber toda no que sobra das últimas páginas, e aí o disco não enche. Cada saída e entrada da Ana, que não
+    /// vão para a foto, ocupam um pouco dessa sobra: ela entra mais vezes até faltar espaço no meio da gravação.
     fn disco_cheio(&self) -> String {
+        const ATE: usize = 20;
+        (0..ATE)
+            .find_map(|entradas| self.disco_cheio_depois_de(entradas))
+            .unwrap_or_else(|| panic!("{}: o disco nunca encheu no meio da gravação", self.caso.nome))
+    }
+
+    /// `None` se o disco não encheu no meio da gravação.
+    fn disco_cheio_depois_de(&self, entradas: usize) -> Option<String> {
         let nome = self.caso.nome;
         let l = self.copiar();
         let (mut aberta, f) = self.reabrir(&l);
+        for _ in 0..entradas {
+            aberta.entrar("Ana", SENHA_ANA);
+        }
         let mut estado = self.qual_estado(&f, "antes do disco cheio");
         let mut dados = self.caso.dados.clone();
         let (mut recusas, mut no_meio) = (0, 0);
@@ -758,9 +849,8 @@ impl Prova<'_> {
             no_meio += usize::from(marcas.iter().any(|m| m.no_meio));
             assert!(folga < 2000, "{nome}: com {folga} páginas de folga, a operação ainda não coube");
         }
-        assert!(no_meio > 0, "{nome}: o disco nunca encheu no meio da gravação");
         integro(&aberta, nome, "com espaço de novo");
-        format!("{recusas} vezes com o disco cheio, {no_meio} no meio da gravação")
+        (no_meio > 0).then(|| format!("{recusas} vezes com o disco cheio, {no_meio} no meio da gravação"))
     }
 
     /// Com o disco cheio, a frase certa, e a resposta diz o que ficou no banco: recusada, nada mudou; aceita, está inteira
@@ -1127,8 +1217,11 @@ fn cada_nota_de_compra_entra_inteira_ou_nao_entra() {
     cnpj_da_nota_de_exemplo(&loja);
     // De três fornecedores: sem código repetido entre elas, cada uma entra igual, sozinha ou com as outras.
     let testes = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
-    let notas =
-        ["nfe_exemplo.xml", "pki/xml/acervo/exportacao/compras/nf501.xml", "pki/xml/codigos/nf601_patral_00008373.xml"];
+    let notas = [
+        "pki/xml/r13_venda.xml",
+        "pki/xml/acervo/exportacao/compras/nf501.xml",
+        "pki/xml/codigos/nf601_patral_00008373.xml",
+    ];
     let notas = notas.map(|n| testes.join(n).display().to_string());
     // Em `quais`, cada nota é um algarismo binário.
     let pedido = |quais: usize| {
@@ -1233,6 +1326,102 @@ const CNPJ_DAS_NOTAS: &str = "11444777000161";
 fn nota_do_acervo(arquivo: &str) -> String {
     let acervo = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pki/xml/acervo/exportacao/compras");
     std::fs::read_to_string(acervo.join(arquivo)).unwrap()
+}
+
+#[test]
+fn mor02_queda_sem_nenhuma_nota_aceita() {
+    let mut l = loja_nova("mor02-recusa");
+    l.executar("INSERT INTO config (chave, valor) VALUES ('loja_cnpj','12345678000195')");
+    let ruim = l.pasta.join("incompleta.xml");
+    std::fs::write(&ruim, &XML_COMPRA[..XML_COMPRA.len() / 2]).unwrap();
+    let arquivos =
+        [Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pki/xml/acervo/exportacao/compras/nf501.xml"), ruim];
+    let dados = json!({"caminhos":arquivos,"guardarEspera":true,"chaveOperacao":"recusa-mor02"});
+    let preparou = l.chamar("compras_espera_guardar", json!({"caminhos":arquivos}));
+    l.fechar();
+    let pedido = json!({"comando":"compra_importar","dados":dados});
+    std::fs::write(l.pasta.join("pedido.json"), pedido.to_string()).unwrap();
+    let controle = copiar_loja(&l.pasta, "mor02-sem-entrada");
+    let completa = derrubar(&controle.pasta, usize::MAX);
+    let r = completa.resposta.unwrap();
+    for tipo in ["conflitos", "erros"] {
+        assert_eq!(r["dados"][tipo].as_array().map(Vec::len), Some(1), "{tipo}");
+    }
+    let meio = completa.marcas.iter().rposition(|m| m.no_meio && m.sql == "COMMIT").expect("antes de confirmar") + 1;
+    assert!(derrubar(&l.pasta, meio).resposta.is_none());
+    l.reabrir();
+    l.entrar("Ana", SENHA_ANA);
+    assert!(notas_em_compras(&l).is_empty());
+    let fila = l.ok("compras_espera", json!({}));
+    assert_eq!(fila["arquivos"].as_array().unwrap().len(), 2, "retomar o lote recusado");
+    assert_eq!(preparou["ok"], true);
+}
+
+#[test]
+fn mor02_queda_entre_primeira_nota_e_resposta_da_fila() {
+    for tem_cnpj in [false, true] {
+        let mut l = loja_nova("mor02");
+        // A loja é a compradora da `outra`. A nf501 é compra de outro CNPJ: o conflito. (Se a loja fosse a que emitiu a
+        // `outra`, ela seria venda própria, que não entra em Compras nem como conflito: R13.)
+        if tem_cnpj {
+            l.executar("INSERT OR REPLACE INTO config (chave, valor) VALUES ('loja_cnpj', '77888999000181')");
+        }
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pki/xml/acervo/exportacao");
+        let ruim = l.pasta.join("incompleta.xml");
+        std::fs::write(&ruim, &XML_COMPRA[..XML_COMPRA.len() / 2]).unwrap();
+        // A mesma nota sintética e protocolo da prova t059_r9 de importacao_compartilhada.
+        let nf = std::fs::read_to_string(dir.join("vendas/nf13.xml")).unwrap();
+        let outra = l.pasta.join("outra.xml");
+        let nota = &nf[nf.find("<NFe").unwrap()..];
+        let chave = nota.split_once("Id=\"NFe").unwrap().1.split('"').next().unwrap();
+        let resumo = nota.split_once("<DigestValue>").unwrap().1.split('<').next().unwrap();
+        std::fs::write(&outra,format!(r#"<nfeProc xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00">{nota}<protNFe versao="4.00"><infProt><chNFe>{chave}</chNFe><cStat>100</cStat><dhRecbto>2026-09-25T10:01:00-03:00</dhRecbto><nProt>135260000000013</nProt><digVal>{resumo}</digVal></infProt></protNFe></nfeProc>"#)).unwrap();
+        let arquivos = [outra, dir.join("compras/nf501.xml"), ruim];
+        let dados = json!({"caminhos":arquivos,"guardarEspera":true,"chaveOperacao":"queda-mor02"});
+        let pedido = json!({"comando":"compra_importar","dados":dados});
+        l.fechar();
+        std::fs::write(l.pasta.join("pedido.json"), pedido.to_string()).unwrap();
+        let controle = copiar_loja(&l.pasta, "controle-mor02");
+        let completa = derrubar(&controle.pasta, usize::MAX);
+        let r = completa.resposta.unwrap();
+        if tem_cnpj {
+            for tipo in ["compras", "conflitos", "erros"] {
+                assert_eq!(r["dados"][tipo].as_array().map(Vec::len), Some(1), "{tipo} na mistura");
+            }
+            let inseriu =
+                completa.marcas.iter().position(|m| m.sql.contains("INSERT INTO compra (")).expect("inserção");
+            let apos_primeira = inseriu
+                + completa.marcas[inseriu..].iter().position(|m| m.confirmou).expect("primeira confirmação")
+                + 1;
+            let queda = derrubar(&l.pasta, apos_primeira);
+            assert!(queda.resposta.is_none());
+        } else {
+            assert_eq!(r["campo"], "requisito:loja.cnpj");
+            // A guarda terminou. A interface não recebeu a resposta do processo.
+            derrubar(&l.pasta, usize::MAX);
+        }
+        l.reabrir();
+        l.entrar("Ana", SENHA_ANA);
+        assert_eq!(notas_em_compras(&l).len(), usize::from(tem_cnpj));
+        let fila = l.ok("compras_espera", json!({}));
+        assert_eq!(
+            fila["arquivos"].as_array().unwrap().len(),
+            3,
+            "a espera sobreviveu à queda, com cadastro {tem_cnpj}"
+        );
+        if tem_cnpj {
+            let r = l.ok(
+                "compra_importar",
+                json!({"caminhos":arquivos,"guardarEspera":true,"chaveOperacao":"repetir-mor02"}),
+            );
+            assert_eq!(r["jaEmCompras"], 1);
+            assert_eq!(notas_em_compras(&l).len(), 1);
+            let fila = l.ok("compras_espera", json!({}));
+            for (campo, n) in [("arquivos", 0), ("notas", 1), ("recusados", 1)] {
+                assert_eq!(fila[campo].as_array().unwrap().len(), n, "{campo}");
+            }
+        }
+    }
 }
 
 #[test]

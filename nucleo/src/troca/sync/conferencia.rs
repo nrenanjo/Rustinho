@@ -37,6 +37,76 @@ struct Andamento {
 
 static ANDAMENTO: Mutex<Vec<Andamento>> = Mutex::new(Vec::new());
 
+/// As referências e os avisos pertencem ao banco inteiro, mesmo quando
+/// vários caixas fazem contato com ele. Não gravar a dispensa no próprio banco.
+pub(super) struct ConferenciaLocal(Arc<ConferenciaReservada>);
+
+struct ConferenciaReservada {
+    concluida: AtomicBool,
+    banco: PathBuf,
+    geracao: String,
+    seq: i64,
+    instante: Instant,
+}
+
+static LOCAIS: Mutex<Vec<Arc<ConferenciaReservada>>> = Mutex::new(Vec::new());
+
+pub(super) fn planejar_local(conn: &Connection, banco: &Path, recebeu: bool) -> Resultado<Option<ConferenciaLocal>> {
+    let agora = relogio();
+    let geracao = config::ler(conn, "sync_geracao")?.unwrap_or_default();
+    let seq = seq_maxima(conn)?;
+    let pendente = recebeu
+        || conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sync_referencia WHERE estado <> 'aceito')
+             OR EXISTS(SELECT 1 FROM sync_pendencia WHERE estado = 'pendente')
+             OR EXISTS(SELECT 1 FROM sync_conflito WHERE resolvido_em IS NULL)",
+            [],
+            |l| l.get::<_, bool>(0),
+        )?
+        || super::espera::esperando(conn, None)? != 0;
+    let mut lista = LOCAIS.lock().unwrap_or_else(|e| e.into_inner());
+    // Durante a execução o banco e a chamada partilham a reserva. Se o
+    // trabalho falhou só a lista ainda a guarda e a próxima chamada pode repetir.
+    // O relógio adiantado de uma conferência de teste só vale para o seu banco.
+    let outros = Instant::now();
+    lista.retain(|v| {
+        let instante = if v.banco == banco { agora } else { outros };
+        (v.concluida.load(Ordering::Acquire) || Arc::strong_count(v) > 1)
+            && instante.saturating_duration_since(v.instante) < INTERVALO
+    });
+    // Uma pendência exige nova leitura depois da conclusão. Enquanto a mesma
+    // conferência já está em curso basta uma, salvo chegada de dados novos.
+    if !recebeu
+        && lista.iter().any(|v| {
+            v.banco == banco
+                && v.geracao == geracao
+                && v.seq == seq
+                && (!pendente || !v.concluida.load(Ordering::Acquire))
+        })
+    {
+        return Ok(None);
+    }
+    // Uma falha ou queda entre as duas etapas não conta como conferência.
+    lista.retain(|v| v.banco != banco);
+    let reserva = Arc::new(ConferenciaReservada {
+        concluida: AtomicBool::new(false),
+        banco: banco.to_owned(),
+        geracao,
+        seq,
+        instante: agora,
+    });
+    lista.push(reserva.clone());
+    Ok(Some(ConferenciaLocal(reserva)))
+}
+
+impl ConferenciaLocal {
+    pub(super) fn concluir(self) {
+        // Outra chegada pode ter reservado uma sequência mais nova nesse meio-tempo.
+        // Concluir a antiga nunca substitui a nova.
+        self.0.concluida.store(true, Ordering::Release);
+    }
+}
+
 fn com<T>(banco: &Path, outro: &str, uso: impl FnOnce(Option<&mut Andamento>) -> T) -> T {
     let mut lista = ANDAMENTO.lock().unwrap_or_else(|e| e.into_inner());
     uso(lista.iter_mut().find(|a| a.banco == banco && a.outro == outro))

@@ -17,6 +17,7 @@ ColumnLayout {
     property alias modelo: combo.model
     property alias indice: combo.currentIndex
     property alias combo: combo
+    readonly property alias janelaDeEscolha: escolha
     property string erro: ""
     // T077: a caixa desenhada, para a luz da guia abraçar só ela (sem o rótulo).
     readonly property Item caixaDaLuz: combo.background
@@ -43,6 +44,12 @@ ColumnLayout {
         for (let i = 0; i < combo.count; i++)
             lista.push(combo.textAt(i))
         escolha.abrir(lista, combo.currentIndex)
+    }
+
+    function limparEscolha() {
+        escolha.opcoes = []
+        escolha.atual = -1
+        escolha.close()
     }
 
     Rotulo {

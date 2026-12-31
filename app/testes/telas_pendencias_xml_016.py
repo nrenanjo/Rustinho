@@ -33,7 +33,7 @@ entram pelo núcleo (`por_fora`, com os gatilhos), como no telas_importar_cadast
   T-11  Queda: 20 nomes mudados e 5 desmarcadas, "Guardado às", o processo morto, reabrir: tudo de volta; outro
         usuário não vê o trabalho.
   T-11b A mesma queda, de volta pelo Início: "Pendências de identificação" com "Continuar" abre o assistente onde parou.
-  T-12  Quem não pode resolver a disputa vê "chame um gerente" (precisa de uma disputa entre caixas).
+  T-12  Caixa e gerente conferem a disputa de peças em Duplicatas pelo assistente.
   T-13  Três temas (cinza, AMOLED e roxo): na triagem e na página das novas, cada texto à vista com contraste ≥ 4,5:1
         (3:1 na letra grande), medido nos pixels da foto pela regra C4 da campanha L5
         (telas_beta_t023_l5_campanha.py); e o foco do teclado à vista em cada botão da triagem alcançado pelo Tab (o
@@ -54,11 +54,16 @@ Os códigos de ESPERADOS precisam ter ao menos uma conferência rodada: se o cen
 o roteiro reprova (✘ "<código>: a conferência não rodou").
 
     RUSTINHO_TELA=:87 python3 app/testes/telas_pendencias_xml_016.py [pasta das fotos]
+    Matriz §4 de tela com build-de-teste em release, sem outra bateria. Rodar as duas partes em separado.
+    --ensaio-t040 mede E-01c/d/f e verifica a gravação. --previa-t040 mede a resposta de D29 (E-04).
+    Aponte RUSTINHO_PROGRAMA para o executável em release e use o limite externo de 300 s em cada parte.
 """
+import json
 import os
 import re
 import shutil
 import signal
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -67,7 +72,8 @@ import time
 AQUI = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, AQUI)
 os.environ.setdefault("RUSTINHO_TELA", ":87")
-from telas_navegacao_casos import PROGRAMA, SENHA, TELA, Placar, ler, montar_loja, por_fora, xdo  # noqa: E402
+from telas_navegacao_casos import PROGRAMA, SENHA, TELA, Placar, _senha_do_gerente, ler, montar_loja, por_fora, xdo  # noqa: E402
+from telas_d09 import atras_dos_avisos, no_cartao_do_vao, pilula_no_vao, vao_da_tela  # noqa: E402
 import tela_virtual  # noqa: E402
 
 RAIZ = os.path.dirname(os.path.dirname(AQUI))
@@ -158,6 +164,11 @@ def pilha(t):
     return int(v[-1]) if v and v[-1].isdigit() else -1
 
 
+def abriu_duplicatas(t, antes):
+    return (pilha(t) == antes + 1 and geo(t, "duplicatasXml") is not None
+            and tem_texto(t, "Diferenças entre caixas") and not tem_texto(t, "Senha do gerente"))
+
+
 def textos_visiveis(t):
     """Os textos à vista (sem as linhas de medida do despejo, que começam com NOME:)."""
     return [tx for _, _, tx in t if not re.match(r"^[A-Z_]+:", tx)]
@@ -168,12 +179,32 @@ def tem_texto(t, pedaco):
 
 
 def clicar_obj(r, nome):
-    """Clica no centro do item com esse objectName (as linhas GEO: trazem o centro nas duas primeiras colunas)."""
-    for x, y, tx in r.textos():
-        if tx.startswith(f"GEO:{nome}:"):
+    """Clica no centro do item com esse objectName (as linhas GEO: trazem o centro nas duas primeiras colunas), como a
+    pessoa: espera a tela parar (o programa descarta o clique logo depois de gravar e com o vão se mexendo: N6 e YVZ4) e
+    fecha os avisos, se o item está escondido atrás do vão."""
+    tx = r.textos_para_clicar()
+    achado = next(((x, y) for x, y, t in tx if t.startswith(f"GEO:{nome}:")), None)
+    if achado and atras_dos_avisos(tx, *achado) and r.fechar_avisos():
+        tx = r.textos_para_clicar()
+    for x, y, t in tx:
+        if t.startswith(f"GEO:{nome}:"):
             r.clicar_em(int(x), int(y))
             time.sleep(0.6)
             return True
+    return False
+
+
+def linha_a_vista(r, nome):
+    """Rola a lista das novas para cima, com a roda, até o item sair de baixo do cabeçalho dela (o "marcar todas")."""
+    for _ in range(20):
+        t = r.textos_para_clicar()
+        item, topo = geo(t, nome), geo(t, "marcarTodas")
+        if item is None or topo is None:
+            return False
+        if item[1] >= topo[1] + topo[3]:
+            return True
+        xdo("mousemove", str(topo[0] + 300), str(topo[1] + topo[3] + 40), "click", "4")
+        time.sleep(0.3)
     return False
 
 
@@ -334,7 +365,8 @@ def estatico(placar, *_):
                  len(trocas) == 2 and all("if (r.ok || !falhaDoSistema(r))" in t for t in trocas), f"{trocas!r}")
         atalhos = re.findall(r"Shortcut\s*\{(.*?)\n?\s*\}", fonte, re.S)
         conferir(placar, "M2", "todo atalho da tela só age com a tela pronta",
-                 bool(atalhos) and all('tela.estado === "pronto"' in a for a in atalhos), f"{len(atalhos)} atalho(s)")
+                 bool(atalhos) and all("tela._comAtalhos" in a for a in atalhos)
+                 and re.search(r'property bool _comAtalhos:[^\n]*\bestado === "pronto"', fonte) is not None, f"{len(atalhos)} atalho(s)")
         # T039, parecer 2, I1: a linha MODELO: é função chamada só pelo despejo. Como propriedade, a ligação lia o
         # contentY (delegadosParaTeste) e refazia as contagens da lista inteira a cada quadro da rolagem.
         conferir(placar, "P2-I1", "a linha MODELO: é função, e não propriedade ligada à rolagem",
@@ -377,8 +409,8 @@ def cen_triagem(placar, fotos, raiz):
     r = abrir(placar, pasta, "TelaPecas", {}, fotos, "t038-triagem", "--movimento-reduzido-sistema")
     try:
         r.entrar("Ana")
-        placar.ok("T-01: a faixa de Peças mostra \"Resolver com o assistente\"",
-                  r.esperar(lambda: r.tem("Resolver com o assistente"), 10), r.foto("-faixa"))
+        placar.ok("T-01: Peças mostra a pílula com quantas pendências são",
+                  r.esperar(lambda: any(re.fullmatch(r"\d+ pendências? XML", t) for _, _, t in r.textos()), 10), r.foto("-faixa"))
         antes = pilha(r.textos())
         placar.ok("T-01: a faixa abre o assistente", clicar_obj(r, "botaoPendenciasXml") and pronto(r), r.foto("-aberto"))
         t = r.textos()
@@ -441,8 +473,8 @@ def cen_triagem(placar, fotos, raiz):
         placar.ok("T-01: o Esc volta a Peças", esperar(lambda: pilha(r.textos()) == antes, 6), r.foto("-volta"))
     finally:
         r.fechar()
-    # T-02: o filtro por fornecedor (a compra abre filtrada); o cartão com 0 fica sem ação.
-    r = abrir(placar, pasta, TELA_ASSISTENTE, {"fornecedorDocumento": DOC_OUTRO}, fotos, "t038-filtro")
+    # T-02: com o filtro de fornecedor ativo, o cartão com 0 fica sem ação.
+    r = abrir(placar, pasta, TELA_ASSISTENTE, {"filtroFornecedor": DOC_OUTRO}, fotos, "t038-filtro")
     try:
         r.entrar("Ana")
         pronto(r)
@@ -699,6 +731,47 @@ def cen_desmarcada_fica(placar, fotos, raiz):
         r.fechar()
 
 
+def cen_duplicidade_nucleo(placar, fotos, raiz):
+    """T-18. Os nomes editados diferem. Só o núcleo identifica as descrições originais duplicadas."""
+    pasta = loja(raiz, "duplicidade-nucleo")
+    por_fora(pasta, sql_pendencia("a", "DUP-A01", "PECA DO PAR")
+             + sql_pendencia("b", "DUP-B02", "PECA DO PAR"))
+    antes = um(pasta, "SELECT COUNT(*) FROM produto")
+    estado = {"nomes": {"a": "PECA EDITADA A", "b": "PECA EDITADA B"}, "vistas": ["a", "b"]}
+    r = abrir(placar, pasta, TELA_ASSISTENTE, {"rascunhoRecuperado": {"estado": estado}}, fotos, "t018-par")
+    try:
+        r.entrar("Ana")
+        if not placar.ok("T-18: abriu a lista com duas edições sem conflito local",
+                         pronto(r) and clicar_obj(r, "botaoRevisarNovas")
+                         and esperar(lambda: (modelo(r.textos()) or {}).get("mudados") == 2)
+                         and not geos(r.textos(), "problemaLinha"), r.foto("-antes")):
+            return
+        clicar_obj(r, "botaoCadastrar")
+        chegou = esperar(lambda: foco(r.textos()) == "nomeLinha1", 6)
+        t = r.textos()
+        placar.ok("T-18: a recusa do núcleo mostra as duas linhas e não grava",
+                  chegou and len(geos(t, "problemaLinha")) == 2 and tem_texto(t, "Falta conferir 2 linhas")
+                  and all(tem_texto(t, "a de PECA EDITADA " + letra + " parecem") for letra in "AB")
+                  and pendentes(pasta) == 2 and lotes(pasta) == 0
+                  and um(pasta, "SELECT COUNT(*) FROM produto") == antes, r.foto("-recusa"))
+        # O foco foi à segunda linha, e com o vão dos avisos aberto a caixa da primeira fica debaixo do cabeçalho da lista.
+        linha_a_vista(r, "caixaLinha0")
+        clicar_obj(r, "caixaLinha0")
+        t = r.textos()
+        liberou = ((modelo(t) or {}).get("marcadas") == 1 and not geos(t, "problemaLinha")
+                   and tem_texto(t, "Cadastrar a peça"))
+        if not placar.ok("T-18: desmarcar a primeira libera a segunda", liberou, r.foto("-uma")):
+            return
+        clicar_obj(r, "botaoCadastrar")
+        placar.ok("T-18: grava só a segunda, com o nome editado e a primeira pendente",
+                  esperar(lambda: lotes(pasta) == 1 and pendentes(pasta) == 1)
+                  and um(pasta, "SELECT situacao FROM xml_pendencia_identificacao WHERE id='a'") == "pendente"
+                  and um(pasta, "SELECT COUNT(*) FROM produto") == antes + 1
+                  and um(pasta, "SELECT COUNT(*) FROM produto WHERE nome='PECA EDITADA B'") == 1, r.foto("-gravou"))
+    finally:
+        r.fechar()
+
+
 def cen_nome_vazio(placar, fotos, raiz):
     """T-NV: o nome apagado numa linha das novas (D29) não grava nada e diz o que falta, na própria linha."""
     pasta = loja(raiz, "nome-vazio")
@@ -737,16 +810,16 @@ def cen_nome_vazio(placar, fotos, raiz):
 def cen_aviso_inicio(placar, fotos, raiz):
     """T-AI: o aviso `xml_pendencias` do Início abre o assistente (D22, contrato §8)."""
     pasta = loja(raiz, "aviso-inicio")
-    # O aviso nasce minimizado (categoria de atenção): no quadrado não há o botão da ação. Expandido de antemão,
-    # como no telas_texto_puro.py (aviso_minimizado.backup).
-    por_fora(pasta, "".join(sql_pendencia(f"a{i}", f"NOVA-AI{i}", f"PECA DO AVISO {i}") for i in range(2))
-             + "INSERT INTO config (chave, valor) VALUES ('aviso_minimizado.xml_pendencias', '0')"
-               " ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor;")
+    por_fora(pasta, "".join(sql_pendencia(f"a{i}", f"NOVA-AI{i}", f"PECA DO AVISO {i}") for i in range(2)))
     r = abrir(placar, pasta, "TelaInicio", {}, fotos, "t038-aviso-inicio")
     try:
         r.entrar("Ana")
         conferir(placar, "T-AI", "o Início mostra \"2 itens de XML esperam virar peça.\"",
                  r.esperar(lambda: r.tem("2 itens de XML esperam virar peça."), 10), r.foto("-aviso"))
+        t = r.esperar_vao(lambda x: pilula_no_vao(x, "2 itens de XML esperam virar peça.") == "")
+        conferir(placar, "T-AI", "ele está no vão, inteiro",
+                 pilula_no_vao(t, "2 itens de XML esperam virar peça.") == "",
+                 pilula_no_vao(t, "2 itens de XML esperam virar peça."))
         conferir(placar, "T-AI", f"o aviso tem \"{ACAO_AVISO}\"", r.tem(ACAO_AVISO))
         antes = pilha(r.textos())
         r.clicar(ACAO_AVISO)
@@ -760,6 +833,17 @@ def cen_aviso_inicio(placar, fotos, raiz):
         tecla("Escape")
         conferir(placar, "T-AI", "o Esc volta ao Início",
                  antes >= 0 and esperar(lambda: pilha(r.textos()) == antes, 5), r.foto("-volta"))
+        corpo = "2 itens de XML esperam virar peça."
+        conferir(placar, "T-AI", "clicar no texto pausa o aviso e mantém o botão do assistente",
+                 r.clicar(corpo) and esperar(lambda: not r.tem(corpo) and geo(r.textos(), "assistenteXmlInicio"), 6),
+                 r.foto("-pausa"))
+        conferir(placar, "T-AI", "a pílula fixa abre o mesmo assistente sem resolver por conta própria",
+                 clicar_obj(r, "assistenteXmlInicio") and pronto(r) and monte(r.textos(), "Novas", 2, "peças novas"),
+                 r.foto("-reaberto"))
+        tecla("Escape")
+        conferir(placar, "T-AI", "ao voltar, a pausa e o botão permanecem",
+                 esperar(lambda: pilha(r.textos()) == antes and geo(r.textos(), "assistenteXmlInicio"), 6),
+                 r.foto("-volta-pausa"))
     finally:
         r.fechar()
 
@@ -789,17 +873,33 @@ def cen_descartes(placar, fotos, raiz):
                   geo(t, "avisoDescarte") and tem_texto(t, "Para descartar 2 itens, um gerente precisa confirmar."),
                   r.foto("-aviso"))
         antes = pendentes(pasta)
-        clicar_obj(r, "botaoCadastrar")
-        placar.ok("T-05: o Cadastrar pede a senha do gerente", r.esperar(lambda: r.tem(PEDIDO_SENHA), 5), r.foto("-senha"))
+        # O primeiro guardado abre o vão entre a leitura do botão e o clique. Durante o movimento o clique não vale.
+        r.esperar_vao(lambda t: tem_texto(t, "Guardado às"), 8)
+
+        def pedir_senha():
+            if not clicar_obj(r, "botaoCadastrar"):
+                return False
+            # O núcleo ainda pode estar em "Cadastrando". Só digitar depois de abrir e focar o pedido.
+            def pronto(tx):
+                return _senha_do_gerente(tx) and no_cartao_do_vao(tx, PEDIDO_SENHA)
+            return pronto(r.esperar_vao(pronto, 40))
+
+        if not placar.ok("T-05: o Cadastrar pede a senha do gerente", pedir_senha(), r.foto("-senha")):
+            return
         tecla("Escape")
-        time.sleep(1)
-        placar.ok("T-05: sem a senha, nada muda", pendentes(pasta) == antes and lotes(pasta) == 0, r.foto("-semsenha"))
-        clicar_obj(r, "botaoCadastrar")
-        r.esperar(lambda: r.tem(PEDIDO_SENHA), 5)
+        voltou = r.esperar(lambda: not r.tem(PEDIDO_SENHA) and geo(r.textos(), "botaoCadastrar"))
+        if not placar.ok("T-05: sem a senha, nada muda", voltou and pendentes(pasta) == antes == 5
+                         and lotes(pasta) == 0, r.foto("-semsenha")):
+            return
+        if not placar.ok("T-05: ao tentar de novo, o pedido reabre no vão", pedir_senha(), r.foto("-reabriu")):
+            return
         digitar(SENHA["Ana"])
         tecla("Return")
         gravou = esperar(lambda: pendentes(pasta) == 0, 15)
-        placar.ok("T-05: com a senha, as 3 cadastradas e as 2 descartadas", gravou, r.foto("-gravou"))
+        placar.ok("T-05: com a senha, as 3 cadastradas e as 2 descartadas", gravou and lotes(pasta) == 1
+                  and um(pasta, "SELECT COUNT(*) FROM xml_pendencia_identificacao WHERE situacao = 'descartada'") == 2
+                  and um(pasta, "SELECT COUNT(*) FROM xml_pendencia_identificacao WHERE situacao = 'resolvida'"
+                                " AND produto_id IS NOT NULL") == 3, r.foto("-gravou"))
         placar.ok("T-05: a senha do gerente foi pedida uma vez só", not r.tem(PEDIDO_SENHA), r.foto("-umavez"))
         # T-08: o Fim.
         m = esperar(lambda: (lambda x: x if x and x["pagina"] == "fim" else None)(modelo(r.textos())), 8)
@@ -915,9 +1015,16 @@ def cen_fim_desfeito(placar, fotos, raiz):
         clicar_obj(r, "botaoCadastrar")
         conferir(placar, "M4", "o 1º lote leva ao Fim com \"2 cadastradas em lote\"",
                  no_fim() and tem_texto(r.textos(), "2 cadastradas em lote"), r.foto("-fim1"))
+        # O guardado sai 2 s depois da última mudança. Com o trabalho acabado, não há mais o que guardar: nenhum aviso abre
+        # o vão em cima do Fim, e nada fica nos Rascunhos.
+        time.sleep(3)
+        conferir(placar, "M4", "no Fim, o trabalho acabado não é mais guardado (sem \"Guardado às\" nem rascunho)",
+                 not tem_texto(r.textos(), "Guardado às") and trabalhos_abertos(pasta) == 0, r.foto("-fim-guardado"))
+        r.fechar_avisos()
         clicar_obj(r, "botaoVerFeitoFim")
         # O "Ver o que foi feito" abre a lista dos lotes; o Desfazer fica dentro do lote (como no T-09).
-        r.esperar(lambda: geo(r.textos(), "lote0") is not None, 6)
+        conferir(placar, "M4", "\"Ver o que foi feito\" abre a lista dos lotes",
+                 r.esperar(lambda: geo(r.textos(), "lote0") is not None, 6), r.foto("-lotes"))
         clicar_obj(r, "lote0")
         r.esperar(lambda: geo(r.textos(), "botaoDesfazerLote") is not None, 6)
         clicar_obj(r, "botaoDesfazerLote")
@@ -1151,8 +1258,7 @@ def cen_iguais_candidatas_motivo(placar, fotos, raiz):
 
 def cen_disputa(placar, fotos, raiz):
     """T-12 (T039 I3, R1.10): uma linha com a ligação do fornecedor em disputa entre caixas (um conflito aberto em
-    `produto_fornecedor` que levava a outra peça). A operadora vê "chame um gerente" e nenhum botão; o
-    gerente vê "gerente, em Diferenças entre caixas", que leva à guia, e o Esc volta ao assistente."""
+    `produto_fornecedor` que levava a outra peça). Os dois papéis podem abrir Duplicatas. Esc volta ao assistente."""
     pasta = loja(raiz, "disputa")
     p1, p2 = [x[0] for x in ler(pasta, "SELECT id FROM produto WHERE ativo = 1 ORDER BY nome LIMIT 2")]
     forn = f"(SELECT id FROM pessoa WHERE documento = '{DOC_FORN}')"
@@ -1171,10 +1277,18 @@ def cen_disputa(placar, fotos, raiz):
         f = r.foto("-triagem")
         conferir(placar, "T-12", "a disputa aparece com quantidade",
                  geo(t, "linhaGerente") is not None
-                 and "1 espera o gerente, em Diferenças entre caixas." in texto_em(t, "linhaGerente")
+                 and "1 item para conferir em Duplicatas." in texto_em(t, "linhaGerente")
                  and tem_texto(t, "Dois caixas ligaram"), f)
-        conferir(placar, "T-12", "a operadora vê \"chame um gerente\" e nenhum botão de Diferenças",
-                 tem_texto(t, "chame um gerente") and geo(t, "botaoDiferencas") is None, f)
+        conferir(placar, "T-12", "a operadora pode conferir a peça em Duplicatas",
+                 not tem_texto(t, "chame um gerente") and geo(t, "botaoDiferencas") is not None, f)
+        antes = pilha(t)
+        clicar_obj(r, "botaoDiferencas")
+        conferir(placar, "T-12", "a operadora abre Duplicatas sem senha",
+                 esperar(lambda: abriu_duplicatas(r.textos(), antes)), r.foto("-duplicatas"))
+        tecla("Escape")
+        conferir(placar, "T-12", "a operadora volta sem resolver a disputa",
+                 esperar(lambda: pilha(r.textos()) == antes and geo(r.textos(), "linhaGerente") is not None),
+                 r.foto("-volta"))
     finally:
         r.fechar()
     r = abrir(placar, pasta, TELA_ASSISTENTE, {}, fotos, "t039-disputa-ana")
@@ -1183,12 +1297,12 @@ def cen_disputa(placar, fotos, raiz):
         pronto(r)
         t = r.textos()
         antes = pilha(t)
-        conferir(placar, "T-12", "o gerente vê \"gerente, em Diferenças entre caixas\" e não o \"chame um gerente\"",
+        conferir(placar, "T-12", "o gerente também vê o acesso à disputa",
                  geo(t, "botaoDiferencas") is not None and not tem_texto(t, "chame um gerente"),
                  r.foto("-gerente"))
         clicar_obj(r, "botaoDiferencas")
-        conferir(placar, "T-12", "o botão leva às Diferenças entre caixas (a pilha cresce)",
-                 esperar(lambda: pilha(r.textos()) > antes, 6), r.foto("-diferencas"))
+        conferir(placar, "T-12", "o gerente abre Duplicatas em Diferenças entre caixas",
+                 esperar(lambda: abriu_duplicatas(r.textos(), antes), 6), r.foto("-diferencas"))
         tecla("Escape")
         conferir(placar, "T-12", "o Esc volta ao assistente, com a linha do gerente",
                  esperar(lambda: pilha(r.textos()) == antes and geo(r.textos(), "linhaGerente") is not None, 8),
@@ -1211,10 +1325,7 @@ def cen_lote(placar, fotos, raiz):
     pasta = loja(raiz, "lote")
     pecas = produtos(pasta, 2)
     por_fora(pasta, sql_certeza(pasta, "c1", "CERT-L01", pecas[0]) + sql_certeza(pasta, "c2", "CERT-L02", pecas[1])
-             + sql_pendencia("n1", "NOVA-L10", "PECA NOVA DO LOTE")
-             # Atenção nasce minimizada (avisos.rs): expandida de antemão, como no cen_aviso_inicio.
-             + "INSERT INTO config (chave, valor) VALUES ('aviso_minimizado.xml_certezas', '0')"
-               " ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor;")
+             + sql_pendencia("n1", "NOVA-L10", "PECA NOVA DO LOTE"))
     r = abrir(placar, pasta, TELA_ASSISTENTE, {}, fotos, "t038-lote-1")
     try:
         r.entrar("Ana")
@@ -1328,15 +1439,24 @@ def cen_queda(placar, fotos, raiz):
         pronto(r)
         clicar_obj(r, "botaoRevisarNovas")
         esperar(lambda: (modelo(r.textos()) or {}).get("pagina") == "novas", 6)
+        # 023 e 0.9.20 (29/12/2026): quem diz é a pílula do vão, uma vez, por 10 s, no primeiro guardado de verdade. Só
+        # entrar nas novas não muda nada, e não há o que dizer.
+        time.sleep(3)
+        placar.ok("T-11: só abrir a lista não diz \"Guardado às\"", not r.tem("Guardado às"), r.foto("-so-abriu"))
+        clicar_obj(r, "nomeLinha0")
+        tecla("End")
+        digitar("X")
+        t = r.esperar_vao(lambda x: pilula_no_vao(x, "Guardado às") == "", 8)
+        placar.ok("T-11: \"Guardado às\" aparece no vão, com a primeira mudança", pilula_no_vao(t, "Guardado às") == "",
+                  f"{r.foto('-guardado')} {pilula_no_vao(t, 'Guardado às')}")
+        tecla("BackSpace")
         mudar_nomes(r, 20, 5)
         m = modelo(r.textos())
         placar.ok("T-11: 20 nomes mudados e 5 desmarcadas", m and m["mudados"] == 20 and m["desmarcadas"] == 5,
                   r.foto("-mudados"))
-        # O "Guardado às" já aparece no primeiro guardado (ao entrar nas novas); o das mudanças vem 2 s depois da
-        # última (RascunhoDaTela, espera de 2000 ms). Sem esperar, a queda leva só o primeiro.
+        # O guardado das mudanças vem 2 s depois da última (RascunhoDaTela, espera de 2000 ms). Sem esperar, a queda
+        # leva só o primeiro.
         time.sleep(3.5)
-        placar.ok("T-11: \"Guardado às\" aparece",
-                  r.esperar(lambda: geo(r.textos(), "guardadoAs") and r.tem("Guardado às"), 8), r.foto("-guardado"))
     finally:
         matar(r)
     r = abrir(placar, pasta, TELA_ASSISTENTE, {}, fotos, "t038-queda-2")
@@ -1458,6 +1578,152 @@ def cen_2000(placar, fotos, raiz):
         r.fechar()
 
 
+def nomes_conferem(registros, ids, nomes):
+    esperados = [("ZT" + k[1:], nomes.get(k, "PECA EM LOTE " + k[1:])) for k in ids]
+    return registros == esperados
+
+
+def amostra_t040(placar, fotos, raiz, vez, previa=False):
+    """2.000 decisões retomadas pelo próprio assistente. IDs de largura fixa na ordem de xml_pendencias_pagina."""
+    nome = f"t040-previa-{vez}" if previa else f"t040-{vez}"
+    pasta = loja(raiz, nome)
+    # N-19 e D29. A descrição de origem da última peça repete a da primeira,
+    # com outro código. Após as edições os nomes da tela são todos diferentes.
+    # Só o núcleo, no fim da prévia, pode encontrar essa repetição.
+    numero = "(CASE WHEN i = 11999 THEN 10000 ELSE i END)" if previa else "i"
+    for inicio, doc, fornecedor in [(10000, DOC_FORN, NOME_FORN), (11000, DOC_OUTRO, NOME_OUTRO)]:
+        por_fora(pasta, f"WITH RECURSIVE n(i) AS (SELECT {inicio} UNION ALL SELECT i + 1 FROM n WHERE i < {inicio+999}) "
+                        f"INSERT INTO xml_pendencia_identificacao ({COLUNAS}) SELECT 'q' || i, "
+                        f"(SELECT id FROM pessoa WHERE documento = '{doc}'), '{doc}', '{fornecedor}', "
+                        f"'', '1', '2026-11-01', 'ZT' || i, 'zt' || i, '', '', '', '', '[]', 'PECA EM LOTE ' || {numero}, "
+                        f"'pecaemlote' || {numero}, '84212300', '', '5102', 'PC', 0, '00', '01', 1000, 5000, "
+                        f"'sem_vinculo', '[]', 'pendente', '{AGORA}' FROM n;")
+    antes = um(pasta, "SELECT COUNT(*) FROM produto")
+    ids = [f"q{i}" for i in range(10000, 12000)]
+    nomes = {k: f"PECA EDITADA {k}" for i, k in enumerate(ids) if i % 200 < 30}
+    estado = {"nomes": nomes, "vistas": ids, "quantas": {"|": 2000}}
+    r = abrir(placar, pasta, TELA_ASSISTENTE, {"rascunhoRecuperado": {"estado": estado}},
+              fotos, nome, "--diagnostico-lista=xml-t040")
+
+    def exigir(ok, passo):
+        if not ok:
+            prova = r.foto("-falha") if r.p.poll() is None else r.saida
+            raise RuntimeError(f"{nome}: {passo} ({prova})")
+
+    def lista(n):
+        m = modelo(r.textos())
+        return (m and m["pagina"] == "novas" and m["total"] == m["marcadas"] == n
+                and m["mudados"] == n * 30 // 200 and m["vista"] > 0 and m["linhas"] <= 400)
+
+    try:
+        r.entrar("Ana")
+        exigir(pronto(r, 30) and clicar_obj(r, "botaoRevisarNovas"), "não abriu a lista")
+        exigir(esperar(lambda: lista(2000), 8), f"as 2.000 marcas e os 300 nomes, lido {modelo(r.textos())}")
+        exigir(foco(r.textos()) == "caixaLinha0", "foco fora da primeira linha")
+        r.foto("-novas")
+        if previa:
+            aviso = f"Esta linha e a de {nomes[ids[0]]} parecem a mesma peça."
+            tela = r.textos()
+            exigir(not tem_texto(tela, "parecem a mesma peça") and lotes(pasta) == 0, "aviso ou lote antes do clique")
+            botao = next(((x, y) for x, y, t in tela if t.startswith("GEO:botaoCadastrar:")), None)
+            exigir(botao, "não apareceu o botão de cadastrar")
+
+            def respondeu():
+                t = r.textos()
+                return foco(t) == "nomeLinha1999" and tem_texto(t, aviso) and tem_texto(t, "Falta conferir 2 linhas")
+
+            # Inclui o envio do clique e a espera por foco e texto visíveis.
+            inicio = time.monotonic_ns()
+            r.clicar_em(*botao)
+            ok = esperar(respondeu, 8)
+            ms = (time.monotonic_ns() - inicio + 999_999) // 1_000_000
+            exigir(ok, "faltou a resposta D29 na última linha")
+            exigir(lista(2000) and pendentes(pasta) == 2000 and lotes(pasta) == 0
+                   and um(pasta, "SELECT COUNT(*) FROM produto") == antes, "gravou ou perdeu as edições na recusa")
+            r.foto("-resposta")
+            return {"E-04": ms}
+        inicio = time.monotonic()
+        xdo("key", "--delay", "25", "--repeat", "80", "Page_Down")
+        envio_ms = 1000 * (time.monotonic() - inicio)
+        exigir(esperar(lambda: foco(r.textos()) == "caixaLinha640", 6), "80 PageDown não chegaram à linha 640")
+        r.foto("-rolagem")
+        # A linha editada sai de vista. Voltar pela mesma janela da lista e verificar
+        # no banco que nem a edição nem o Desfazer do editor passaram para outra peça.
+        tecla("Home")
+        exigir(esperar(lambda: foco(r.textos()) == "caixaLinha0", 4), "Home não voltou ao início")
+        tecla("Tab", "ctrl+a")
+        exigir(foco(r.textos()) == "nomeLinha0", "foco fora do primeiro editor")
+        nomes[ids[0]] = "PECA EDITADA MANUAL"
+        digitar(nomes[ids[0]])
+        tecla("shift+Tab", "End")
+        exigir(esperar(lambda: foco(r.textos()) == "caixaLinha1999", 4), "End não chegou ao fim")
+        tecla("Tab")
+        exigir(foco(r.textos()) == "nomeLinha1999", "foco fora do último editor")
+        tecla("ctrl+z")
+        exigir("PECA EM LOTE 11999" in texto_em(r.textos(), "nomeLinha1999"), "Desfazer alterou o último nome")
+        tecla("shift+Tab", "Home")
+        exigir(esperar(lambda: foco(r.textos()) == "caixaLinha0" and lista(2000), 4), "edição perdida ou deslocada")
+        exigir(clicar_pilula(r, f"{NOME_OUTRO} · 1000") and esperar(lambda: lista(1000), 6), "filtro por fornecedor")
+        r.foto("-filtro")
+        exigir(clicar_pilula(r, "Todos · 2000") and esperar(lambda: lista(2000), 6), "retorno às dez páginas")
+        exigir(clicar_obj(r, "botaoCadastrar") and esperar(lambda: pendentes(pasta) == 0, 30), "lote não gravado")
+        exigir(um(pasta, "SELECT COUNT(*) FROM produto") == antes + 2000 and lotes(pasta) == 1,
+               "não foram gravadas as 2.000 peças em um lote")
+        gravados = ler(pasta, """SELECT f.codigo, p.nome FROM produto_fornecedor f JOIN produto p ON p.id=f.produto_id
+                                 WHERE f.codigo GLOB 'ZT1[01][0-9][0-9][0-9]' ORDER BY f.codigo""")
+        exigir(nomes_conferem(gravados, ids, nomes), "nome ou código divergente entre as 2.000 peças")
+        exigir(esperar(lambda: (modelo(r.textos()) or {}).get("pagina") == "fim", 8), "não chegou ao fim")
+        r.foto("-fim")
+    finally:
+        r.fechar()
+    with open(r.saida, errors="replace") as log:
+        eventos = [json.loads(l.split("T040@", 1)[1]) for l in log if "T040@" in l]
+    exigir([e[0] for e in eventos] == ["abrir", "rolar", "filtrar", "gravar"], "medidas ausentes ou repetidas")
+    abrir_ms, (_, teclas, quadros), filtrar_ms, gravar_ms = eventos
+    # compras/lote.rs, aplicar, passos 1 a 5. O núcleo abre o lote depois de conferir
+    # as 2.000 decisões. O instante da abertura é truncado ao segundo. Usar o FIM
+    # desse segundo como limite superior, sem descontar tempo nem mudar o esquema.
+    segundo = um(pasta, "SELECT CAST(strftime('%s', quando) AS INTEGER) * 1000 FROM xml_lote")
+    exigir(segundo <= gravar_ms[2] + gravar_ms[1] and segundo + 1000 > gravar_ms[2],
+           "instante de conferência fora do pedido")
+    previa = min(segundo + 1000 - gravar_ms[2], gravar_ms[1])
+    print(f"{nome}: conferência em até {previa} ms, confirmação final em {gravar_ms[1]} ms")
+    print(f"{nome}: {teclas} PageDown, {len(quadros)} quadros, {sum(ms > 50 for ms in quadros)} acima de 50 ms")
+    # Várias teclas podem chegar entre dois quadros. A última já foi exibida
+    # na linha 640. A margem inclui a soltura da tecla e a saída do xdotool.
+    exigir(teclas == 80 and quadros and sum(quadros) + 50 >= envio_ms, "medição incompleta dos 80 PageDown")
+    exigir(min(quadros) >= 0 and min(abrir_ms[1], filtrar_ms[1], gravar_ms[1]) > 0, "relógio inválido")
+    print(f"{nome}: pior quadro {max(quadros)} ms")
+    return {"E-01c": abrir_ms[1], "E-01d": sum(ms > 50 for ms in quadros),
+            "E-01f": filtrar_ms[1], "conferência": previa, "gravação": gravar_ms[1]}
+
+
+def ensaio_t040(placar, fotos, raiz):
+    if os.path.basename(os.path.dirname(os.path.realpath(PROGRAMA))) != "release":
+        raise RuntimeError("T040 exige o executável de teste otimizado em release")
+    previa = "--previa-t040" in sys.argv
+    amostras = []
+    for vez in range(1, 6):
+        amostra = amostra_t040(placar, fotos, raiz, vez, previa)
+        print(f"MEDIDA T040 {vez}: {amostra}", flush=True)
+        amostras.append(amostra)
+    limites = [("E-04", 2000)] if previa else [("E-01c", 1500), ("E-01d", 2), ("E-01f", 300)]
+    for chave, limite in limites:
+        valores = [a[chave] for a in amostras]
+        mediana = statistics.median(valores)
+        unidade = "quadros acima de 50 ms" if chave == "E-01d" else "ms"
+        placar.ok(f"{chave}: {valores}, mediana {mediana} {unidade}, limite {limite}, máximo {1.5 * limite}",
+                  mediana <= limite and max(valores) <= 1.5 * limite)
+    if previa:
+        print("E-04: resposta de duplicidade de D29 na linha 2.000, sem gravar. Lote válido em --ensaio-t040.")
+        return
+    print("E-04 em separado com --previa-t040. O lote válido responde só depois de gravar.")
+    for chave in ("conferência", "gravação"):
+        valores = [a[chave] for a in amostras]
+        print(f"{chave}: {valores}, mediana {statistics.median(valores)} ms"
+              + (" (limite superior)" if chave == "conferência" else ""))
+
+
 def sobrepoe(a, b):
     return a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] and b[1] < a[1] + a[3]
 
@@ -1567,13 +1833,31 @@ def foto_janela(l5, r, nome):
 
 
 def medir_c4(placar, l5, r, rotulo):
-    """T-13: a regra C4 da L5 (contraste dos textos à vista) na página aberta."""
+    """T-13: a regra C4 da L5 (contraste dos textos à vista) na página aberta. Com avisos no vão, mede duas vezes: com ele
+    aberto (os avisos e a tela em cima dele) e depois de os avisos saírem (a tela inteira). Nada fica sem medida."""
+    vao = vao_da_tela(r.esperar_vao())
+    if vao and vao["altura"] > 0:
+        medir_c4_assim(placar, l5, r, f"{rotulo}, avisos no vão")
+        conferir(placar, "T-13", f"{rotulo}: os avisos saem com o clique", r.fechar_avisos(), r.foto("-sem-avisos"))
+    medir_c4_assim(placar, l5, r, rotulo)
+
+
+def medir_c4_assim(placar, l5, r, rotulo):
     x, y, _, _ = l5.janela()
     xdo("mousemove", str(x + 2), str(y + 2))
     time.sleep(0.2)
     linhas = r.textos()
     caminho, img, (w, h) = foto_janela(l5, r, f"-contraste-{rotulo}")
     textos, toques = l5.ler_medidas(linhas)
+    # Com avisos no vão, valem os textos dele e os de cima do corte. Os outros são medidos logo depois, com a tela inteira
+    # (medir_c4): o despejo não diz o lugar certo do que o vão corta ao meio.
+    vao = vao_da_tela(linhas)
+    if vao and vao["altura"] > 0:
+        def no_lugar(t):
+            x, y, larg, alt = l5.desenho(t)
+            return y + alt <= vao["corte"] or (y + alt <= vao["corte"] + vao["altura"]
+                                               and not any(atras_dos_avisos(linhas, x + larg / 2, yy) for yy in (y, y + alt)))
+        textos = [t for t in textos if no_lugar(t)]
     achados = [d for c, d in l5.conferir_medidas(textos, toques, w, h, img) if c == "C4"]
     conferir(placar, "T-13", f"{rotulo}: {len(textos)} textos medidos, todos com contraste ≥ 4,5:1 (3:1 na letra grande)",
              len(textos) >= 5 and not achados, "; ".join(achados[:5]) + f" ({caminho})")
@@ -1591,6 +1875,11 @@ def anel(l5, com, sem, caixa):
 def foco_visivel(placar, l5, r, nome_tema):
     """T-13: o Tab passa pelos botões da triagem, e em cada um o foco aparece."""
     passos = []   # (quem tem o foco, {nome: caixa} dos botões, foto)
+    # Ao abrir, Revisar e cadastrar já tem foco. Guardar essa primeira posição
+    # antes que o Tab leve a outra opção e a página role.
+    inicial = r.textos()
+    _, foto_inicial, _ = foto_janela(l5, r, f"-foco-{nome_tema}-inicial")
+    referencia = (foco(inicial), geos(inicial, "botao"), foto_inicial)
     primeiro = None
     for i in range(40):
         tecla("Tab")
@@ -1610,7 +1899,7 @@ def foco_visivel(placar, l5, r, nome_tema):
         if not f.startswith("botao") or f not in caixas or any(f == g for g, _, _ in passos[:i]):
             continue
         caixa = caixas[f]
-        outra = next((im for g, cx, im in passos if g != f and cx.get(f) == caixa), None)
+        outra = next((im for g, cx, im in [referencia, *passos] if g != f and cx.get(f) == caixa), None)
         if outra is None:
             conferir(placar, "T-13", f"{nome_tema}: {f} com o foco à vista (NÃO MEDIDO: sem foto dele sem o foco "
                                      "no mesmo lugar)", False)
@@ -1667,11 +1956,16 @@ def cen_contraste(placar, fotos, raiz):
 
 
 CENARIOS = [cen_triagem, cen_novas, cen_filtro_guarda, cen_filtro_cadastra, cen_desmarcada_fica, cen_nome_vazio, cen_descartes, cen_descarte_desmarcado, cen_foco_sem_marcadas, cen_fim_desfeito, cen_escolhas, cen_escolha_textos, cen_dois_gtins, cen_iguais_fornecedor, cen_iguais_candidatas_motivo, cen_disputa, cen_lote, cen_aviso_inicio, cen_velha,
-            cen_queda, cen_2000, cen_tamanhos, cen_filtros_apertados, cen_contraste]
+            cen_queda, cen_2000, cen_tamanhos, cen_filtros_apertados, cen_contraste, cen_duplicidade_nucleo]
 
 
 def main():
     placar = Placar()
+    ensaio = "--ensaio-t040" in sys.argv or "--previa-t040" in sys.argv
+    if "--ensaio-t040" in sys.argv and "--previa-t040" in sys.argv:
+        sys.exit("rode as duas partes da T040 em separado")
+    if ensaio and os.environ.get("RUSTINHO_CENARIOS"):
+        sys.exit("o ensaio da T040 roda sozinho")
     estatico(placar)
     for p in ("Xvfb", "xdotool", "import"):
         if not shutil.which(p):
@@ -1692,12 +1986,12 @@ def main():
     if so and len(cenarios) != len(so):
         sys.exit(f"cenário desconhecido em RUSTINHO_CENARIOS: {so}")
     try:
-        for cen in cenarios:
+        for cen in ([ensaio_t040] if ensaio else cenarios):
             try:
                 cen(placar, fotos, raiz)
             except Exception as e:  # o código de antes cai aqui: o caso reprova, o roteiro segue
                 placar.ok(f"{cen.__name__} chegou ao fim ({type(e).__name__}: {e})", False)
-        for codigo in ([] if so else ESPERADOS):
+        for codigo in ([] if so or ensaio else ESPERADOS):
             if codigo not in CONFERIDOS:
                 placar.ok(f"{codigo}: a conferência não rodou", False)
         # T-12 tem cenário próprio (cen_disputa). T-19 não entra neste placar: os cinco roteiros antigos
@@ -1711,7 +2005,10 @@ def main():
                     erros += [ln.strip() for ln in fh if "TypeError" in ln or "ReferenceError" in ln]
         placar.ok("T-17: nenhum TypeError/ReferenceError nos registros", not erros, "; ".join(erros[:3]))
     finally:
-        shutil.rmtree(raiz, ignore_errors=True)
+        if not ensaio:
+            shutil.rmtree(raiz, ignore_errors=True)
+        else:
+            print("lojas fictícias preservadas em", raiz)
         xvfb.terminate()
         try:
             xvfb.wait(10)

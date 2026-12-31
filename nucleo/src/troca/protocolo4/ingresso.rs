@@ -36,6 +36,8 @@ pub const LIMITE_DA_ENTRADA: usize = 32 * 1024 * 1024;
 pub const ITENS_MAXIMOS: usize = 20_000;
 #[cfg(test)]
 thread_local!(pub(crate) static ITENS_MAXIMOS_DE_TESTE: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) });
+#[cfg(test)]
+thread_local!(static BYTES_MAXIMOS_DE_TESTE: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) });
 
 /// O limite de itens; só os testes o baixam (para provar que a resposta grande demais não grava nada).
 pub(crate) fn itens_maximos() -> usize {
@@ -61,7 +63,7 @@ pub const TEXTO_FANTASMA: &str = "Este computador ainda aparece na loja com a id
      novo, retire o computador antigo na lista de caixas (ele aparece com o mesmo nome).";
 /// Texto para a tela (B-3 da revisão 18): a identidade do computador novo já foi retirada desta loja.
 pub const TEXTO_CHAVE_RETIRADA: &str = "Este computador foi retirado da loja com a identidade que ele tem agora. Gere \
-     uma identidade nova nele (Configurações › Caixas da loja) e peça um convite novo.";
+     uma identidade nova nele (Configurações › Simultaneidade › Caixas) e peça um convite novo.";
 /// Texto para a tela: quem atende não está autorizado.
 pub const TEXTO_ATENDENTE_NAO_AUTORIZADO: &str = "Este caixa não está autorizado a aprovar outros caixas nesta loja.";
 /// Texto para a tela: o convite não tem a autorização da loja, ou ela não confere.
@@ -179,7 +181,7 @@ pub fn atender(
     na_transacao_imediata(conn, || {
         atender_na_trava(conn, raiz, atendente, convite_id, pedido, agora)?;
         let r = registro_da_entrada(conn, raiz)?;
-        r.para_json()?;
+        r.conferir_tamanho_da_resposta()?;
         Ok(r)
     })
 }
@@ -359,7 +361,48 @@ pub struct RegistroDaEntradaJson {
     livres: Vec<String>,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct CorpoAprovadoBeta {
+    pub prova_servidor: String,
+    pub registro: RegistroDaEntradaJson,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "tipo", rename_all = "camelCase")]
+pub(super) enum RespostaDaEntrada {
+    AprovadoBeta(CorpoAprovadoBeta),
+}
+
 impl RegistroDaEntrada {
+    pub(super) fn resposta(&self, prova_servidor: String) -> Resultado<RespostaDaEntrada> {
+        Ok(RespostaDaEntrada::AprovadoBeta(CorpoAprovadoBeta { prova_servidor, registro: self.para_json()? }))
+    }
+
+    fn conferir_tamanho_da_resposta(&self) -> Resultado<()> {
+        // Contar o JSON enviado, inclusive os escapes, sem guardar outra cópia em memória.
+        struct Contador(usize);
+        impl std::io::Write for Contador {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0 = self.0.saturating_add(bytes.len());
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let limite = LIMITE_DA_ENTRADA;
+        #[cfg(test)]
+        let limite = BYTES_MAXIMOS_DE_TESTE.with(|x| x.get()).unwrap_or(limite);
+        let mut contador = Contador(0);
+        // A prova do canal tem sempre 32 bytes em hexadecimal.
+        serde_json::to_writer(&mut contador, &self.resposta(hex(&[0; 32]))?)?;
+        if contador.0 > limite {
+            return Err(Erro::validacao(TEXTO_ENTRADA_GRANDE));
+        }
+        Ok(())
+    }
+
     /// Quantos itens assinados há para conferir.
     pub fn itens(&self) -> usize {
         self.criacoes.len() + self.eventos.len() + self.aprovacoes.len() + self.retiradas.len() + self.livres.len()
@@ -700,6 +743,39 @@ mod testes {
         assert!(!reg.conhecidas.contains(&id_novo.publica()));
         // Com o limite normal, o mesmo convite atende.
         atender(&m.b.conn, &m.lr, &m.atendente, &c.id, &pedido, &crate::tempo::agora()).unwrap();
+    }
+
+    #[test]
+    fn tro16_resposta_acima_do_limite_de_bytes_preserva_o_convite_para_tentar_de_novo() {
+        let m = montar();
+        let (id_novo, pedido) = novo("disp-novo");
+        let c = convite(&m, &pedido).unwrap();
+        let antes = linhas(&m.b.conn, "caixa_aprovacao");
+        let tentar = || atender(&m.b.conn, &m.lr, &m.atendente, &c.id, &pedido, &crate::tempo::agora());
+        BYTES_MAXIMOS_DE_TESTE.with(|x| x.set(Some(512)));
+        let r = tentar();
+        BYTES_MAXIMOS_DE_TESTE.with(|x| x.set(None));
+        assert_eq!(linhas(&m.b.conn, "caixa_aprovacao"), antes, "gravou a aprovação antes de conferir os bytes");
+        assert_eq!(r.err().unwrap().to_string(), TEXTO_ENTRADA_GRANDE);
+        let usado: Option<String> =
+            m.b.conn.query_row("SELECT usado_em FROM p4_convite WHERE id = ?1", [&c.id], |l| l.get(0)).unwrap();
+        assert!(usado.is_none());
+        let (_, reg) = guardado::registro(&m.b.conn, &m.lr).unwrap();
+        assert!(!reg.conhecidas.contains(&id_novo.publica()));
+        let registro = tentar().unwrap();
+        let resposta = super::super::canal::MensagemIngresso::AprovadoBeta {
+            prova_servidor: hex(&[0; 32]),
+            registro: Box::new(registro),
+        };
+        let tamanho = serde_json::to_vec(&resposta.para_json().unwrap()).unwrap().len();
+        BYTES_MAXIMOS_DE_TESTE.with(|x| x.set(Some(tamanho - 1)));
+        let menor = tentar();
+        BYTES_MAXIMOS_DE_TESTE.with(|x| x.set(Some(tamanho)));
+        let justo = tentar();
+        BYTES_MAXIMOS_DE_TESTE.with(|x| x.set(None));
+        assert_eq!(menor.err().unwrap().to_string(), TEXTO_ENTRADA_GRANDE);
+        justo.unwrap();
+        assert_eq!(linhas(&m.b.conn, "caixa_aprovacao"), antes + 1);
     }
 
     /// B-3 da revisão 18: a identidade que esta loja já retirou é recusada cedo, sem gastar o convite.

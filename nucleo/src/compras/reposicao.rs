@@ -65,37 +65,65 @@ fn inteiro_acima(q: f64) -> i64 {
     ((q / 1000.0 - 1e-9).ceil() as i64).max(0) * 1000
 }
 
-/// Último fornecedor de cada peça (pela última compra lançada) e o código
-/// da peça nesse fornecedor: o da ligação mais recente; no empate (o mesmo
-/// segundo), o de menor código compacto, igual em todos os caixas (F-2,
-/// decisão do proprietário, 16/11/2026).
+/// A última compra tem preferência. Só sem compra vale qualquer ligação.
+/// Em ambos os casos fica o código mais recente e, no empate, o menor.
 fn fornecedores(conn: &Connection) -> Resultado<HashMap<String, (String, String, String)>> {
-    let mut c = conn.prepare(
-        "SELECT ci.produto_id, COALESCE(c.fornecedor_id, ''), COALESCE(f.fantasia, ''), COALESCE(f.nome, ''),
-                COALESCE((SELECT pf.codigo FROM produto_fornecedor pf
-                           WHERE pf.produto_id = ci.produto_id AND pf.fornecedor_id = c.fornecedor_id
-                           ORDER BY pf.atualizado_em DESC, pf.codigo_compacto LIMIT 1), ci.codigo_fornecedor)
-           FROM compra_item ci
-           JOIN compra c ON c.id = ci.compra_id
-           LEFT JOIN pessoa f ON f.id = c.fornecedor_id
-          WHERE c.situacao = 'lancada' AND ci.produto_id IS NOT NULL
-          ORDER BY c.lancada_em",
+    let loja = crate::config::cnpj_configurado(conn)?;
+    // Se todas as ligações de cada peça coincidem com todas as compras dela,
+    // descobrir a última compra não muda o resultado. A primeira divergência,
+    // compra antiga sem ligação ou peça juntada já pede a consulta completa.
+    let conferir_vendas: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM produto_juncao) OR EXISTS(
+            SELECT 1 FROM compra c CROSS JOIN compra_item ci ON ci.compra_id=c.id
+              LEFT JOIN produto_fornecedor pf ON pf.produto_id=ci.produto_id
+             WHERE c.situacao='lancada' AND ci.produto_id IS NOT NULL
+               AND (pf.produto_id IS NULL OR pf.fornecedor_id IS NOT c.fornecedor_id))",
+        [],
+        |l| l.get(0),
     )?;
-    let mut mapa = HashMap::new();
-    let linhas = c.query_map([], |l| {
-        Ok((
-            l.get::<_, String>(0)?,
-            l.get::<_, String>(1)?,
-            l.get::<_, String>(2)?,
-            l.get::<_, String>(3)?,
-            l.get::<_, String>(4)?,
-        ))
-    })?;
-    for linha in linhas {
-        let (pid, fid, fantasia, nome, codigo) = linha?;
-        let nome = if fantasia.trim().is_empty() { nome } else { fantasia };
-        // A ordem é da mais antiga para a mais nova: fica a última.
-        mapa.insert(pid, (fid, nome, codigo));
+    let n: i64 = conn.query_row("SELECT count(*) FROM produto", [], |r| r.get(0))?;
+    let mut mapa = HashMap::with_capacity(n as usize);
+    if conferir_vendas {
+        // As compras vêm da mais antiga para a mais nova. A ordem da ligação
+        // deixa por último o menor código em caso de empate.
+        let mut compras = conn.prepare(
+            "WITH rz AS MATERIALIZED (SELECT produto_id, raiz FROM peca_raiz WHERE produto_id IS NOT NULL)
+             SELECT COALESCE(rz.raiz,ci.produto_id), COALESCE(c.fornecedor_id,''), COALESCE(NULLIF(f.fantasia,''),f.nome,''),
+                    COALESCE(pf.codigo, CASE WHEN EXISTS (
+                        SELECT 1 FROM auditoria a WHERE a.entidade='produto_fornecedor'
+                          AND a.entidade_id=json_array(COALESCE(rz.raiz,ci.produto_id),c.fornecedor_id)
+                          AND a.acao='produto.retirar_fornecedor'
+                    ) OR (ci.produto_id,c.fornecedor_id) IN (
+                        SELECT json_extract(b.dados,'$.produto_id'),json_extract(a.chave,'$[0]')
+                          FROM alteracao a JOIN alteracao b ON b.id=a.base
+                         WHERE a.tabela='produto_fornecedor' AND a.operacao='apagar' AND b.dados IS NOT NULL
+                    ) THEN '' ELSE ci.codigo_fornecedor END)
+               FROM compra c LEFT JOIN pessoa f ON f.id=c.fornecedor_id
+               CROSS JOIN compra_item ci INDEXED BY compra_item_compra ON ci.compra_id=c.id
+               LEFT JOIN rz ON rz.produto_id=ci.produto_id
+               LEFT JOIN produto_fornecedor pf INDEXED BY produto_fornecedor_produto ON pf.produto_id=COALESCE(rz.raiz,ci.produto_id)
+                                                AND pf.fornecedor_id=c.fornecedor_id
+              WHERE c.situacao='lancada' AND ci.produto_id IS NOT NULL
+                AND (?1 IS NULL OR (COALESCE(f.documento,'')<>?1
+                     AND (length(c.chave)<>44 OR upper(substr(c.chave,7,14))<>?1)))
+              ORDER BY c.lancada_em,c.id,ci.ordem,ci.id,pf.atualizado_em,pf.codigo_compacto DESC",
+        )?;
+        let mut linhas = compras.query([&loja])?;
+        while let Some(l) = linhas.next()? {
+            mapa.insert(l.get::<_, String>(0)?, (l.get(1)?, l.get(2)?, l.get(3)?));
+        }
+    }
+    let mut manuais = conn.prepare(
+        "SELECT pf.produto_id,pf.fornecedor_id,COALESCE(NULLIF(f.fantasia,''),f.nome),pf.codigo
+           FROM produto_fornecedor pf NOT INDEXED JOIN pessoa f ON f.id=pf.fornecedor_id
+          WHERE f.documento IS NOT ?1
+          ORDER BY pf.atualizado_em DESC,pf.codigo_compacto,pf.fornecedor_id",
+    )?;
+    let mut linhas = manuais.query([loja])?;
+    while let Some(l) = linhas.next()? {
+        if let std::collections::hash_map::Entry::Vacant(v) = mapa.entry(l.get(0)?) {
+            v.insert((l.get(1)?, l.get(2)?, l.get(3)?));
+        }
     }
     Ok(mapa)
 }
@@ -114,6 +142,7 @@ pub struct ItemCompra {
     pub unidade: String,
     pub local: String,
     pub estoque: String,
+    pub minimo: String,
     /// "tem 3 UN" ou "sem estoque".
     pub tem: String,
     /// "12 vendidas em 90 dias".
@@ -165,7 +194,7 @@ pub struct EncomendaPedir {
 #[serde(rename_all = "camelCase")]
 pub struct Sugestao {
     pub dias_compra: i64,
-    pub janela: i64,
+    pub dias_de_venda: i64,
     pub acabou: i64,
     pub acabando: i64,
     pub abaixo_minimo: i64,
@@ -191,7 +220,7 @@ pub fn sugestao(conn: &Connection, busca: &str) -> Resultado<Sugestao> {
                WHERE v.tipo = 'venda' AND v.situacao = 'concluida' AND v.criado_em >= ?1 AND vi.produto_id IS NOT NULL
                GROUP BY vi.produto_id),
               enc_peca AS (
-              SELECT produto_id, SUM(quantidade) AS q FROM encomenda
+              SELECT produto_id, SUM(falta + entregue_paga) AS q FROM encomenda_saldo
                WHERE venda_id IS NOT NULL AND situacao <> 'cancelada' AND criado_em >= ?1 AND produto_id IS NOT NULL
                GROUP BY produto_id),
               vend AS (SELECT produto_id, SUM(q) AS q FROM (
@@ -320,6 +349,7 @@ pub fn sugestao(conn: &Connection, busca: &str) -> Resultado<Sugestao> {
                 unidade: b.unidade,
                 local: b.local,
                 estoque: numeros::escrever_quantidade(b.estoque),
+                minimo: numeros::escrever_quantidade(b.minimo),
                 tem,
                 vendido: format!("{} em {JANELA} dias", numeros::escrever_quantidade(b.vendido)),
                 ritmo,
@@ -349,9 +379,12 @@ pub fn sugestao(conn: &Connection, busca: &str) -> Resultado<Sugestao> {
 
     // Encomendas que falta pedir
     let mut c = conn.prepare(
-        "SELECT e.id, e.numero, e.cliente_nome, COALESCE(e.produto_id, ''), COALESCE(p.codigo, ''), e.descricao,
-                e.quantidade, COALESCE(p.unidade, 'UN'), date(e.criado_em, 'localtime'), e.dispositivo
-           FROM encomenda e LEFT JOIN produto p ON p.id = e.produto_id
+        "WITH rz AS MATERIALIZED (SELECT produto_id, raiz FROM peca_raiz WHERE produto_id IS NOT NULL)
+         SELECT e.id, e.numero, e.cliente_nome, COALESCE(rz.raiz, e.produto_id, ''), COALESCE(p.codigo, ''), e.descricao,
+                e.falta, COALESCE(p.unidade, 'UN'), date(e.criado_em, 'localtime'), e.dispositivo
+           FROM encomenda_saldo e
+           LEFT JOIN rz ON rz.produto_id = e.produto_id
+           LEFT JOIN produto p ON p.id = COALESCE(rz.raiz, e.produto_id)
           WHERE e.situacao = 'aberta' ORDER BY e.criado_em",
     )?;
     let hoje = fiscal::hoje(conn)?;
@@ -403,7 +436,7 @@ pub fn sugestao(conn: &Connection, busca: &str) -> Resultado<Sugestao> {
 
     Ok(Sugestao {
         dias_compra: dias,
-        janela: JANELA,
+        dias_de_venda: JANELA,
         acabou,
         acabando,
         abaixo_minimo,
@@ -600,6 +633,8 @@ pub struct Parado {
     pub local: String,
     pub estoque: String,
     pub valor: String,
+    pub custo_unitario: String,
+    pub data_ultima_venda: String,
     /// "Última venda em 12/03/2026" ou "Nunca vendeu".
     pub ultima_venda: String,
     /// "há 214 dias".
@@ -683,6 +718,8 @@ pub fn parados(conn: &Connection, busca: &str) -> Resultado<Parados> {
             local,
             estoque: numeros::escrever_quantidade(q),
             valor: numeros::escrever_dinheiro(valor),
+            custo_unitario: numeros::escrever_dinheiro(custo),
+            data_ultima_venda: if uv.is_empty() { String::new() } else { fiscal::data_br(&uv) },
             ultima_venda: if uv.is_empty() {
                 "Nunca vendeu".into()
             } else {
@@ -705,6 +742,7 @@ pub fn parados(conn: &Connection, busca: &str) -> Resultado<Parados> {
 }
 
 /// Lista de compra para imprimir, por fornecedor.
+#[cfg(test)]
 pub fn lista_compra_html(conn: &Connection) -> Resultado<String> {
     lista_compra_html_com(conn, true)
 }
@@ -860,18 +898,23 @@ mod comandos {
     fn estoque_parados(p: &mut Pedido, dados: Value) -> Resultado<Value> {
         let d: Filtro = ler(dados)?;
         let pode = p.pode_sem_senha("resultados")?;
-        let mut v = json!(reposicao::parados(p.conn, &d.texto)?);
+        Ok(parados_para_tela(&reposicao::parados(p.conn, &d.texto)?, pode))
+    }
+
+    pub(super) fn parados_para_tela(lista: &reposicao::Parados, pode: bool) -> Value {
+        let mut v = json!(lista);
         // D-09: o valor parado é pelo custo (estoque × custo de cada peça).
         if !pode {
             v["valor"] = json!("");
             if let Some(itens) = v["itens"].as_array_mut() {
                 for it in itens {
                     it["valor"] = json!("");
+                    it["custoUnitario"] = json!("");
                 }
             }
         }
         v["resultados"] = json!(pode);
-        Ok(v)
+        v
     }
 
     #[derive(Deserialize, Default)]
@@ -913,6 +956,62 @@ mod testes {
             ..Default::default()
         };
         vendas::concluir(&b.conn, &b.dispositivo, u, &e).unwrap();
+    }
+
+    #[test]
+    fn r13_reposicao_ignora_a_propria_loja_sem_apagar_compras() {
+        let b = Banco::em_memoria().unwrap();
+        let (c, d) = (&b.conn, b.dispositivo.as_str());
+        let u = usuarios::criar(c, d, "Maria", "1234", true).unwrap().id;
+        let p = peca(&b, &u, "Filtro de teste", "10", "0");
+        let q = peca(&b, &u, "Vela de teste", "5", "0");
+        c.execute("UPDATE produto SET estoque_minimo=1000", []).unwrap();
+        let mut ids = Vec::new();
+        for (id, nome, doc, data) in [
+            ("c1", "Fornecedor anterior", "11222333000181", "2026-11-01"),
+            ("c2", "Loja de teste", "11444777000161", "2026-11-02"),
+        ] {
+            let mut f = crate::pessoas::ficha_nova(c, "fornecedor").unwrap();
+            f.nome = nome.into();
+            f.documento = doc.into();
+            let fid = crate::pessoas::salvar(c, d, &u, &f).unwrap();
+            c.execute(
+                "INSERT INTO compra (id, fornecedor_id, situacao, lancada_em, criado_em, dispositivo)
+                 VALUES (?1, ?2, 'lancada', ?3, ?3, ?4)",
+                rusqlite::params![id, fid, data, d],
+            )
+            .unwrap();
+            c.execute(
+                "INSERT INTO compra_item (id, compra_id, ordem, quantidade, valor_produtos, produto_id, codigo_fornecedor)
+                 VALUES (?1, ?1, 0, 1000, 1000, ?2, ?3)",
+                rusqlite::params![id, p, nome],
+            ).unwrap();
+            ids.push(fid);
+        }
+        c.execute(
+            "INSERT INTO compra_item (id, compra_id, ordem, quantidade, valor_produtos, produto_id)
+             VALUES ('i3', 'c2', 1, 1000, 1000, ?1)",
+            [&q],
+        )
+        .unwrap();
+        assert_eq!(fornecedores(c).unwrap()[&p].0, ids[1]);
+        config::gravar(c, "loja_cnpj", "11.444.777/0001-61").unwrap();
+        let mapa = fornecedores(c).unwrap();
+        assert_eq!(mapa[&p].0, ids[0]);
+        assert_eq!(mapa[&p].2, "Fornecedor anterior");
+        assert!(!mapa.contains_key(&q));
+        assert_eq!(sugestao(c, "").unwrap().itens.len(), 2);
+        assert_eq!(sugestao(c, "").unwrap().itens[0].minimo, "1");
+        let html = lista_compra_html(c).unwrap();
+        assert!(html.contains("Fornecedor anterior") && html.contains("Sem fornecedor anterior"));
+        assert!(!html.contains("Loja de teste"));
+        // A ficha pode ter sido corrigida. A chave conserva quem emitiu a nota.
+        let chave = crate::nfe_xml::ler(crate::nfe_xml::EXEMPLO).unwrap().chave;
+        c.execute("UPDATE compra SET chave=?1 WHERE id='c2'", [chave]).unwrap();
+        config::gravar(c, "loja_cnpj", "11222333000181").unwrap();
+        assert!(fornecedores(c).unwrap().is_empty(), "c1 pela ficha e c2 pela chave");
+        assert_eq!(c.query_row("SELECT count(*) FROM compra", [], |r| r.get::<_, i64>(0)).unwrap(), 2);
+        assert_eq!(c.query_row("SELECT count(*) FROM compra_item", [], |r| r.get::<_, i64>(0)).unwrap(), 3);
     }
 
     #[test]
@@ -961,7 +1060,58 @@ mod testes {
         let p = parados(c, "").unwrap();
         assert_eq!(p.itens.len(), 1);
         assert_eq!((p.valor.as_str(), p.itens[0].ultima_venda.as_str()), ("400,00", "Nunca vendeu"));
+        assert!(p.itens[0].data_ultima_venda.is_empty());
+        assert_eq!(comandos::parados_para_tela(&p, true)["itens"][0]["custoUnitario"], "200,00");
+        let restrito = comandos::parados_para_tela(&p, false);
+        assert_eq!(restrito["itens"][0]["custoUnitario"], "");
+        assert_eq!(restrito["itens"][0]["valor"], "");
+        assert_eq!(restrito["valor"], "");
         assert!(lista_compra_html(c).unwrap().contains("Filtro de óleo"));
+    }
+
+    #[test]
+    fn com09_reposicao_conserva_fornecedor_e_codigo_apos_juntar() {
+        use crate::catalogo::codigos::{vincular_fornecedor, JaLigado};
+        for com_ligacao in [false, true] {
+            let mut b = Banco::em_memoria().unwrap();
+            let (c, d) = (&b.conn, b.dispositivo.as_str());
+            let u = usuarios::criar(c, d, "Teste", "1234", true).unwrap().id;
+            caixa::abrir(c, d, &u, "Caixa 1", "0").unwrap();
+            let antiga = peca(&b, &u, "Peça inicial", "10", "1");
+            let outra = peca(&b, &u, "Peça intermediária", "10", "0");
+            let raiz = peca(&b, &u, "Peça atual", "10", "0");
+            let mut fp = crate::pessoas::ficha_nova(c, "fornecedor").unwrap();
+            fp.nome = "Fornecedor teste".into();
+            let f = crate::pessoas::salvar(c, d, &u, &fp).unwrap();
+            c.execute(
+                "INSERT INTO compra(id,fornecedor_id,situacao,lancada_em,criado_em,dispositivo)
+                 VALUES ('c1',?1,'lancada','2026-01-02T03:04:05Z','2026-01-02T03:04:05Z',?2)",
+                rusqlite::params![f, d],
+            )
+            .unwrap();
+            c.execute(
+                "INSERT INTO compra_item(id,compra_id,ordem,quantidade,valor_produtos,produto_id,codigo_fornecedor)
+                 VALUES ('i1','c1',1,1000,1000,?1,'Original')",
+                [&antiga],
+            )
+            .unwrap();
+            if com_ligacao {
+                assert!(vincular_fornecedor(c, &f, "Atual", &antiga, 1000, JaLigado::Manter).unwrap());
+            }
+            vender(&b, &u, &antiga, "1", "20");
+            let tx = b.conn.transaction().unwrap();
+            crate::api::juntar_pecas(&tx, d, &u, &antiga, &outra, false).unwrap();
+            crate::api::juntar_pecas(&tx, d, &u, &outra, &raiz, false).unwrap();
+            tx.commit().unwrap();
+            let s = sugestao(&b.conn, "").unwrap();
+            assert_eq!(s.itens.len(), 1);
+            assert_eq!(s.itens[0].produto_id, raiz);
+            assert_eq!(s.itens[0].fornecedor, "Fornecedor teste");
+            assert_eq!(s.itens[0].codigo_fornecedor, if com_ligacao { "Atual" } else { "Original" });
+            let original: String =
+                b.conn.query_row("SELECT produto_id FROM compra_item WHERE id='i1'", [], |r| r.get(0)).unwrap();
+            assert_eq!(original, antiga);
+        }
     }
 
     /// F-2 (decisão do proprietário, 16/11/2026): duas ligações do mesmo fornecedor gravadas no mesmo segundo. O
@@ -1012,3 +1162,7 @@ mod testes {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../testes_primeiro_xml.rs"]
+mod testes_primeiro_xml;

@@ -7,11 +7,15 @@ QtObject {
     // D-07: a sessão acabou (usuário desativado, ou ninguém conectado): a
     // janela volta para a tela de entrada.
     signal sessaoEncerrada(string motivo)
+    signal saidaConfirmada()
 
     // Uma função demorada começou ou terminou (a janela mostra a espera e
     // não deixa clicar em nada enquanto isso: também evita o clique repetido).
     signal esperaComecou(string texto)
     signal esperaTerminou()
+    // Revalidar os dados protegidos antes de voltar a mostrá-los e devolver o foco.
+    property bool consultasSuspensas: false
+    signal conferirConsultas()
     // Decisão 2c do proprietário (18/11/2026, bug YVZ4): uma operação gravou
     // (a lista da tela pode mudar no lugar). O Main descarta o clique nas
     // telas por 0,4 s.
@@ -70,6 +74,18 @@ QtObject {
     // seguro: a chave é um número que nunca volta (qml_chaves_que_saem.py).
     property var _pendentes: ({})
     property var _apertos: ({})
+
+    // SER-05. A impressora pode demorar mesmo depois de a pessoa sair.
+    // Não abrir a espera que impede navegar e trocar de usuário.
+    readonly property var _impressoes: new Map()
+    function imprimir(tipo, id, depois) {
+        const n = Sistema.imprimir(tipo, id)
+        if (!n) {
+            depois({ok:false, erro:"Aguarde o fim da operação anterior para imprimir.", campo:"ocupado"})
+            return
+        }
+        _impressoes.set(n, depois)
+    }
     property var painelDoAperto: null
     function atualizarEspera() {
         const restantes = Object.keys(_pendentes).filter(n => !_pendentes[n].naJanelinha)
@@ -77,11 +93,14 @@ QtObject {
             esperaComecou(_pendentes[restantes[restantes.length - 1]].texto)
         else if (painelDoAperto)
             esperaComecou("Conferindo a senha… pode levar alguns segundos.")
-        else
+        else {
+            if (consultasSuspensas && !comandoAtivo()) {
+                conferirConsultas()
+                if (comandoAtivo()) return
+                consultasSuspensas = false
+            }
             esperaTerminou()
-    }
-    function temOperacaoEmCurso() {
-        return Object.keys(_pendentes).length > 0 || Object.keys(_apertos).length > 0
+        }
     }
     function comandoAtivo() {
         const chaves = Object.keys(_pendentes)
@@ -98,6 +117,13 @@ QtObject {
     property Connections _respostas: Connections {
         target: Sistema
         function onTerminou(pedido, resposta) {
+            const impressao = _impressoes.get(pedido)
+            if (impressao) {
+                _impressoes.delete(pedido)
+                // Resposta vazia descarta apenas a espera local da sessão anterior.
+                impressao(resposta === "" ? null : interpretar("impressao", resposta))
+                return
+            }
             const a = _apertos[pedido]
             if (a) {
                 delete _apertos[pedido]
@@ -116,16 +142,24 @@ QtObject {
             if (!p)
                 return
             delete _pendentes[pedido]
-            atualizarEspera()
-            // Como antes: só interpreta quando há quem use a resposta (o gravarDemorado sempre usava).
-            if (!p || (!p.depois && !p.comChave))
-                return
-            const r = interpretar(p.comando, resposta)
-            // T-01/T-05 da 2ª re-revisão: a gravação com a chave da operação, venha de onde vier.
-            if (p.comChave)
-                _depoisDeGravar(r, p.comando, p.ids)
-            if (p.depois)
-                p.depois(r)
+            // Restaurar com sucesso já encerrou a sessão. Deixe a seção ainda oculta
+            // entregar o resultado e voltar à entrada antes de conferir a nova tela.
+            const copia = p.comando === "backup_restaurar" && p.depois ? interpretar(p.comando, resposta) : null
+            if (!copia?.ok)
+                atualizarEspera()
+            try {
+                if (!p.depois && !p.comChave)
+                    return
+                const r = copia || interpretar(p.comando, resposta)
+                // T-01/T-05 da 2ª re-revisão: a gravação com a chave da operação, venha de onde vier.
+                if (p.comChave)
+                    _depoisDeGravar(r, p.comando, p.ids)
+                if (p.depois)
+                    p.depois(r)
+            } finally {
+                if (copia?.ok)
+                    atualizarEspera()
+            }
         }
         function onConsultado(canal, pedido, resposta) {
             const p = _consultas[canal]
@@ -185,8 +219,10 @@ QtObject {
         }
         _pendentes[n] = { comando: comando, depois: depois, texto: texto || "Espere um pouco…", comChave: !!(dados && dados.chaveOperacao),
                           ids: ids, naJanelinha: naJanelinha === true }
-        if (naJanelinha !== true)
+        consultasSuspensas = true
+        if (naJanelinha !== true) {
             esperaComecou(texto || "Espere um pouco…")
+        }
     }
 
     // A comparação pertence à abertura deste painel. O resultado já cancelado não chega à tela.
@@ -204,6 +240,7 @@ QtObject {
         painelDoAperto = painel
         painel.pedidoAperto = n
         _apertos[n] = { painel: painel, comando: comando, depois: depois }
+        consultasSuspensas = true
         atualizarEspera()
     }
 
@@ -338,6 +375,10 @@ QtObject {
         const ids = d && d.chaveOperacao ? _capturar(comando, json) : null
         const texto = Sistema.chamar(comando, json)
         const r = interpretar(comando, texto)
+        // Só desarmar as buscas depois que o núcleo recebeu a saída.
+        // Se a ponte estava ocupada, a pessoa ainda pode continuar trabalhando.
+        if (r.ok && (comando === "sair" || comando === "backup_ao_fechar"))
+            saidaConfirmada()
         if (typeof tratarRespostaTrabalho === "function"
                 && (comando.startsWith("trabalho_") || comando === "sair")) {
             try {
@@ -393,7 +434,8 @@ QtObject {
         }
         if (!r.ok && typeof r.erro !== "string")
             r.erro = textoFraseSegura
-        if (r.ok && ["entrar", "sair", "configurar_inicio"].includes(comando))
+        if (r.ok && (["entrar", "sair", "configurar_inicio"].includes(comando)
+                     || (comando === "entrar_com_codigo" && r.dados?.entrou)))
             assuntoMudou(comando)
         if (r.ok && r.dados === undefined)
             r.dados = null
@@ -419,9 +461,13 @@ QtObject {
         // Android: o arquivo vem como "content://..."; vira uma cópia local.
         if (String(endereco).startsWith("content:"))
             return Sistema.arquivo_local(String(endereco))
+        const doSeletor = /^file:\/\//.test(String(endereco || ""))
         let c = decodeURIComponent(String(endereco || "").replace(/^file:\/\//, ""))
         if (/^\/[A-Za-z]:/.test(c))
             c = c.substring(1)
+        // "file://servidor/pasta": a pasta de rede do Windows (\\servidor\pasta). Sem as duas barras viraria outro lugar.
+        else if (doSeletor && c !== "" && !c.startsWith("/"))
+            c = "//" + c
         return c
     }
 

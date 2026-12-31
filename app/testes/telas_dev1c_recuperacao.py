@@ -3,11 +3,11 @@
 
 Cobre no binário real do Rustinho (Qt/QML em Xvfb):
   1. Piloto R1 (`TelaPeca`) + morte abrupta (`SIGKILL` / `kill -9`):
-     - Preenche ficha de peça nova, aguarda confirmação honesta `"Guardado às"` no cabeçalho;
+     - Preenche ficha de peça nova, aguarda confirmação honesta `"Guardado às"` no abismo de notificações;
      - Mata o processo com `SIGKILL` (simulando queda de energia/travamento);
-     - Reabre o Rustinho, entra com o usuário e verifica a faixa `"Continuar de onde parou?"` no Início;
+     - Reabre o Rustinho, entra com o usuário e vai aos Rascunhos pela pílula do Início;
      - Verifica que nada foi gravado como peça concluída em `produto` (`G3`, `G7`);
-     - Clica em `"Continuar"` e comprova que a `TelaPeca` reabre com os campos restaurados como rascunho (`"Não salvo"`).
+     - Clica em `"Continuar"` e comprova que a `TelaPeca` reabre com os campos restaurados como rascunho (`"Rascunho retomado"`).
   2. R2 (`TelaVender`, `TelaOrdem`, `TelaPessoa`) + encerramento de sessão / usuário desativado (`7b` / `REC-2` e `DR-3`):
      - Caixa ativo (`Carlos`) guarda trabalho: gerente (`Ana`) vê apenas a contagem de usuário ativo (`DR-3`), sem ver nem abrir o conteúdo;
      - Caixa (`Bia`) monta venda no carrinho e é desativada: ao entrar como gerente (`Ana`), o Início lista o trabalho de `Bia (desativado)` com `"Abrir como gerente"` e `"Descartar como gerente"` (`7b`);
@@ -37,20 +37,6 @@ TELA = base.TELA
 
 def xdo(*args):
     tela_virtual.xdotool(args, env=dict(os.environ, DISPLAY=TELA), stderr=subprocess.DEVNULL, check=True)
-
-
-def abrir_rascunhos(r):
-    """T081 F3: a pílula Rascunhos é a última da grade do Início; com o aviso da queda e o alerta do encerramento,
-    ela fica abaixo da parte visível da janela de teste (1280×760). Rola o Início com a roda do mouse e clica."""
-    for _ in range(4):
-        pos = [(x, y) for x, y, tx in r.textos_para_clicar() if tx == "Rascunhos"]
-        if pos and 0 < pos[0][1] < 740:
-            xdo("mousemove", str(pos[0][0]), str(pos[0][1]), "click", "1")
-            return r.esperar(lambda: r.tem("Fichas guardadas para terminar depois"), 6)
-        xdo("mousemove", "640", "640")
-        xdo("click", "--repeat", "8", "--delay", "40", "5")
-        time.sleep(0.6)
-    return False
 
 
 def montar_loja(pasta):
@@ -143,7 +129,8 @@ def main():
             time.sleep(0.4)
             xdo("type", "--delay", "35", "Amortecedor Turbo R1")
             ok("R1: indicador honesto 'Guardado às' aparece após confirmação no disco",
-               r.esperar(lambda: r.tem("Guardado às") and r.tem("Não salvo"), 8),
+               # Um entra no lugar do outro (dono, 28/12, item 17): os dois não ficam juntos.
+               r.esperar(lambda: r.tem("Guardado às") and not r.tem("Não salvo"), 8),
                r.foto("-1-guardado"))
 
             # Verifica no SQLite que o rascunho está na tabela `trabalho` e NÃO na tabela `produto` (G3/G7):
@@ -227,7 +214,7 @@ def main():
             # T081 F3: a lista dos rascunhos mudou do Início para a tela Rascunhos (pílula do Início).
             ok("Retomada: a pílula 'Rascunhos' está no Início após SIGKILL",
                r2.esperar(lambda: any(tx == "Rascunhos" for _, _, tx in r2.textos())), r2.foto("-1a-inicio"))
-            abrir_rascunhos(r2)
+            r2.abrir_rascunhos()
             ok("Retomada: a tela Rascunhos mostra a peça guardada após SIGKILL",
                r2.esperar(lambda: r2.tem("Fichas guardadas para terminar depois") and r2.tem("Amortecedor Turbo R1")),
                r2.foto("-1-inicio-continuar"))
@@ -244,10 +231,16 @@ def main():
             r2.clicar("Continuar")
             ok("Retomada: TelaPeca reabre como rascunho com o nome 'Amortecedor Turbo R1' preenchido e status retomado",
                r2.esperar(lambda: r2.tem("Nova peça") and r2.tem("Amortecedor Turbo R1")
-                          and r2.tem("Não salvo") and r2.tem("Rascunho retomado")),
+                          and r2.tem("Rascunho retomado") and not r2.tem("Não salvo")),
                r2.foto("-3-peca-retomada"))
 
-            # Volta ao Início descartando o rascunho da peça:
+            # A retomada acende o preço que faltou. O primeiro Esc só encerra essa guia.
+            ok("Retomada: a guia aponta o preço que falta",
+               r2.esperar(lambda: r2.tem("TESTE_GUIA:Falta o preço de venda.") and r2.tem("TESTE_DESTAQUE_ATIVO:1")))
+            xdo("key", "Escape")
+            ok("Retomada: sair da guia mantém a peça preenchida",
+               r2.esperar(lambda: r2.tem("TESTE_DESTAQUE_ATIVO:0") and r2.tem("Amortecedor Turbo R1")
+                          and not r2.tem("Descartar alterações?")), r2.foto("-3-sem-guia"))
             xdo("key", "Escape")
             ok("Retomada: Esc na peça retomada pergunta 'Descartar alterações?'",
                r2.esperar(lambda: r2.tem("Descartar alterações?")))
@@ -256,7 +249,7 @@ def main():
                                                             and not r2.tem("Nova peça")))
 
             # T023 (parecer 121 M-5): o rascunho do computador anterior tem saída: quem o começou descarta, com confirmação.
-            t = r2.textos()
+            t = r2.textos_para_clicar()
             fusca = [(x, y) for x, y, tx in t if "OS Fusca 1978" in tx]
             botoes = [(x, y) for x, y, tx in t if tx == "Descartar"]
             perto = min(botoes, key=lambda b: abs(b[1] - fusca[0][1])) if fusca and botoes else None
@@ -283,12 +276,53 @@ def main():
             # Recarrega os Rascunhos (volta ao Início e abre de novo):
             xdo("key", "Escape")
             r2.esperar(lambda: r2.tem("Vender / Receber"))
-            abrir_rascunhos(r2)
+            r2.abrir_rascunhos()
             ok("7b (REC-2) + DR-5: gerente vê trabalho de Bia (desativado) COM selo 'abandonado' e botões de gerente",
                r2.esperar(lambda: r2.tem("Bia (desativado)") and r2.tem("Oficina da Bia")
                           and r2.tem("abandonado") and r2.tem("Abrir como gerente")
                           and r2.tem("Descartar como gerente")),
                r2.foto("-4-gerente-7b-desativado"))
+
+            # C6. Desistir do motivo não abre o carrinho nem cria acesso no histórico.
+            def estado_bia():
+                c = conexao_db(pasta)
+                try:
+                    return c.execute("SELECT usuario_id, estado_json, situacao FROM trabalho "
+                                     "WHERE id = 'trab-bia-1'").fetchone()
+                finally:
+                    c.close()
+
+            original = estado_bia()
+            ok("7b: o trabalho antigo já está marcado como abandonado",
+               original == (bia_id, est_bia, "abandonado"))
+            r2.clicar("Abrir como gerente")
+            ok("7b: pede o motivo antes de abrir", r2.esperar(lambda: r2.tem("Abrir trabalho de Bia?")))
+            xdo("key", "Escape")
+            ok("7b: cancelar mantém o rascunho na lista",
+               r2.esperar(lambda: not r2.tem("Abrir trabalho de Bia?") and r2.tem("Abrir como gerente")
+                          and r2.tem("Oficina da Bia")))
+            c = conexao_db(pasta)
+            try:
+                ok("7b: cancelar não registra uma abertura",
+                   c.execute("SELECT COUNT(*) FROM auditoria WHERE entidade = 'trabalho' "
+                             "AND entidade_id = 'trab-bia-1'").fetchone()[0] == 0)
+            finally:
+                c.close()
+
+            r2.clicar("Abrir como gerente")
+            ok("7b: pede o motivo de novo", r2.esperar(lambda: r2.tem("Abrir trabalho de Bia?")))
+            time.sleep(0.3)
+            xdo("type", "--delay", "30", "Conferir carrinho")
+            r2.clicar("Abrir rascunho")
+            ok("7b: o carrinho só abre depois do motivo",
+               r2.esperar(lambda: r2.tem("Vender / Receber") and r2.tem("Oficina da Bia")
+                          and not r2.tem("Abrir como gerente")), r2.foto("-4b-aberto"))
+            xdo("key", "Escape")
+            ok("7b: permite manter o original", r2.esperar(lambda: r2.tem("Manter e voltar")))
+            r2.clicar("Manter e voltar")
+            ok("7b: volta para o rascunho original de Bia",
+               r2.esperar(lambda: r2.tem("Descartar como gerente") and r2.tem("Oficina da Bia")))
+            ok("7b: preservou autora, conteúdo e situação", estado_bia() == original)
 
             # Gerente descarta o trabalho de Bia informando motivo (7b):
             r2.clicar("Descartar como gerente")
@@ -306,9 +340,11 @@ def main():
                 "SELECT acao, detalhes FROM auditoria WHERE entidade = 'trabalho' AND entidade_id = 'trab-bia-1'"
             ).fetchall()
             c.close()
-            ok("7b (G9): trilha de auditoria gravada com autor original, gerente e motivo",
-               len(aud) == 1 and aud[0][0] == "trabalho.gerente_descartar"
-               and "Bia" in aud[0][1] and "Venda refeita no balcao pelo gerente" in aud[0][1])
+            atos = dict(aud)
+            ok("7b (G9): abertura e descarte têm registros separados com os motivos",
+               len(aud) == 2 and "Conferir carrinho" in atos.get("trabalho.gerente_abrir", "")
+               and "Bia" in atos.get("trabalho.gerente_descartar", "")
+               and "Venda refeita no balcao pelo gerente" in atos.get("trabalho.gerente_descartar", ""))
 
             # T081 F3: dos Rascunhos de volta ao Início.
             xdo("key", "Escape")
@@ -353,15 +389,17 @@ def main():
             checar_log(r2.saida)
 
         # =====================================================================
-        # 4. Cobertura R2 em TelaCompra, TelaReceber e TelaVender (indicador visual "Guardado às")
+        # 4. Cobertura R2 em TelaCompra, TelaReceber e TelaVender ("Guardado às" no abismo)
         # =====================================================================
         rc = Rustinho(pasta, "TelaCompra", {"compraId": "cmp-dev1c"}, fotos, "3-r2-compra")
         try:
             rc.entrar("Ana")
             ok("R2 (TelaCompra): abriu NF 888 sem erro SQLite",
                rc.esperar(lambda: rc.tem("NF 888") and rc.tem("Vela R2")))
-            rc.clicar("Não lançar")
-            ok("R2 (TelaCompra): indicador visual 'Guardado às' aparece no cabeçalho após confirmação do núcleo",
+            ok("R2 (TelaCompra): abre a linha e escolhe Não lançar",
+               rc.clicar("Vela R2") and rc.esperar(lambda: rc.tem("Não lançar")) and rc.clicar("Não lançar"),
+               rc.foto("-item"))
+            ok("R2 (TelaCompra): 'Guardado às' aparece no abismo após confirmação do núcleo",
                rc.esperar(lambda: rc.tem("Guardado às"), 8),
                rc.foto("-guardado"))
             # Esc com rascunho salvo em TelaCompra pede confirmação (não apaga silenciosamente):
@@ -390,7 +428,7 @@ def main():
                rr.esperar(lambda: rr.tem("Do que é")))
             time.sleep(0.3)
             xdo("type", "--delay", "30", "Ze")
-            ok("R2 (TelaReceber): indicador visual 'Guardado às' aparece no cabeçalho ao editar",
+            ok("R2 (TelaReceber): 'Guardado às' aparece no abismo ao editar",
                rr.esperar(lambda: rr.tem("Guardado às"), 8),
                rr.foto("-guardado"))
             # N1: descartar a janelinha Lançar dívida (sem parcelas marcadas) remove o rascunho obsoleto. O Esc com algo
@@ -427,38 +465,51 @@ def main():
             c.close()
             xdo("type", "--delay", "30", str(cod_peca))
             xdo("key", "Return")
-            ok("R2 (TelaVender): indicador visual 'Guardado às' aparece no cabeçalho com item no carrinho",
+            ok("R2 (TelaVender): 'Guardado às' aparece no abismo com item no carrinho",
                rv.esperar(lambda: rv.tem("Guardado às"), 8),
                rv.foto("-guardado"))
             # N1: remover o último item do carrinho e voltar ao Início NÃO deixa rascunho obsoleto:
-            textos_v = rv.textos()
-            total_linha = [p for p in textos_v if p[2].startswith("R$ ") and "ou %" not in p[2] and 700 <= p[0] <= 860 and p[1] < 450]
-            ok("N1 (TelaVender): localizou linha do item no carrinho para remover", len(total_linha) > 0)
-            if total_linha:
-                lx, ly, _ = total_linha[0]
-                xdo("mousemove", str(int(lx + 88)), str(int(ly)))
+            # A lixeira fica à direita do desconto na segunda linha do item.
+            textos_v = rv.textos_para_clicar()
+            lista = base.geos_de(textos_v, "listaDoCarrinho")
+            linhas = [(x, y, w, h) for x, y, w, h in base.geos_de(textos_v, "alvoDaLinha")
+                      if lista and x == lista[0][0] and y == lista[0][1] and w == lista[0][2]]
+            alvo = [(x + w - 42, dy) for x, y, w, h in linhas for dx, dy, tx in textos_v
+                    if tx == "R$ ou %" and x < dx < x + w and y < dy < y + h]
+            ok("N1 (TelaVender): localizou linha do item no carrinho para remover", len(alvo) == 1)
+            if len(alvo) == 1:
+                lx, ly = alvo[0]
+                xdo("mousemove", str(lx), str(ly))
                 xdo("click", "1")
                 ok("N1 (TelaVender): esvaziar o carrinho remove o indicador 'Guardado às'",
-                   rv.esperar(lambda: not rv.tem("Guardado às"), 6))
+                   rv.esperar(lambda: not rv.tem("Guardado às") and rv.tem("Carrinho vazio"), 6), rv.foto("-vazio"))
                 xdo("key", "Escape")
                 ok("N1 (TelaVender): Esc com carrinho vazio volta ao Início sem erro",
-                   rv.esperar(lambda: rv.tem("Vender / Receber"), 6))
+                   rv.esperar(lambda: rv.tem("TESTE_FOCO:buscaDaInicio") and rv.tem("Vender / Receber"), 6))
                 c = conexao_db(pasta)
                 orfaos_esvaziar = c.execute("SELECT COUNT(*) FROM trabalho WHERE tipo = 'venda' AND usuario_id = ?", (ana_id,)).fetchone()[0]
                 c.close()
                 ok("N1 (TelaVender): nenhum rascunho obsoleto de venda ficou no banco após esvaziar carrinho",
                    orfaos_esvaziar == 0 and not rv.tem("Carrinho (1 item"))
                 # Reabre Vender e testa também a troca Vender -> Receber sem rascunho órfão:
-                rv.clicar("Vender / Receber")
-                rv.esperar(lambda: rv.tem("Total a pagar"), 6)
-                time.sleep(0.3)
-                xdo("type", "--delay", "30", str(cod_peca))
-                xdo("key", "Return")
-                rv.esperar(lambda: rv.tem("Guardado às"), 8)
+                # O título da venda também diz "Vender / Receber". O clique só vale depois dos avisos do Início.
+                rv.esperar_vao(base.pilulas_do_vao)
+                abriu = rv.clicar("Vender / Receber") and rv.esperar(
+                    lambda: rv.tem("Total a pagar") and rv.tem("TESTE_FOCO:campoDeBusca"), 6)
+                ok("R2 (TelaVender): reabriu Vender com a busca em foco", abriu, rv.foto("-reabriu"))
+                if abriu:
+                    xdo("type", "--delay", "30", str(cod_peca))
+                    xdo("key", "Return")
+                ok("R2 (TelaVender): nova venda guardada antes da troca",
+                   rv.esperar(lambda: rv.tem("Guardado às"), 8) and rascunhos_abertos(pasta, "venda", ana_id) == 1)
             # Trocar para Receber limpa o rascunho de venda sem deixar órfão:
             rv.clicar("Receber")
-            if rv.esperar(lambda: rv.tem("Ir para Receber?"), 4):
-                rv.clicar("Ir para Receber")
+            pergunta = rv.esperar(lambda: rv.tem("Ir para Receber?") and rv.botao_da_pergunta("Descartar"), 4)
+            ok("R2 (TelaVender -> Receber): pergunta oferece Anotar e Descartar", pergunta, rv.foto("-trocar"))
+            if pergunta:
+                ok("R2 (TelaVender): enquanto pergunta, a venda continua guardada",
+                   rascunhos_abertos(pasta, "venda", ana_id) == 1)
+                rv.responder("Descartar")
                 ok("R2 (TelaVender -> Receber): confirmou saída para Receber",
                    rv.esperar(lambda: rv.tem("Lançar dívida"), 6))
                 c = conexao_db(pasta)

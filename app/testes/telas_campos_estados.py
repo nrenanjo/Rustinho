@@ -67,6 +67,26 @@ def dist(a, b):
     return sum(abs(x - y) for x, y in zip(a, b))
 
 
+def luz_da_guia(perto_da_borda, mais_longe, cores, nome_tema):
+    # Guia.qml cobre o cartão com o véu e desenha anéis de 2 px. Às
+    # distâncias 2 e 9, as forças são 0,85 × Tema.buscaLuzEm(1 e 9).
+    # Conferir a mistura das três componentes e o alcance em cada tema.
+    veu, opacidade, junto, longe = {
+        "dely": ("#292621", .30, .64, .37),
+        "dely_noite": ("#000000", .55, .80, .46),
+        "cerejeira": ("#170017", .50, .85, .83),
+        "cerejeira_noite": ("#170017", .50, .85, .64),
+    }[nome_tema]
+    base = mistura(veu, tema.rgb(cores["cartao"]), opacidade)
+    return (perto(perto_da_borda, mistura(cores["buscaLuz"], base, junto), 15)
+            and perto(mais_longe, mistura(cores["buscaLuz"], base, longe), 12))
+
+
+def foco_no_rotulo(quadro, nome):
+    focos = {(x, y) for x, y, t in quadro if t == "TESTE_ROTULO_COM_FOCO"}
+    return len(focos) == 1 and any(t == nome and (x, y) in focos for x, y, t in quadro)
+
+
 def medir(rr, nome_campo, sufixo):
     """(foto, borda, fora, painel, caixa): o meio do contorno de cima, 2 px
     fora dele (o brilho), o painel mais acima e o retângulo do campo.
@@ -173,12 +193,12 @@ def ficha(modelo, fotos, res, nome_tema):
         _, borda_e, _, _, _, g = medir(rr, campo, "-5-digito-errado")
         res.conferir(f"E4 {nome_tema}: dígito errado não fica verde", not perto(borda_e, verde, 20) and campo + "Valido" not in g,
                      tema.hx(borda_e))
-        # N1 (T087): o dígito errado mostra a pílula verde ao lado do campo, na altura dele.
+        # N1 (T087): o dígito errado mostra a pílula no canto inferior direito do campo.
         pilula = g.get("naoGtinFicha")
         cx_e = g.get(campo + "Caixa")
-        res.conferir(f"N1 {nome_tema}: pílula Cód.não-GTIN ao lado do campo",
-                     bool(pilula and cx_e) and pilula[0] >= cx_e[0] + cx_e[2]
-                     and cx_e[1] <= pilula[1] + pilula[3] / 2 <= cx_e[1] + cx_e[3]
+        res.conferir(f"N1 {nome_tema}: pílula Cód.não-GTIN abaixo do campo, alinhada à direita",
+                     bool(pilula and cx_e) and abs(pilula[0] + pilula[2] - cx_e[0] - cx_e[2]) <= 1
+                     and pilula[0] >= cx_e[0] and 0 <= pilula[1] - cx_e[1] - cx_e[3] <= 12
                      and any(t == "Cód.não-GTIN" for _, _, t in rr.textos()),
                      f"pílula {pilula} campo {cx_e}")
         # N1 (revisão de 10/12): enquanto digita (campo com o foco) a pílula não aparece.
@@ -217,18 +237,16 @@ def ficha(modelo, fotos, res, nome_tema):
         if not m_i:
             res.conferir(f"E5 {nome_tema}: achei o campo do NCM", False, rr.saida)
             return
-        _, borda_i, fora_i, painel_i, caixa_i, _ = m_i
-        textos = [t for _, _, t in rr.textos()]
-        # T077: o campo da pendência recebe o foco e a luz magenta da guia, com a mensagem embaixo. A luz é larga e
-        # cobre também a amostra do painel ao lado (no roxo), então ela é conferida pela cor: magenta (vermelho e azul
-        # bem acima do verde) logo fora do campo, onde sem a luz fica o painel cinza.
+        _, borda_i, fora_i, painel_i, _, _ = m_i
+        quadro = rr.textos()
+        textos = [t for _, _, t in quadro]
+        # T077: o campo da pendência recebe o foco e a luz da guia, com a mensagem embaixo.
         # O contorno da luz é o da barra de pesquisa (Tema.buscaBorda no Guia.qml), que no roxo é diferente do
         # Tema.foco do campo focado.
-        def magenta(c):
-            return c[0] - c[1] > 80 and c[2] - c[1] > 80
         luz = cores["buscaBorda"]
         res.conferir(f"E5 {nome_tema} inválido: o NCM recebe a luz da pendência e a mensagem",
-                     perto(borda_i, luz) and magenta(fora_i)
+                     foco_no_rotulo(quadro, "NCM") and perto(borda_i, luz)
+                     and luz_da_guia(fora_i, painel_i, cores, nome_tema)
                      and any("O NCM tem 8 números" in t for t in textos),
                      f"borda {tema.hx(borda_i)} fora {tema.hx(fora_i)} painel {tema.hx(painel_i)}")
         # T077: a luz fica no campo que falta até ele ser preenchido; sair dele com o Tab não a apaga nem tira a
@@ -238,18 +256,41 @@ def ficha(modelo, fotos, res, nome_tema):
         m_v = medir(rr, campo_i, "-6b-invalido-sem-foco")
         borda_v2 = m_v[1] if m_v else (0, 0, 0)
         fora_v2 = m_v[2] if m_v else (0, 0, 0)
-        textos_v = [t for _, _, t in rr.textos()]
+        quadro_v = rr.textos()
+        textos_v = [t for _, _, t in quadro_v]
         res.conferir(f"E5 {nome_tema} inválido: fora do foco, a luz continua até corrigir",
-                     bool(m_v) and perto(borda_v2, luz) and magenta(fora_v2)
+                     bool(m_v) and foco_no_rotulo(quadro_v, "CEST") and perto(borda_v2, luz)
+                     and luz_da_guia(fora_v2, m_v[3], cores, nome_tema)
                      and any("O NCM tem 8 números" in t for t in textos_v),
                      f"borda {tema.hx(borda_v2)} fora {tema.hx(fora_v2)}")
         # N2 (T087): o código de barras não-GTIN não é recusado (nenhuma mensagem dele).
         res.conferir(f"N2 {nome_tema}: o código não-GTIN não é recusado ao salvar",
                      not any("Código de barras inválido" in t for t in textos_e5 + textos), "")
         # Corrige o NCM e salva: o código fica guardado como veio.
-        rr.clicar_em(m_v[4] if m_v else caixa_i)
+        rr.clicar_em(u.geos(rr.textos_para_clicar())[campo_i + "Caixa"])
+        limite = time.monotonic() + 5
+        while not foco_no_rotulo(rr.textos(), "NCM"):
+            if time.monotonic() >= limite:
+                raise AssertionError(f"E5 {nome_tema}: o NCM não recebeu o foco para correção")
+            time.sleep(.1)
         base.xdo("key", "ctrl+a")
         base.xdo("type", "--delay", "40", "84212300")
+        limite = time.monotonic() + 5
+        while True:
+            quadro_ok = rr.textos()
+            caixas = u.geos(quadro_ok)
+            sem_aviso = not any("O NCM tem 8 números" in t or "NCM incompleto" in t for _, _, t in quadro_ok)
+            luzes = [v for k, v in caixas.items() if k.startswith("luzGuia")]
+            salvar = [(x, y) for x, y, t in quadro_ok if t == "Salvar"]
+            corrigido = (campo_i + "Caixa" in caixas and sem_aviso and len(luzes) == 1
+                         and any(t == "TESTE_GUIA:Pronto. Agora toque em Salvar (F2)." for _, _, t in quadro_ok)
+                         and any(abs(x - lx - w / 2) <= 1 and abs(y - ly - h / 2) <= 1
+                                 for lx, ly, w, h in luzes for x, y in salvar))
+            if corrigido or time.monotonic() >= limite:
+                break
+            time.sleep(.1)
+        res.conferir(f"E5 {nome_tema}: corrigir o NCM apaga o erro e leva a luz a Salvar", corrigido,
+                     rr.foto("-6c-corrigido"))
         base.xdo("key", "F2")
         guardado = None
         fim_n2 = time.time() + 10
@@ -257,11 +298,12 @@ def ficha(modelo, fotos, res, nome_tema):
             c = sqlite3.connect(os.path.join(pasta, "rustinho.db"))
             guardado = c.execute("SELECT codigo_barras, ncm FROM produto WHERE id = ?", (ids["FILTRO"],)).fetchone()
             c.close()
-            if guardado and guardado[0] == GTIN_ERRADO:
+            if guardado == (GTIN_ERRADO, "84212300"):
                 break
             time.sleep(0.4)
         rr.foto("-7-salvo")
-        res.conferir(f"N2 {nome_tema}: salvou o código não-GTIN como veio", bool(guardado) and guardado[0] == GTIN_ERRADO,
+        res.conferir(f"N2 {nome_tema}: salvou o código não-GTIN como veio e o NCM corrigido",
+                     guardado == (GTIN_ERRADO, "84212300"),
                      str(guardado))
     finally:
         rr.fechar()

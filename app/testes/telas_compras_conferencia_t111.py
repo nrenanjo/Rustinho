@@ -2,9 +2,9 @@
 """Roteiro E2E da T111 (divergência Início ↔ Compras ↔ Ficha na conferência de autorização):
 
 Confere na interface real (Xvfb + xdotool) o fluxo completo do gerente:
-  1. Tela Inicial mostra "2 notas de compra aguardando a conferência da autorização" com "Ver compras".
-  2. Clicar em "Ver compras" abre Compras já filtrada em "Aguardando conferência · 2", com faixa
-     contextual e botão "Conferir" nas linhas; a nota com 0 itens pendentes mostra
+  1. Tela Inicial mostra, numa pílula do vão, "2 notas esperam a conferência no portal da NF-e.", com "Conferir".
+  2. O botão dela abre Compras já filtrada em "Aguardando conferência · 2", com o que fazer escrito
+     e botão "Conferir" nas linhas; a nota com 0 itens pendentes mostra
      "Aguardando conferência" (NUNCA "Pronta para lançar" antes da conferência!).
   3. Clicar em "Conferir" abre TelaCompra (sem abrir duplicado na pilha) já com o painel
      "Conferência no portal da NF-e" aberto e o botão "Copiar chave".
@@ -12,14 +12,15 @@ Confere na interface real (Xvfb + xdotool) o fluxo completo do gerente:
   5. Registrar a conferência com protocolo válido + senha do gerente grava `confirmada_gerente`.
   6. Voltando a Compras, o filtro cai para 1 nota; clicar "Mostrar todas" exibe a nota conferida
      como "Pronta para lançar" e a pendente como "Aguardando conferência".
-  7. Voltando ao Início, o aviso cai para "1 nota de compra aguardando a conferência da autorização";
-     clicar em "Ver compras" com 1 única nota leva diretamente à TelaCompra dela já com o painel
+  7. Voltando ao Início, o aviso cai para "1 nota espera a conferência no portal da NF-e.";
+     o botão dele com 1 única nota leva diretamente à TelaCompra dela já com o painel
      "Conferência no portal da NF-e" aberto.
 
     python3 app/testes/telas_compras_conferencia_t111.py [pasta para as fotos]
 """
 
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -29,6 +30,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import telas_navegacao_casos as nav  # noqa: E402
+from telas_d09 import geos_de, janelinha_no_vao, pilula_com, pilula_no_vao  # noqa: E402
 from telas_navegacao_casos import PROGRAMA, SENHA, Placar, montar_loja, por_fora, xdo  # noqa: E402
 import tela_virtual  # noqa: E402
 
@@ -36,7 +38,11 @@ nav.TELA = os.environ.get("RUSTINHO_TELA", ":97")
 TELA = nav.TELA
 CHAVE_EXEMPLO = "35261011222333000181550010000123451000000014"
 PROTOCOLO_EXEMPLO = "135260000000001"
-EXEMPLO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "nucleo", "tests", "nfe_exemplo.xml")
+EXEMPLO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "nucleo", "tests", "pki", "xml", "r13_venda.xml")
+
+
+# O que Compras diz com o filtro das que esperam a conferência.
+O_QUE_FAZER = "Clique em Conferir na nota para copiar a chave, consultar no portal da NF-e e registrar o protocolo antes de lançar."
 
 
 def ler_sql(pasta, sql, *params):
@@ -45,6 +51,71 @@ def ler_sql(pasta, sql, *params):
         return conn.execute(sql, params).fetchall()
     finally:
         conn.close()
+
+
+def conferir_lancamento_e_estorno(placar, pasta, fotos):
+    # A primeira compra foi conferida. As duas parcelas do XML de exemplo
+    # somam mais do que o total dessa compra de teste.
+    compra = "cp-t111-1"
+    r = placar.abrir(pasta, "TelaCompra", {"compraId": compra}, fotos, "t111_caixa")
+
+    def estado():
+        return ler_sql(pasta, """
+            SELECT situacao,
+              (SELECT COALESCE(SUM(quantidade), 0) FROM estoque_movimento),
+              (SELECT COUNT(*) FROM conta_pagar WHERE compra_id = compra.id AND cancelado_em IS NULL)
+            FROM compra WHERE id = ?""", compra)[0]
+
+    def provar(texto, condicao):
+        if not placar.ok("C10. " + texto, condicao, "" if condicao else r.foto("-falha")):
+            raise AssertionError(texto)
+
+    def autorizar(acao, antes):
+        provar(acao + " pede nova autorização", r.esperar(lambda: r.tem_igual("Senha do gerente")))
+        time.sleep(0.3)
+        r.digitar("senha-errada")
+        r.clicar("Liberar")
+        provar(acao + " recusa senha errada", r.esperar(lambda: r.tem("Senha do gerente errada"), 12))
+        provar(acao + " recusado conserva compra, estoque e contas", estado() == antes)
+        xdo("key", "ctrl+a")
+        r.digitar(SENHA["Ana"])
+        r.clicar("Liberar")
+        provar(acao + " aceita a autorização",
+               r.esperar(lambda: not r.tem_igual("Senha do gerente") and estado()[0] != antes[0], 15))
+        tipo = "compra" if acao == "lançamento" else "estorno_compra"
+        autores = ler_sql(pasta, """
+            SELECT u.nome FROM estoque_movimento m JOIN usuario u ON u.id = m.usuario_id
+            WHERE m.tipo = ? AND m.produto_id = (SELECT produto_id FROM compra_item WHERE id = 'ci-t111-1')
+        """, tipo)
+        provar(acao + " manteve o caixa como autor do movimento", autores == [("Bia",)])
+
+    try:
+        r.entrar("Bia")
+        provar("o caixa abre a compra conferida", r.esperar(lambda: r.tem_igual("Lançar no estoque")))
+        antes = estado()
+        provar("rascunho sem contas", antes[0] == "rascunho" and antes[2] == 0)
+        r.clicar("Lançar no estoque")
+        provar("confirma a diferença das parcelas antes de lançar",
+               r.esperar(lambda: r.tem("As parcelas somam") and r.tem("a mais. Confira com o gerente")))
+        provar("a pergunta ainda não gravou", estado() == antes)
+        r.clicar_ultimo("Lançar no estoque")
+        autorizar("lançamento", antes)
+        lancada = estado()
+        provar("entrada única e duas contas", lancada == ("lancada", antes[1] + 1000, 2))
+        provar("mostra a compra lançada", r.esperar(lambda: r.tem_igual("Estornar")))
+        r.clicar("Estornar")
+        provar("o estorno exige motivo", r.esperar(lambda: r.tem_igual("Estornar a compra?")))
+        time.sleep(0.3)
+        r.digitar("Conferencia do teste")
+        r.clicar_ultimo("Estornar")
+        autorizar("estorno", lancada)
+        provar("o estorno recompõe estoque e contas", estado() == ("estornada", antes[1], 0))
+        provar("confirmação do estorno", r.esperar(lambda: r.tem("Compra estornada.")))
+    finally:
+        r.fechar()
+    with open(r.saida, encoding="utf-8", errors="replace") as log:
+        provar("Qt sem erros de referência ou tipo",
+               not any("TypeError" in linha or "ReferenceError" in linha for linha in log))
 
 
 def main():
@@ -76,7 +147,10 @@ def main():
         por_fora(
             pasta,
             f"""
-            UPDATE compra SET situacao = 'lancada', autorizacao = 'anterior';
+            -- O lançamento de C10 confere o destinatário do XML com o cadastro da loja fictícia.
+            UPDATE config SET valor = '11444777000161' WHERE chave = 'loja_cnpj';
+            -- A montagem inicial usa o mesmo exemplo. A compra de base deve ter identidade distinta.
+            UPDATE compra SET situacao = 'lancada', autorizacao = 'anterior', chave = 't111-base-' || id;
             INSERT INTO compra (id, fornecedor_id, chave, numero, serie, emissao, natureza, total_produtos,
                                 frete, seguro, desconto, outras, ipi, icms_st, total, destinatario, xml,
                                 criado_em, dispositivo, xml_verificacao, xml_prova, autorizacao, situacao)
@@ -101,22 +175,25 @@ def main():
         r = placar.abrir(pasta, "TelaInicio", {}, fotos, "t111_conf")
         try:
             r.entrar("Ana")
-            # 1. Tela Inicial mostra o aviso (se vier minimizado em quadrado, clica nele para expandir).
-            if r.esperar(lambda: r.tem_igual("Notas de compra")) and not r.tem_igual("Ver compras"):
-                r.clicar("Notas de compra")
+            # 1. O Início diz das notas numa pílula do vão, com o botão que leva a elas.
+            duas = "2 notas esperam a conferência no portal da NF-e."
+            t = r.esperar_vao(lambda x: pilula_com(x, duas) is not None, 10)
+            r.trazer_pilula(duas)
+            t = r.esperar_vao()
+            errado = pilula_no_vao(t, duas)
             if not ok(
-                "1. Início mostra aviso de 2 notas aguardando conferência e botão Ver compras",
-                r.esperar(lambda: r.tem("2 notas de compra aguardando a conferência da autorização") and r.tem_igual("Ver compras")),
-                f"foto {r.foto('-1-inicio-falha')}",
+                "1. Início mostra, no vão, o aviso das 2 notas que esperam a conferência, com o botão Conferir",
+                errado == "" and pilula_com(t, duas)["botao"][2] == "Conferir",
+                f"foto {r.foto('-1-inicio-falha')} {errado}",
             ):
                 return
             r.foto("-1-inicio")
 
-            # 2. Clicar em "Ver compras" abre TelaCompras já filtrada em Aguardando conferência.
-            r.clicar("Ver compras")
+            # 2. O botão abre TelaCompras já filtrada em Aguardando conferência.
+            r.clicar_na_pilula(duas)
             if not ok(
-                "2a. Ver compras abre Compras filtrada em Aguardando conferência · 2 com faixa contextual",
-                r.esperar(lambda: r.tem("2 notas aguardando conferência da autorização") and r.tem("Aguardando conferência · 2")),
+                "2a. O botão abre Compras filtrada em Aguardando conferência · 2, com o que fazer escrito",
+                r.esperar(lambda: r.tem(O_QUE_FAZER) and r.tem_igual("Mostrar todas") and r.tem("Aguardando conferência · 2")),
                 f"foto {r.foto('-2-compras-falha')}",
             ):
                 return
@@ -152,8 +229,9 @@ def main():
                 f"foto {r.foto('-3-painel-falha')}",
             ):
                 return
-            time.sleep(0.5)
+            errado = janelinha_no_vao(r.esperar_vao(lambda x: janelinha_no_vao(x) == ""))
             f3 = r.foto("-3-painel-conferencia")
+            ok("3a2. O painel abriu no vão", errado == "", f"foto {f3} {errado}")
             pilha_compra = r.pilha()
             ok(
                 "3b. Botão Conferir abre exatamente 1 TelaCompra na pilha (sem clique duplo na linha)",
@@ -180,7 +258,8 @@ def main():
             xdo("key", "Return")  # submete
             if not ok(
                 "5a. Conferência registrada com sucesso e painel fechado",
-                r.esperar(lambda: r.tem("Conferência registrada. A compra já pode ser lançada.")),
+                r.esperar(lambda: r.tem("Conferência registrada. A compra já pode ser lançada."))
+                and not geos_de(r.esperar_vao(lambda x: not geos_de(x, "fundoDaJanelinha")), "fundoDaJanelinha"),
                 f"foto {r.foto('-5-conferencia-falha')}",
             ):
                 return
@@ -189,8 +268,8 @@ def main():
             aut = ler_sql(pasta, "SELECT autorizacao FROM compra WHERE id = 'cp-t111-1'")[0][0]
             ok("5b. Banco registrou autorizacao = confirmada_gerente", aut == "confirmada_gerente", f"aut={aut}")
             ok(
-                "5c. Cartão Para lançar agora mostra Tudo pronto (não pede mais conferência)",
-                r.tem("Tudo pronto") and not r.tem_igual("Conferir autorização…"),
+                "5c. Subtítulo agora mostra Pronta para lançar (não pede mais conferência)",
+                r.tem("Pronta para lançar") and not r.tem_igual("Registrar conferência"),
                 f"foto {f5}",
             )
 
@@ -198,7 +277,7 @@ def main():
             xdo("key", "Escape")
             ok(
                 "6a. Ao voltar a Compras, pendência cai para 1 nota aguardando conferência",
-                r.esperar(lambda: r.tem("1 nota aguardando conferência da autorização")),
+                r.esperar(lambda: r.tem_igual("Aguardando conferência · 1") and r.tem(O_QUE_FAZER)),
                 f"foto {r.foto('-6a-compras-1')}",
             )
             r.clicar("Mostrar todas")
@@ -212,34 +291,33 @@ def main():
             r.clicar("Colar na busca")
             ok(
                 "6c. Colar na busca comprova que Copiar chave gravou os 44 dígitos puros no clipboard e encontra NF 90001",
-                r.esperar(lambda: r.tem(CHAVE_EXEMPLO) and r.tem("NF 90001") and not r.tem("NF 90002")),
+                r.esperar(lambda: r.tem(CHAVE_EXEMPLO) and r.tem("90001") and not r.tem("90002")),
                 f"foto {r.foto('-6c-clipboard-busca')}",
             )
             # Limpa busca antes de voltar ao Início.
             xdo("key", "ctrl+a", "BackSpace")
             time.sleep(0.4)
 
-            # 7. Voltar ao Início: aviso cai para 1 nota e clicar "Ver compras" leva direto à conferência dessa nota.
+            # 7. Voltar ao Início: aviso cai para 1 nota, e o botão dele leva direto à conferência dessa nota.
             xdo("key", "Escape")
-            if r.esperar(lambda: r.tem_igual("Notas de compra")) and not r.tem_igual("Ver compras"):
-                r.clicar("Notas de compra")
+            uma = "1 nota espera a conferência no portal da NF-e."
+            r.esperar_vao(lambda x: pilula_com(x, uma) is not None, 10)
+            r.trazer_pilula(uma)
+            t = r.esperar_vao()
             if ok(
-                "7a. No Início, aviso atualizou para 1 nota de compra aguardando a conferência da autorização",
-                r.esperar(lambda: r.tem("1 nota de compra aguardando a conferência da autorização")),
-                f"foto {r.foto('-7a-inicio-1')}",
+                "7a. No Início, o aviso do vão agora diz 1 nota",
+                pilula_no_vao(t, uma) == "" and pilula_com(t, "2 notas esperam") is None,
+                f"foto {r.foto('-7a-inicio-1')} {pilula_no_vao(t, uma)}",
             ):
-                # T053 (016): o aviso "Pronto" do passo 5 dura 4 s e empurra o Início para baixo; quando ele sai, a
-                # tela sobe e o clique dado durante a subida é descartado (de propósito). Espera o aviso sair.
-                # Revisão 24 (A10): a espera é conferida (o "Pronto" some em 4 s); se travasse, a causa aparece aqui.
+                # Revisão 24 (A10): o aviso do passo 5 passa sozinho (10 s fora do Início); se travasse, a causa aparece aqui.
                 ok(
-                    "7a2. O aviso \"Pronto\" do passo 5 saiu em até 8 s",
-                    r.esperar(lambda: not r.tem("Conferência registrada. A compra já pode ser lançada."), 8),
+                    "7a2. O aviso do passo 5 passou",
+                    r.esperar(lambda: not r.tem("Conferência registrada. A compra já pode ser lançada."), 11),
                     f"foto {r.foto('-7a2-sem-aviso')}",
                 )
-                time.sleep(0.6)
-                r.clicar("Ver compras")
+                r.clicar_na_pilula(uma)
                 if ok(
-                    "7b. Com 1 única nota aguardando, Ver compras abre direto TelaCompra com o painel de conferência",
+                    "7b. Com 1 única nota aguardando, o botão abre direto TelaCompra com o painel de conferência",
                     r.esperar(lambda: r.tem("Conferência no portal da NF-e") and r.tem("NF 90002")),
                     f"foto {r.foto('-7b-nota-unica-direto')}",
                 ):
@@ -259,8 +337,13 @@ def main():
                         r.esperar(lambda: r.tem_igual("Registrar e bloquear")),
                         f"foto {r.foto('-7d-cancelada')}",
                     )
-                    # Foca campo de senha clicando 32 px abaixo do rótulo "Senha do gerente".
+                    # Na janela baixa o conteúdo rola por dentro do vão: role até o campo inteiro antes de clicar nele, 30 px
+                    # abaixo do rótulo.
                     pts_senha = r.onde("Senha do gerente")
+                    if pts_senha:
+                        xdo("mousemove", str(pts_senha[0][0]), str(pts_senha[0][1] - 120), "click", "--repeat", "6", "5")
+                        time.sleep(0.6)
+                        pts_senha = r.onde("Senha do gerente")
                     if pts_senha:
                         sx, sy = pts_senha[0]
                         xdo("mousemove", str(sx), str(sy + 30), "click", "1")
@@ -277,19 +360,20 @@ def main():
                     xdo("key", "Escape")
                     ok(
                         "7f. No Início, aviso de notas aguardando conferência desapareceu após zerar a fila",
-                        r.esperar(lambda: r.tem("Compras") and not r.tem("aguardando a conferência da autorização")),
+                        r.esperar(lambda: r.tem("Vender / Receber") and r.pilha() == 2)
+                        and pilula_com(r.esperar_vao(), "a conferência no portal da NF-e") is None,
                         f"foto {r.foto('-7f-inicio-zerado')}",
                     )
                     r.clicar("Compras")
                     ok(
-                        "7g. Em Compras, pílula Bloqueadas · 1 aparece e exibe Nota bloqueada sem botão Conferir",
+                        "7g. Em Compras, pílula Bloqueadas · 1 aparece e exibe Bloqueada sem botão Conferir",
                         r.esperar(lambda: r.tem_igual("Bloqueadas · 1")),
                         f"foto {r.foto('-7g-bloqueadas-pilula')}",
                     )
                     r.clicar("Bloqueadas · 1")
                     ok(
-                        "7h. Filtro Bloqueadas · 1 lista a NF 90002 com chip Nota bloqueada e sem Conferir",
-                        r.esperar(lambda: r.tem_igual("Nota bloqueada") and r.tem("NF 90002") and not r.tem_igual("Conferir")),
+                        "7h. Filtro Bloqueadas · 1 lista a NF 90002 com chip Bloqueada e sem Conferir",
+                        r.esperar(lambda: r.tem_igual("Bloqueada") and r.tem("90002") and not r.tem_igual("Conferir")),
                         f"foto {r.foto('-7h-bloqueadas-lista')}",
                     )
 
@@ -298,6 +382,8 @@ def main():
             ok("8. Nenhum TypeError/ReferenceError no registro Qt", not erros, str(erros[:3]))
         finally:
             r.fechar()
+        if placar.errados == 0:
+            conferir_lancamento_e_estorno(placar, pasta, fotos)
     finally:
         shutil.rmtree(pasta, ignore_errors=True)
         xvfb.terminate()

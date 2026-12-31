@@ -39,6 +39,10 @@ import tela_virtual  # noqa: E402
 
 base, tema = u.base, u.tema
 TELA = u.TELA
+# As linhas que o programa escreve só para os testes, e não na tela. O vão do "Guardado às", ao fechar, muda o lugar do que está
+# atrás dele, e com isso as ROLAGEM: e as RECORTE:, sem nada novo escrito.
+DOS_TESTES = ("GEO:", "RET:", "TOQUE:", "COR:", "TEXTO:", "TITULO:", "ICONE:", "RECORTE:", "TESTE_", "ACESSIVEL:", "ROLAGEM:",
+              "AVISO:")
 
 
 def main():
@@ -101,7 +105,7 @@ def main():
             dentro, todos = digitar("5.001")
             base.xdo("key", "F2")
             time.sleep(2)
-            depois = [t for _, _, t in rr.textos() if not t.startswith(("GEO:", "RET:", "TOQUE:"))]
+            depois = [t for _, _, t in rr.textos() if not t.startswith(DOS_TESTES)]
             foto = rr.foto("-5001")
             novos = [t for t in depois if t not in todos and not t.startswith("Guardado às")]
             res.conferir("Q6 acima de 5.000 avisa, não apaga o digitado e o F2 não imprime",
@@ -111,10 +115,10 @@ def main():
             base.xdo("key", "ctrl+a")
             base.xdo("type", "--delay", "80", "0")
             time.sleep(0.8)
-            antes = [t for _, _, t in rr.textos() if not t.startswith(("GEO:", "RET:", "TOQUE:"))]
+            antes = [t for _, _, t in rr.textos() if not t.startswith(DOS_TESTES)]
             base.xdo("key", "F2")
             time.sleep(2)
-            depois = [t for _, _, t in rr.textos() if not t.startswith(("GEO:", "RET:", "TOQUE:"))]
+            depois = [t for _, _, t in rr.textos() if not t.startswith(DOS_TESTES)]
             foto = rr.foto("-zero-f2")
             novos = [t for t in depois if t not in antes]
             res.conferir("Q3 com 0 etiqueta, o F2 não imprime (nada novo na tela)", not novos and "Imprimir" in antes,

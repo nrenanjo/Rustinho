@@ -15,6 +15,8 @@
 //!
 //! Quem é gerente, quando deixou de ser e como está a troca de dados vem de quem chama: este módulo não depende deles.
 
+pub(crate) mod relogio;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{params, Connection, OptionalExtension};
@@ -189,6 +191,7 @@ fn ler(conn: &Connection, so: Option<&str>) -> Resultado<BTreeMap<String, Conta>
         "SELECT usuario_id, tipo, dia, conhecido, visto_em FROM conta_uso WHERE ?1 IS NULL OR usuario_id = ?1",
     )?;
     let mut linhas = st.query([so])?;
+    let desde = crate::config::ler(conn, "contas_avisos_desde")?.as_deref().and_then(dia_de);
     let mut contas: BTreeMap<String, Conta> = BTreeMap::new();
     while let Some(l) = linhas.next()? {
         let (id, tipo, dia): (String, String, String) = (l.get(0)?, l.get(1)?, l.get(2)?);
@@ -196,7 +199,7 @@ fn ler(conn: &Connection, so: Option<&str>) -> Resultado<BTreeMap<String, Conta>
         let Some(dia) = dia_de(&dia) else { continue };
         let conta = contas.entry(id).or_default();
         match tipo.as_str() {
-            "aviso" => conta.avisos.push((dia, l.get(3)?)),
+            "aviso" if desde.is_none_or(|inicio| dia >= inicio) => conta.avisos.push((dia, l.get(3)?)),
             "saida" => conta.saidas.push((dia, l.get(3)?)),
             "desfeito" => {
                 let linha: String = l.get(3)?;
@@ -207,6 +210,14 @@ fn ler(conn: &Connection, so: Option<&str>) -> Resultado<BTreeMap<String, Conta>
                 conta.usos.push((dia, l.get::<_, Option<String>>(4)?.as_deref().and_then(dia_de)));
             }
             _ => {}
+        }
+    }
+    // As linhas anteriores ao acerto, inclusive as datadas de amanhã, não
+    // provam que o gerente foi avisado depois. A marca é local e permite que
+    // gravar_de_novo registre um novo aviso real sem substituir o histórico.
+    for (id, dia, k) in relogio::avisos_anteriores(conn)? {
+        if let (Some(conta), Some(dia)) = (contas.get_mut(&id), dia_de(&dia)) {
+            conta.desfeitos.insert(("aviso".to_string(), dia, k));
         }
     }
     Ok(contas)
@@ -232,15 +243,15 @@ pub fn saidas(conn: &Connection, deixaram: &DeixaramDeSerGerente) -> Resultado<B
         return Ok(BTreeMap::new());
     }
     let tem: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM conta_uso WHERE tipo = 'saida')", [], |l| l.get(0))?;
-    if !tem {
-        return Ok(BTreeMap::new());
+    let (pausado, mut r) = relogio::situacao(conn)?;
+    if pausado || !tem {
+        return Ok(r);
     }
     let hoje = dia_de_hoje(conn)?;
-    let mut r = BTreeMap::new();
     for (id, conta) in ler(conn, None)? {
         if !conta.saidas.is_empty() {
             let vale = conta.saiu(hoje, gerente_ate(conn, &id, deixaram, hoje)?);
-            r.insert(id, vale);
+            *r.entry(id).or_default() |= vale;
         }
     }
     Ok(r)
@@ -263,7 +274,7 @@ pub struct Loja<'a> {
 /// refaz as contas em seguida, na mesma transação.
 pub fn conferir(conn: &Connection, loja: &Loja) -> Resultado<Vec<String>> {
     let hoje = dia_de_hoje(conn)?;
-    if loja.relogio_em_duvida || !loja.em_contato {
+    if loja.relogio_em_duvida || !loja.em_contato || relogio::em_pausa(conn)? {
         return Ok(Vec::new());
     }
     let operadores = operadores(conn)?;

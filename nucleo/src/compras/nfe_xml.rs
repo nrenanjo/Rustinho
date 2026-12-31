@@ -109,6 +109,20 @@ pub struct ItemXml {
     pub cst_pis: String,
 }
 
+/// Valor de uma unidade do item (em centavos): o que a nota cobrou por
+/// unidade, já com frete, IPI e ST e menos o desconto.
+pub(crate) fn valor_unitario(it: &ItemXml, com_impostos: bool) -> i64 {
+    let total = if com_impostos {
+        it.valor_produtos + it.frete + it.seguro + it.outras + it.ipi + it.icms_st - it.desconto
+    } else {
+        it.valor_produtos - it.desconto
+    };
+    if it.quantidade <= 0 {
+        return 0;
+    }
+    crate::numeros::saturar((total as i128 * 1000 + it.quantidade as i128 / 2) / it.quantidade as i128)
+}
+
 fn ler_codigo_barras_xml(no: Option<Node>, tag: &str, apenas_digitos: bool) -> String {
     let bruto = texto(no, tag);
     let t = bruto.trim();
@@ -120,7 +134,9 @@ fn ler_codigo_barras_xml(no: Option<Node>, tag: &str, apenas_digitos: bool) -> S
         return String::new();
     }
     let limpo: String = t.chars().filter(|c| !matches!(c, ' ' | '-')).collect();
-    if limpo.is_empty() {
+    // Zeros preenchem o espaço, mas não identificam a peça. Deixar que
+    // outra identificação do mesmo item seja usada, se houver.
+    if limpo.is_empty() || limpo.bytes().all(|c| c == b'0') {
         return String::new();
     }
     if apenas_digitos {
@@ -140,6 +156,26 @@ fn filho<'a, 'i>(no: Node<'a, 'i>, nome: &str) -> Option<Node<'a, 'i>> {
     no.children().find(|n| n.is_element() && n.tag_name().name() == nome)
 }
 
+// A leitura da nota não pode depender da ordem dos campos.
+fn campo_unico<'a, 'i>(no: Node<'a, 'i>, nome: &str) -> Result<Option<Node<'a, 'i>>, String> {
+    let mut campos = no.children().filter(|n| n.is_element() && n.tag_name().name() == nome);
+    let primeiro = campos.next();
+    if campos.next().is_some() {
+        return Err(format!("O XML traz o campo {nome} repetido. Peça ao fornecedor uma cópia correta da nota."));
+    }
+    Ok(primeiro)
+}
+
+// Não decidir pelo primeiro trecho quando o conteúdo estiver repartido.
+fn indicador_unico(no: Node, nome: &str) -> Result<(), String> {
+    if let Some(campo) = campo_unico(no, nome)? {
+        if campo.children().any(|n| !n.is_text()) || campo.children().count() > 1 {
+            return Err(format!("O campo {nome} da nota está dividido. Peça ao fornecedor uma cópia correta."));
+        }
+    }
+    Ok(())
+}
+
 fn descendente<'a, 'i>(no: Node<'a, 'i>, nome: &str) -> Option<Node<'a, 'i>> {
     no.descendants().find(|n| n.is_element() && n.tag_name().name() == nome)
 }
@@ -154,8 +190,6 @@ fn decimal(texto: &str, casas: u32) -> Result<i64, String> {
     if t.is_empty() {
         return Ok(0);
     }
-    let negativo = t.starts_with('-');
-    let t = t.trim_start_matches(['-', '+']);
     let (inteira, fracao) = t.split_once('.').unwrap_or((t, ""));
     if inteira.is_empty() && fracao.is_empty()
         || !inteira.chars().all(|c| c.is_ascii_digit())
@@ -180,10 +214,13 @@ fn decimal(texto: &str, casas: u32) -> Result<i64, String> {
         .checked_mul(base)
         .and_then(|v| v.checked_add(arredondado))
         .ok_or_else(|| format!("número grande demais: {texto}"))?;
-    Ok(if negativo { -valor } else { valor })
+    Ok(valor)
 }
 
 fn dinheiro(no: Option<Node>, nome: &str) -> Result<i64, String> {
+    if let Some(grupo) = no {
+        indicador_unico(grupo, nome)?;
+    }
     decimal(&texto(no, nome), 2)
 }
 
@@ -204,6 +241,27 @@ pub fn cstat_denegado(cstat: &str) -> bool {
 /// PEND-09). Não verifica a assinatura: nunca usar para dar entrada nova.
 pub fn ler(xml: &str) -> Result<NotaXml, String> {
     ler_nota(xml, false)
+}
+
+/// As chaves das outras notas (NF-e, modelo 55) que o XML cita: em `refNFe` ou nas informações complementares, onde muitos
+/// fornecedores as escrevem. A chave da própria nota não conta.
+pub(crate) fn chaves_citadas(xml: &str) -> Vec<String> {
+    let propria = xml
+        .split("Id")
+        .skip(1)
+        .find_map(|resto| {
+            let valor = resto.trim_start().strip_prefix('=')?.trim_start().strip_prefix(['"', '\''])?;
+            valor.strip_prefix("NFe")?.get(..44)
+        })
+        .unwrap_or_default();
+    let mut citadas: Vec<String> = xml
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|n| n.len() == 44 && &n[20..22] == "55" && *n != propria && chave_formato(n))
+        .map(String::from)
+        .collect();
+    citadas.sort_unstable();
+    citadas.dedup();
+    citadas
 }
 
 fn pessoa_do_grupo(grupo: Option<Node>, endereco: &str) -> Emitente {
@@ -278,6 +336,11 @@ fn verificada(xml: &str, ancoras: &Ancoras, aceita_nfce: bool) -> Result<NotaVer
     };
     let inf = v.doc.get_node(v.inf).ok_or("nota verificada sem o nó infNFe")?;
     let nota = nota_do_no(v.doc.root_element(), inf, aceita_nfce)?;
+    // Em Peças, a ausência do protocolo é permitida. Um protocolo presente
+    // que contradiz a nota precisa ser recusado antes de reservar a chave no lote.
+    if aceita_nfce && !nota.incoerencia.is_empty() {
+        return Err(format!("Não consegui conferir este XML porque {}. Peça outro arquivo.", nota.incoerencia));
+    }
     Ok(NotaVerificada { nota, prova: v.prova })
 }
 
@@ -357,7 +420,12 @@ fn ler_nota(xml: &str, aceita_nfce: bool) -> Result<NotaXml, String> {
 
 /// Lê os dados de `inf` (o nó `infNFe`); `raiz` só serve para o protocolo.
 fn nota_do_no(raiz: Node, inf: Node, aceita_nfce: bool) -> Result<NotaXml, String> {
-    let ide = filho(inf, "ide");
+    let ide = campo_unico(inf, "ide")?;
+    if let Some(no) = ide {
+        for nome in ["tpNF", "finNFe", "natOp", "mod", "nNF", "serie", "dhEmi", "dEmi"] {
+            indicador_unico(no, nome)?;
+        }
+    }
     let modelo = texto(ide, "mod");
     if modelo == "65" && !aceita_nfce {
         return Err("Este XML é de uma NFC-e (cupom de consumidor). A entrada de compra usa NF-e (modelo 55).".into());
@@ -376,16 +444,37 @@ fn nota_do_no(raiz: Node, inf: Node, aceita_nfce: bool) -> Result<NotaXml, Strin
         }
     };
 
-    let emitente = pessoa_do_grupo(filho(inf, "emit"), "enderEmit");
-    let destinatario_dados = pessoa_do_grupo(filho(inf, "dest"), "enderDest");
+    let emit = campo_unico(inf, "emit")?;
+    let dest = campo_unico(inf, "dest")?;
+    for grupo in [emit, dest].into_iter().flatten() {
+        for nome in ["CNPJ", "CPF", "xNome"] {
+            indicador_unico(grupo, nome)?;
+        }
+        if filho(grupo, "CNPJ").is_some() && filho(grupo, "CPF").is_some() {
+            return Err("A nota traz dois documentos para a mesma pessoa. Peça uma cópia correta.".into());
+        }
+    }
+    let emitente = pessoa_do_grupo(emit, "enderEmit");
+    let destinatario_dados = pessoa_do_grupo(dest, "enderDest");
     let destinatario = destinatario_dados.documento.clone();
 
     let mut itens = Vec::new();
     for det in inf.children().filter(|n| n.is_element() && n.tag_name().name() == "det") {
-        let prod = filho(det, "prod");
-        let imposto = filho(det, "imposto");
-        // ICMS: o grupo tem nome variável (ICMS00, ICMSSN500...); pega o primeiro.
-        let icms = imposto.and_then(|i| filho(i, "ICMS")).and_then(|i| i.children().find(|n| n.is_element()));
+        let prod = campo_unico(det, "prod")?;
+        if let Some(no) = prod {
+            for nome in
+                ["CFOP", "cProd", "xProd", "uCom", "qCom", "cEAN", "cEANTrib", "cBarra", "cBarraTrib", "NCM", "CEST"]
+            {
+                indicador_unico(no, nome)?;
+            }
+        }
+        let imposto = campo_unico(det, "imposto")?;
+        let grupo_icms = imposto.map(|i| campo_unico(i, "ICMS")).transpose()?.flatten();
+        let mut grupos = grupo_icms.into_iter().flat_map(|i| i.children().filter(|n| n.is_element()));
+        let icms = grupos.next();
+        if grupos.next().is_some() {
+            return Err("O item traz o ICMS repetido. Peça ao fornecedor uma cópia correta da nota.".into());
+        }
         let cst_icms = {
             let c = texto(icms, "CSOSN");
             if c.is_empty() {
@@ -395,7 +484,8 @@ fn nota_do_no(raiz: Node, inf: Node, aceita_nfce: bool) -> Result<NotaXml, Strin
             }
         };
         let icms_st = somar_xml(dinheiro(icms, "vICMSST")?, dinheiro(icms, "vFCPST")?)?;
-        let ipi = imposto.and_then(|i| filho(i, "IPI")).and_then(|i| filho(i, "IPITrib"));
+        let grupo_ipi = imposto.map(|i| campo_unico(i, "IPI")).transpose()?.flatten();
+        let ipi = grupo_ipi.map(|i| campo_unico(i, "IPITrib")).transpose()?.flatten();
         let pis = imposto.and_then(|i| filho(i, "PIS")).and_then(|i| i.children().find(|n| n.is_element()));
         let c_ean = ler_codigo_barras_xml(prod, "cEAN", true);
         let c_ean_trib = ler_codigo_barras_xml(prod, "cEANTrib", true);
@@ -469,27 +559,31 @@ fn nota_do_no(raiz: Node, inf: Node, aceita_nfce: bool) -> Result<NotaXml, Strin
     }
 
     let mut duplicatas = Vec::new();
-    if let Some(cobr) = filho(inf, "cobr") {
+    if let Some(cobr) = campo_unico(inf, "cobr")? {
         for dup in cobr.children().filter(|n| n.is_element() && n.tag_name().name() == "dup") {
+            indicador_unico(dup, "nDup")?;
+            indicador_unico(dup, "dVenc")?;
             let valor = dinheiro(Some(dup), "vDup")?;
-            let vencimento: String = texto(Some(dup), "dVenc").chars().take(10).collect();
-            if valor > 0 && vencimento.len() == 10 {
-                duplicatas.push(Duplicata { numero: texto(Some(dup), "nDup"), vencimento, valor });
+            if valor <= 0 {
+                return Err("Há uma parcela sem valor válido. Peça ao fornecedor uma cópia correta da nota.".into());
             }
+            // Sem data utilizável, a parcela continua na conferência da compra.
+            let vencimento = crate::fiscal::ler_data(&texto(Some(dup), "dVenc")).ok().flatten().unwrap_or_default();
+            duplicatas.push(Duplicata { numero: texto(Some(dup), "nDup"), vencimento, valor });
         }
     }
 
-    let tot = filho(inf, "total").and_then(|t| filho(t, "ICMSTot"));
-    let autorizada = descendente(raiz, "protNFe")
+    let tot = campo_unico(inf, "total")?.map(|t| campo_unico(t, "ICMSTot")).transpose()?.flatten();
+    let bloco_protocolo = descendente(raiz, "protNFe");
+    let autorizada = bloco_protocolo
         .and_then(|p| descendente(p, "cStat"))
         .and_then(|n| n.text())
         .map(cstat_autorizado)
         .unwrap_or(false);
-    let incoerencia = if autorizada { conferir_coerencia(raiz, inf, &chave) } else { String::new() };
-    let protocolo = descendente(raiz, "protNFe")
-        .and_then(|p| filho(p, "infProt"))
-        .map(|p| texto(Some(p), "nProt"))
-        .unwrap_or_default();
+    // O status diz se a nota foi autorizada. A referência precisa ser desta nota em qualquer status.
+    let incoerencia = if bloco_protocolo.is_some() { conferir_coerencia(raiz, inf, &chave) } else { String::new() };
+    let protocolo =
+        bloco_protocolo.and_then(|p| filho(p, "infProt")).map(|p| texto(Some(p), "nProt")).unwrap_or_default();
     Ok(NotaXml {
         incoerencia,
         protocolo,
@@ -536,11 +630,7 @@ pub fn data_do_xml(t: &str) -> Option<&str> {
         return None;
     }
     // Daqui em diante os 10 primeiros bytes são ASCII: fatiar é seguro.
-    let mes: u32 = t[5..7].parse().ok()?;
-    let dia: u32 = t[8..10].parse().ok()?;
-    if !(1..=12).contains(&mes) || !(1..=31).contains(&dia) {
-        return None;
-    }
+    crate::fiscal::ler_data(&t[..10]).ok().flatten()?;
     Some(&t[..10])
 }
 
@@ -647,11 +737,23 @@ fn conferir_coerencia(raiz: Node, inf: Node, chave: &str) -> String {
 
 /// XML de exemplo para os testes (uma nota com 3 itens).
 #[cfg(test)]
-pub const EXEMPLO: &str = include_str!("../../tests/nfe_exemplo.xml");
+pub const EXEMPLO: &str = include_str!("../../tests/pki/xml/r13_venda.xml");
 
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    /// Só contam as chaves de outras notas: nem a da própria nota, nem o código de barras do boleto, que também tem 44
+    /// algarismos.
+    #[test]
+    fn as_chaves_citadas_sao_as_de_outras_notas() {
+        assert!(chaves_citadas(EXEMPLO).is_empty());
+        let (a, b) = ("35261211222333000181550010000007771000000000", "35261211222333000181550010000008881000000000");
+        let boleto = "34191790010104351004791020150008291070026000";
+        let info = format!("<infCpl>Ref. NF-e {b}. Boleto {boleto}. NF-e {a}</infCpl><refNFe>{a}</refNFe></infNFe>");
+        assert_eq!(chaves_citadas(&EXEMPLO.replace("</infNFe>", &info)), [a, b]);
+        assert!(chaves_citadas("").is_empty());
+    }
 
     /// C-1 da R5: o XML de compra "autorizado com alerta" (cStat 120, NT 2026.002) é autorizado.
     #[test]
@@ -703,6 +805,81 @@ mod testes {
         assert_eq!(decimal("2.0000", 3).unwrap(), 2000);
         assert_eq!(decimal("1.2345", 3).unwrap(), 1235);
         assert!(decimal("1,5", 2).is_err());
+    }
+
+    #[test]
+    fn rev4_chave_propria_com_aspas_simples_e_referencia_alfanumerica() {
+        let xml = EXEMPLO.replace('"', "'");
+        assert!(chaves_citadas(&xml).is_empty());
+        let chave = ler(&alfa("alfa_ok.xml")).unwrap().chave;
+        let xml = EXEMPLO.replace("</ide>", &format!("<NFref><refNFe>{chave}</refNFe></NFref></ide>"));
+        assert_eq!(chaves_citadas(&xml), [chave]);
+    }
+
+    #[test]
+    fn rev4_xml_nao_escolhe_entre_dois_destinatarios_ou_duas_quantidades() {
+        for (fim, extra) in [
+            ("</infNFe>", "<dest/>"),
+            ("</dest>", "<CNPJ/>"),
+            ("</prod>", "<qCom>2</qCom>"),
+            ("</prod>", "<uCom>CX</uCom>"),
+            ("</prod>", "<vProd>1.00</vProd>"),
+            ("</qCom>", "<!--x-->2"),
+            ("</vProd>", "<!--x-->1"),
+            ("</dup>", "<vDup>1.00</vDup>"),
+            ("</infNFe>", "<cobr/>"),
+            ("</ICMSTot>", "<vNF>1.00</vNF>"),
+        ] {
+            let xml = EXEMPLO.replacen(fim, &format!("{extra}{fim}"), 1);
+            assert_ne!(xml, EXEMPLO);
+            assert!(ler(&xml).is_err(), "{fim} {extra}");
+        }
+    }
+
+    #[test]
+    fn rev4_xml_nao_perde_parcela_ou_aceita_numero_invalido() {
+        for (campo, valor) in [("vDup", ""), ("vDup", "-1"), ("vProd", "-1"), ("qCom", "++1")] {
+            let inicio = EXEMPLO.find(&format!("<{campo}>")).unwrap() + campo.len() + 2;
+            let fim = EXEMPLO.find(&format!("</{campo}>")).unwrap();
+            let mut xml = EXEMPLO.to_string();
+            xml.replace_range(inicio..fim, valor);
+            assert!(ler(&xml).is_err(), "{campo} {valor}");
+        }
+        assert_eq!(data_do_xml("2026-02-29"), None);
+        assert_eq!(data_do_xml("2028-02-29"), Some("2028-02-29"));
+    }
+
+    #[test]
+    fn r13_operacao_com_conteudo_dividido_nao_escolhe_o_primeiro_trecho() {
+        for (fim, extra) in [
+            ("</tpNF>", "<outro/>0"),
+            ("</finNFe>", "<!--x-->4"),
+            ("</natOp>", "<a/>remessa"),
+            ("</CFOP>", "<!--x-->5901"),
+        ] {
+            let xml = EXEMPLO.replacen(fim, &format!("{extra}{fim}"), 1);
+            assert_ne!(xml, EXEMPLO);
+            assert!(ler(&xml).is_err(), "{fim}");
+        }
+    }
+
+    #[test]
+    fn r13_campos_repetidos_nao_escolhem_a_primeira_operacao() {
+        for (fim, repetido) in [
+            ("</ide>", "<tpNF>0</tpNF>"),
+            ("</ide>", "<finNFe>1</finNFe><finNFe>4</finNFe>"),
+            ("</ide>", "<natOp>DEVOLUCAO</natOp>"),
+            ("</prod>", "<CFOP>5915</CFOP>"),
+            ("</infNFe>", "<ide><tpNF>0</tpNF></ide>"),
+            ("</det>", "<prod><CFOP>5915</CFOP></prod>"),
+        ] {
+            let alterado = EXEMPLO.replacen(fim, &format!("{repetido}{fim}"), 1);
+            assert_ne!(alterado, EXEMPLO);
+            let motivo = ler(&alterado).expect_err("informações repetidas na mesma operação ou linha");
+            assert!(motivo.contains("repetid"), "{motivo}");
+        }
+        // O mesmo CFOP em linhas diferentes é válido.
+        assert_eq!(ler(EXEMPLO).unwrap().itens.len(), 3);
     }
 
     #[test]
@@ -904,6 +1081,21 @@ mod testes {
             let r = r.expect("não pode dar pânico");
             assert!(r.unwrap_err().contains("data de emissão"), "{d}");
         }
+    }
+
+    #[test]
+    fn mor03_zeros_nao_vinculam_itens_distintos_da_nota() {
+        let xml = EXEMPLO.replace("7891234567895", "0000000000000").replace("SEM GTIN", "0000000000000");
+        let nota = ler(&xml).unwrap();
+        assert_eq!(nota.itens.len(), 3);
+        for item in &nota.itens[..2] {
+            assert!(item.gtin.is_empty());
+            assert!(item.gtins.is_empty());
+        }
+        let xml = xml.replacen("</cEAN>", "</cEAN><cBarra>ABC12</cBarra>", 1);
+        let nota = ler(&xml).unwrap();
+        assert_eq!(nota.itens[0].gtin, "ABC12");
+        assert_eq!(nota.itens[0].origem_comercial, "cBarra");
     }
 
     #[test]

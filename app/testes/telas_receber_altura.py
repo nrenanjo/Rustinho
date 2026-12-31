@@ -8,7 +8,9 @@ não fazia.
 
 Para cada caso e cada tamanho, abre a tela de receber do Zé da Oficina, pede "Receber tudo" e confere:
   - o botão "Receber" da janelinha está inteiro dentro da janela, ou fica, depois de rolar o miolo da janelinha;
-  - no caso do erro longo, a mensagem do recebimento recusado fica à vista, dentro do miolo que rola.
+  - no caso do erro longo, a mensagem do recebimento recusado fica à vista, dentro do miolo que rola;
+  - no computador (0.9.20), a janelinha abre no vão; no erro longo, a pergunta "Registro inconsistente" troca com ela no
+    mesmo vão e, fechada pela seta, a de receber volta, com a mensagem à vista sem rolar nada.
 Casos: normal (uma conta); erro longo (a conta de registro inconsistente, depois de tentar receber); caixa fechado
 (o caixa é fechado por fora depois que a janelinha abre, porque com o caixa fechado o "Receber tudo" guia ao Caixa,
 T088: a recusa comum, duas vezes, com o miolo levado ao começo entre elas: R8 da revisão da T040); muitas
@@ -236,12 +238,26 @@ def caso(placar, fotos, modelo, nome_caso, nome_tam, celular, tamanho):
         if not ok(f"{rotulo}: a janelinha abriu", r.esperar(lambda: r.tem("Receber de"), 10), r.foto("-1")):
             return
         time.sleep(0.8)
+        if not celular:
+            r.esperar(lambda: not nav.janelinha_no_vao(r.textos()), 5)
+            fora = nav.janelinha_no_vao(r.textos())
+            ok(f"{rotulo}: a janelinha está no vão, com a seta no canto", not fora, f"{r.foto('-1')} {fora}")
         if nome_caso == "caixa fechado":
             nav.por_fora(pasta, FECHAR_TODOS)
         if nome_caso in MENSAGEM:
             # Tenta receber (o Enter, como a pessoa faz no teclado; no celular o toque no botão, se ele estiver à vista):
             # a conta é de registro inconsistente (a mensagem longa) ou não há caixa aberto.
             tentar_receber(r, largura, altura, celular)
+            if nome_caso == "erro longo" and not celular:
+                # A pergunta do registro troca com a de receber no mesmo vão; fechada pela seta, a de receber volta.
+                titulo = "Registro inconsistente"
+                trocou = r.esperar(lambda: nav.base.no_cartao_do_vao(r.textos(), titulo), 8)
+                ok(f"{rotulo}: a pergunta \"{titulo}\" ocupa o vão, no lugar da janelinha de receber",
+                   trocou and not r.tem("Receber de") and not botoes(r, "Receber"), r.foto("-1b"))
+                r.clicar_seta_de_cima()
+                voltou = r.esperar(lambda: nav.base.no_cartao_do_vao(r.textos(), "Receber de"), 8)
+                ok(f"{rotulo}: fechada a pergunta, a janelinha de receber volta ao vão", voltou and not r.tem(titulo),
+                   r.foto("-1c"))
             r.esperar(lambda: r.tem(MENSAGEM[nome_caso][:20]), 8)
             time.sleep(0.8)
         f = r.foto("-2")
@@ -268,8 +284,8 @@ def caso(placar, fotos, modelo, nome_caso, nome_tam, celular, tamanho):
                f"{f} {erro_visto[1]}")
         if nome_caso == "caixa fechado":
             # R8 da revisão da T040: a pessoa sobe o miolo e tenta de novo; a MESMA recusa (o texto não muda) também
-            # tem de levar o miolo até a mensagem. (No "erro longo" não: a janela "Registro inconsistente" fica por
-            # cima, pega o Enter e bloqueia a rolagem; ela mesma avisa.)
+            # tem de levar o miolo até a mensagem. (No "erro longo" não: a janela "Registro inconsistente" troca com
+            # ela no vão e pega o Enter; ela mesma avisa.)
             rolar_miolo_ao_topo(r)
             escondida = not erro_a_vista(r, MENSAGEM[nome_caso], altura)[0]
             f3 = r.foto("-4")

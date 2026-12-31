@@ -48,8 +48,8 @@ TELAS = ["TelaPecas", "TelaEstoque", "TelaPessoas", "TelaCompras", "TelaOrcament
 # fora; usam o mesmo Cabecalho, conferido no levantamento.)
 OLHO = ("Mostrar valores", "Esconder valores")
 # 016 T-66 (T5-12): o número exato de lugares com seta depois da T061 (Cabecalho, Painel, TelaVender, TelaJuntar e a
-# espera do aperto no Main); uma seta a mais ou a menos reprova (M-100e).
-SETAS_NO_CODIGO = 5
+# espera do aperto no Main), mais as duas setas próprias do vão. Uma a mais ou a menos reprova.
+SETAS_NO_CODIGO = 7
 
 
 def escrito(tx):
@@ -87,6 +87,14 @@ def levantamento():
             bloco = m.group(2)
             vis = re.search(r"^\s*visible: (.*)$", bloco, re.M)
             regra = vis.group(1) if vis else ""
+            # No computador, o vão tem seu próprio retorno, fora do topo.
+            if nome == "Abismo.qml" and regra.strip() == "abismo.comSeta":
+                if "enabled: abismo.setaVale && !abismo.travado" in bloco and "abismo.voltar()" in bloco:
+                    continue
+            if nome == "Painel.qml" and regra.strip() == "painel.noVao":
+                if ("enabled: painel.comSeta" in bloco and "onClicked: painel.retornar()" in bloco
+                        and "comSeta: painel.comSeta && !painel.noVao" in texto):
+                    continue
             if "!Tema.celular" in regra:
                 continue
             if nome == "Cabecalho.qml" and regra.strip() == "cabecalho.comSeta" and re.search(
@@ -106,7 +114,7 @@ def levantamento():
         if nome.endswith(".qml") and re.search(r"\bseta\.visible\b", open(os.path.join(pasta, nome), encoding="utf-8").read()):
             problemas.append(f"{nome}: o espaço depende de seta.visible (a visibilidade efetiva), e não da regra do celular")
     # 016 T061: cada lugar com seta usa o TopoComSeta (Cabecalho, Painel, TelaVender, TelaJuntar e a espera do aperto
-    # no Main); contam os usos dele e as setas soltas que sobrarem (nenhuma, pelo teste da seta).
+    # no Main). Somam-se as setas do vão do Painel e do Abismo.
     contagem = sum(len(re.findall(r"^\s*(?:Seta|TopoComSeta) \{", open(os.path.join(pasta, n), encoding="utf-8").read(), re.M))
                    for n in os.listdir(pasta) if n.endswith(".qml") and n not in ("Seta.qml", "TopoComSeta.qml"))
     return problemas, contagem
@@ -254,7 +262,7 @@ def main():
     if not nav.CELULAR:
         problemas, contagem = levantamento()
         print(f"MEDIDA S: {contagem} seta(s) no código (telas e janelinhas)", flush=True)
-        placar.ok("S: no código, cada seta (telas e janelinhas) só aparece fora do celular, e as duas cópias são iguais",
+        placar.ok("S: no computador, as setas do topo e do vão seguem suas regras de retorno",
                   not problemas and contagem == SETAS_NO_CODIGO, "; ".join(problemas) or f"{contagem} setas")
     if subprocess.run(["xdpyinfo", "-display", TELA], capture_output=True).returncode == 0:
         sys.exit(f"a tela virtual {TELA} já está em uso")

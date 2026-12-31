@@ -53,9 +53,13 @@ def banco(pasta, sql, *args):
 def esperar(rr, cond, segundos=8.0):
     fim = time.monotonic() + segundos
     while True:
-        t = rr.textos()
-        if cond(t) or time.monotonic() > fim:
+        # A troca de janelinha já expõe o botão enquanto o abismo ainda
+        # descarta cliques. Só interagir quando a tela puder recebê-los.
+        t = rr.textos_para_clicar()
+        if cond(t) and (0, 0, "TESTE_CLIQUE_DESCARTADO:0") in t:
             return t
+        if time.monotonic() > fim:
+            raise AssertionError("A tela de unidades não chegou ao estado esperado com os cliques liberados.")
         time.sleep(0.4)
 
 

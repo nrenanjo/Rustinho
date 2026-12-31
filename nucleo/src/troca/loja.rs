@@ -121,6 +121,10 @@ pub fn criar_da_beta(
     }
     guardado::guardar_criacao(conn, &criacao)?;
     guardado::guardar_evento(conn, &evento)?;
+    // A ficha nova já recebe a data que a restauração calcularia. A da fase B ainda usa a senha da própria linha.
+    if crate::usuarios::tem_conta_de_gerente(conn, usuario_id)? {
+        guardado::refazer_usuarios(conn, &estado)?;
+    }
     if let Some((a, id)) = aprovacao {
         guardado::guardar_aprovacao(conn, &a)?;
         config::gravar(conn, "p4_chave_publica", &hex(&id.identidade.publica()))?;
@@ -281,18 +285,13 @@ pub fn ultima_recusa(conn: &Connection) -> Resultado<Option<(String, String, Str
     )))
 }
 
-/// A senha da rede mudou: a recusa de antes não vale mais para o aviso.
-pub fn esquecer_recusa(conn: &Connection) -> Resultado<()> {
-    conn.execute("DELETE FROM config WHERE chave = ?1", [OUTRA_LOJA])?;
-    Ok(())
-}
-
 // ---------------------------------------------------------------------------
 // Entrar numa loja que já existe.
 // ---------------------------------------------------------------------------
 
-/// Este computador começou a entrar numa loja (a marca da junção; na Beta, a linha-raiz já diz isso).
-pub fn comecar_juncao(conn: &Connection) -> Resultado<()> {
+/// Simula a marca de uma entrada interrompida. Os convites atuais gravam a linha-raiz.
+#[cfg(test)]
+pub(crate) fn comecar_juncao(conn: &Connection) -> Resultado<()> {
     config::gravar(conn, MARCA_JUNCAO, &tempo::agora())
 }
 

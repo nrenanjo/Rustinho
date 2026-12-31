@@ -7,6 +7,8 @@ QtObject {
             fundo: "#EDE8EF", fundoAlto: "#F9E6F0", fundoBaixo: "#E4D8F0",
             cartao: "#FDFDFD", janelinhaFim: "#F7F1FB",
             destaqueInicio: "#EAD9F1", destaqueFim: "#E2D0ED", destaqueNaLinha: "#E5D2EB",
+            cartaoEscolhaSobre: "#DFC1EB",
+            atualSobre: "#930776", atualBaixo: "#7A0662",
             zebra: "#F4EBF6", selecao: "#EED7F1", circulo: "#F0E4F6",
             cabecalhoInicio: "#EAD7F0", cabecalhoFim: "#E4D6F3",
             campo: "#FFFFFF", contornoCampo: "#886F90", contornoLeve: "#DFCDE6",
@@ -27,6 +29,8 @@ QtObject {
             fundo: "#160C24", fundoAlto: "#23113A", fundoBaixo: "#1B1030",
             cartao: "#3E2851", janelinhaFim: "#352246",
             destaqueInicio: "#5A3F6E", destaqueFim: "#4B3566", destaqueNaLinha: "#5A3F6E",
+            cartaoEscolhaSobre: "#4A3464",
+            atualSobre: "#FFC0F6", atualBaixo: "#FFE0FB",
             zebra: "#2F1D43", selecao: "#5A3463", circulo: "#523A66",
             cabecalhoInicio: "#523A66", cabecalhoFim: "#4A3563",
             campo: "#21152D", contornoCampo: "#AF91BB", contornoLeve: "#6E5482",
@@ -41,12 +45,14 @@ QtObject {
             chipFeito: "#193E36", chipNovas: "#472654", chipEscolhas: "#49331D",
             barraFeito: "#6DC7A6", barraNovas: "#EC91DC", barraEscolhas: "#F0BF66",
             trilho: "#574064",
-            selo: _selosDeNoite("#523A66", "#FFF5FF")
+            selo: _selosDeNoite("#523A66", "#FFF5FF", "#4C2234")
         },
         cerejeira: {
             fundo: "#FBE8EA", fundoAlto: "#FBDCE3", fundoBaixo: "#F1DFF1",
             cartao: "#FFFEFE", janelinhaFim: "#FFF5F4",
             destaqueInicio: "#F8D8E3", destaqueFim: "#EFD5EA", destaqueNaLinha: "#EDCEDC",
+            cartaoEscolhaSobre: "#F5B8CC",
+            atualSobre: "#A0064C", atualBaixo: "#860540",
             zebra: "#F8E7EB", selecao: "#F6D9E6", circulo: "#FFE3EC",
             cabecalhoInicio: "#F3D6E2", cabecalhoFim: "#EDD6EC",
             campo: "#FFFCFA", contornoCampo: "#9A6B81", contornoLeve: "#EFCBD8",
@@ -65,13 +71,15 @@ QtObject {
         },
         "cerejeira-noite": {
             fundo: "#151427", fundoAlto: "#241630", fundoBaixo: "#1B1A38",
-            cartao: "#392942", janelinhaFim: "#312339",
-            destaqueInicio: "#5A4060", destaqueFim: "#4B3A62", destaqueNaLinha: "#5A4060",
-            zebra: "#2B223C", selecao: "#5A3553", circulo: "#4F3A58",
-            cabecalhoInicio: "#4F3A58", cabecalhoFim: "#483A5C",
-            campo: "#1B192D", contornoCampo: "#B391A3", contornoLeve: "#6E5470",
-            secundario: "#46324F", secundarioSobre: "#4F3A58",
-            tintaEscura: "#311529", tintaClara: "#FFF5F8", tintaSuave: "#E6C9E4",
+            cartao: "#4C2230", janelinhaFim: "#411D28",
+            destaqueInicio: "#743441", destaqueFim: "#642C39", destaqueNaLinha: "#743441",
+            cartaoEscolhaSobre: "#632A37",
+            atualSobre: "#FFCBDF", atualBaixo: "#FFE9F1",
+            zebra: "#3C1B25", selecao: "#70293E", circulo: "#68303E",
+            cabecalhoInicio: "#68303E", cabecalhoFim: "#642D3B",
+            campo: "#30161E", contornoCampo: "#B995A0", contornoLeve: "#84505D",
+            secundario: "#5C2836", secundarioSobre: "#68303E",
+            tintaEscura: "#311529", tintaClara: "#FFF5F8", tintaSuave: "#EAC9D1",
             acao: "#FFAECD", acaoInicio: "#FFBDD6", acaoFim: "#F79BC0",
             sobreAcao: "#311529", acaoViva: "#FF5C9E", foco: "#F8BF83",
             erro: "#FFABB9", atencao: "#FBCE86", certo: "#AEE0B4", info: "#CEC3FA",
@@ -81,19 +89,19 @@ QtObject {
             chipFeito: "#1A3D38", chipNovas: "#50243F", chipEscolhas: "#49331D",
             barraFeito: "#6DC7A6", barraNovas: "#FA8DB6", barraEscolhas: "#F0BF66",
             trilho: "#604055",
-            selo: _selosDeNoite("#4F3A58", "#FFF5F8")
+            selo: _selosDeNoite("#68303E", "#FFF5F8", "#6C2939")
         }
     })
 
-    // Selos e avisos de cor (01 §2.3): o mesmo par nos dois temas, menos o neutro.
+    // Selos e avisos de cor (01 §2.3). O neutro varia por tema e, à noite, o fundo de perigo suave também.
     function _selosDeDia(fundo, texto) {
         return {certo: {fundo: "#E3F5EE", texto: "#184735"}, atencao: {fundo: "#FDF3DA", texto: "#6C4B0C"},
                 erro: {fundo: "#FFE6EA", texto: "#8F2749"}, perigo: {fundo: "#FCE9ED", texto: "#8F2749"},
                 neutro: {fundo: fundo, texto: texto}}
     }
-    function _selosDeNoite(fundo, texto) {
+    function _selosDeNoite(fundo, texto, fundoPerigo) {
         return {certo: {fundo: "#1E3A2E", texto: "#A7DEB4"}, atencao: {fundo: "#443318", texto: "#F9CB7D"},
-                erro: {fundo: "#4C2234", texto: "#FFB5C1"}, perigo: {fundo: "#4C2234", texto: "#FFB5C1"},
+                erro: {fundo: "#4C2234", texto: "#FFB5C1"}, perigo: {fundo: fundoPerigo, texto: "#FFB5C1"},
                 neutro: {fundo: fundo, texto: texto}}
     }
 

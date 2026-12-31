@@ -113,6 +113,8 @@ Painel {
     }
     onClosed: {
         const f = desistiu
+        // O pedido de cadastro pode conter a senha de quem está sendo cadastrado.
+        dados = null
         desistiu = null
         depois = null
         if (f)
@@ -125,7 +127,7 @@ Painel {
             Text {
                 text: pedido.fraseDoPedido
                 textFormat: Text.PlainText
-                color: Tema.tinta
+                color: Tema.tintaNo(palette.window)
                 font: Tema.letra.corpo
                 wrapMode: Text.WordWrap
                 Layout.fillWidth: true

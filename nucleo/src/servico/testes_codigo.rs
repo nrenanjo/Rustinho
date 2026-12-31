@@ -25,9 +25,6 @@ const NAO_VALEU: &str =
 const VALE_O_OUTRO: &str =
     "O seu código criado neste computador e todos os de antes dele deixaram de valer. Vale o que \
      você recebeu em outro computador. Se você não o guardou, gere um código novo em Minha senha.";
-const NAO_VALEU_GERE_OUTRO: &str =
-    "Seu código não valeu, porque outra mudança desta conta chegou junto. Se precisar de um, gere um código novo em \
-     Minha senha.";
 const PEDIDO_TIRA_TODOS: &str = "Todos os seus códigos anteriores deixaram de valer. Anote este:";
 const SENHA_NOVA_VALE: &str =
     "Pronto. Sua senha nova já vale, e todos os seus códigos anteriores deixaram de valer. Anote o seu código novo:";
@@ -49,6 +46,21 @@ fn ver(s: &mut Servico) -> Option<(String, String)> {
 #[track_caller]
 fn so_o_codigo(s: &mut Servico) -> String {
     ver(s).expect("há um código para mostrar").0
+}
+
+#[test]
+fn ser04_perda_da_gerencia_invalida_a_confirmacao_do_painel_aberto() {
+    let (mut s, _, bia) = com_a_bia();
+    let conta = conta_de(&s, &bia);
+    entrar_vendo(&mut s, &bia, BIA);
+    assert!(ver(&mut s).is_some());
+    let chave = format!("{}{}", codigo_da_conta::CHAVE_CODIGO_MOSTRADO, crate::troca::protocolo4::hex(&conta));
+    let pendente = config::ler(&s.banco.conn, &chave).unwrap().unwrap();
+    chega_a_saida(&s, &bia, BIA, Some(BIA));
+    assert_eq!(ok(&mut s, "estado", json!({}))["usuario"]["gerente"], false);
+    anotei(&mut s);
+    assert_eq!(config::ler(&s.banco.conn, &chave).unwrap(), Some(pendente));
+    assert!(s.conta_do_codigo.is_none());
 }
 
 fn anotei(s: &mut Servico) {
@@ -321,7 +333,10 @@ fn a_senha_nova_gravada_nunca_vira_erro() {
     ok(&mut s, "sair", json!({}));
     FALHAR_O_ESTADO_DA_CRIACAO.with(|f| f.set(true));
     let r = ok(&mut s, "entrar_com_codigo", com_o_codigo("Ana", &codigo));
-    assert_eq!(r, json!({ "entrou": false, "texto": "Pronto. Sua senha nova já vale. Entre com ela para continuar." }));
+    assert_eq!(
+        r,
+        json!({ "entrou": false, "usuarioId": ana, "texto": "Pronto. Sua senha nova já vale. Entre com ela para continuar." })
+    );
     assert_eq!(ok(&mut s, "estado", json!({}))["usuario"], Value::Null);
     assert_eq!(entrar_vendo(&mut s, &ana, NOVA)["codigoPendente"], true, "e o código que ela não viu dá lugar a outro");
 }
@@ -947,7 +962,7 @@ fn quem_ja_conhecia_o_codigo_nao_e_avisado() {
     }
 }
 
-/// A conta que outra substituiu não recebe um código sozinha: quando o dela não vale, o aviso diz onde gerar outro.
+/// A conta substituída perde o código. A nova recebe um ao entrar.
 #[test]
 fn a_conta_substituida_le_onde_gerar_outro_codigo() {
     use crate::troca::protocolo4::substituta;
@@ -961,18 +976,20 @@ fn a_conta_substituida_le_onde_gerar_outro_codigo() {
     let [a, mut b] = ["a", "b"].map(|n| pasta.outro_computador(&s, n));
     trocar_a_senha(&a.banco, &bia, BIA, NOVA);
     let da_ana = acao::abrir(&a.banco.conn, ANA, Quem::SoDoUsuario(&ana)).unwrap();
-    substituta::criar_substituta(&a.banco.conn, &da_ana, &a.banco.dispositivo, &da_bia, "Bia", "martelo-9090").unwrap();
+    substituta::criar_substituta(&a.banco.conn, &da_ana, &da_bia, "Bia", "martelo-9090").unwrap();
     entrar(&mut b, &bia, BIA);
     let perdido = gerar(&mut b, BIA);
     anotei(&mut b);
     chegam(&a.banco, &b.banco);
     assert!(!abre(&b.banco, "Bia", &perdido));
-    assert_eq!(ok(&mut b, "estado", json!({}))["codigoNaoValeu"], NAO_VALEU_GERE_OUTRO);
-    let r = entrar_vendo(&mut b, &bia, NOVA);
-    assert_eq!((&r["codigoPendente"], &r["codigoNaoValeu"]), (&json!(false), &json!(NAO_VALEU_GERE_OUTRO)));
-    gerar(&mut b, NOVA);
+    assert!(acao::abrir(&b.banco.conn, NOVA, Quem::SoDoUsuario(&bia)).is_err());
+    let r = entrar_vendo(&mut b, &bia, "martelo-9090");
+    assert_eq!(r["codigoPendente"], true);
+    let atual = so_o_codigo(&mut b);
     anotei(&mut b);
-    assert_eq!(ok(&mut b, "estado", json!({}))["codigoNaoValeu"], Value::Null, "gerou o outro");
+    assert!(abre(&b.banco, "Bia", &atual));
+    assert!(!abre(&b.banco, "Bia", &perdido));
+    assert_eq!(ok(&mut b, "estado", json!({}))["codigoNaoValeu"], Value::Null);
 }
 
 /// O contrário: o código de agora foi pedido por quem já conhecia o daqui, num computador com o relógio atrasado. Não é uma
@@ -1026,46 +1043,50 @@ fn entrar_num_terceiro_computador_nao_cancela_o_codigo_guardado() {
     assert_eq!((&r["codigoPendente"], valem(&c)), (&json!(false), antes));
 }
 
-/// R3: com duas contas de gerente no mesmo cadastro, o código novo de uma não cancela o da outra (isso pede a senha da
-/// outra). A tela fica sabendo antes de a pessoa pedir, e a frase junto do código diz de qual conta fala.
 #[test]
-fn quem_tem_duas_contas_le_que_o_codigo_da_outra_continua() {
+fn senha_unica_so_codigo_do_acesso_vigente() {
+    let (mut s, ana, bia) = com_a_bia();
+    entrar_vendo(&mut s, &bia, BIA);
+    let antigo = so_o_codigo(&mut s);
+    anotei(&mut s);
+    let gerente = acao::abrir(&s.banco.conn, ANA, Quem::SoDoUsuario(&ana)).unwrap();
+    acao::segunda_conta(&s.banco.conn, &gerente, &bia, "martelo-9090");
+    assert!(!abre(&s.banco, "Bia", &antigo));
+    entrar_vendo(&mut s, &bia, "martelo-9090");
+    let atual = so_o_codigo(&mut s);
+    anotei(&mut s);
+    assert!(abre(&s.banco, "Bia", &atual));
+    assert!(!abre(&s.banco, "Bia", &antigo));
+    assert_eq!(ok(&mut s, "entrar_com_codigo", com_o_codigo("Bia", &atual))["entrou"], true);
+    assert!(!abre(&s.banco, "Bia", &atual));
+    assert!(!abre(&s.banco, "Bia", &antigo));
+}
+
+/// A tela e o acesso pelo código usam a mesma credencial.
+#[test]
+fn quem_tem_duas_contas_recebe_so_um_codigo() {
     let (mut s, _, bia) = com_a_bia();
     entrar_vendo(&mut s, &bia, BIA);
-    so_o_codigo(&mut s);
+    let antigo = so_o_codigo(&mut s);
     anotei(&mut s);
-    let uma =
-        "O código anterior deixa de valer neste programa. Mas quem tiver uma cópia antiga dos dados da loja ainda \
-               consegue entrar nela com o código anterior. Se você acha que alguém viu o seu código, avise os outros \
-               gerentes.";
-    let previa = |s: &mut Servico| ok(s, "codigo_de_recuperacao_previa", json!({}));
-    assert_eq!(previa(&mut s), json!({ "texto": uma, "outroCodigo": false }));
-    let da_bia = acao::abrir(&s.banco.conn, BIA, Quem::SoDoUsuario(&bia)).unwrap();
-    acao::segunda_conta(&s.banco.conn, &da_bia, &bia, "martelo-9090");
-    assert_eq!(previa(&mut s)["outroCodigo"], false, "a outra ainda não tem código");
+    let gerente = acao::abrir(&s.banco.conn, BIA, Quem::SoDoUsuario(&bia)).unwrap();
+    acao::segunda_conta(&s.banco.conn, &gerente, &bia, "martelo-9090");
     entrar_vendo(&mut s, &bia, "martelo-9090");
-    let da_outra = so_o_codigo(&mut s);
+    let segundo = so_o_codigo(&mut s);
     anotei(&mut s);
-    entrar_vendo(&mut s, &bia, BIA);
-    let duas = "Você tem outra conta de gerente neste cadastro, e o código dela continua valendo: para trocar aquele \
-                também, entre com a senha da outra conta e gere um código novo. ";
-    assert_eq!(
-        previa(&mut s),
-        json!({ "texto": format!("{duas}{}", uma.replacen("anterior", "anterior desta conta", 1)),
-                                      "outroCodigo": true })
-    );
-    ok(&mut s, "codigo_de_recuperacao_gerar", json!({ "senha": BIA }));
+    let previa = ok(&mut s, "codigo_de_recuperacao_previa", json!({}));
+    assert_eq!(previa["outroCodigo"], false);
+    assert!(!previa["texto"].as_str().unwrap().contains("outra conta"));
+    ok(&mut s, "codigo_de_recuperacao_gerar", json!({ "senha":"martelo-9090" }));
     let (novo, texto) = ver(&mut s).unwrap();
-    let com_a_outra = "Os códigos anteriores desta conta deixaram de valer. O código da sua outra conta de gerente \
-                       continua valendo. Anote este:";
-    assert_eq!(texto, com_a_outra);
-    assert!(abre(&s.banco, "Bia", &novo) && abre(&s.banco, "Bia", &da_outra), "os dois valem, e ela sabe");
+    assert!(!texto.contains("outra conta"));
+    for codigo in [antigo, segundo] {
+        assert!(!abre(&s.banco, "Bia", &codigo));
+    }
+    assert!(abre(&s.banco, "Bia", &novo));
     assert_eq!(ok(&mut s, "entrar_com_codigo", com_o_codigo("Bia", &novo))["entrou"], true);
-    let senha_nova =
-        "Pronto. Sua senha nova já vale, e todos os códigos anteriores desta conta deixaram de valer. O código \
-                      da sua outra conta de gerente continua valendo. Anote o seu código novo:";
-    assert_eq!(ver(&mut s).unwrap().1, senha_nova);
-    assert_eq!((abre(&s.banco, "Bia", &novo), abre(&s.banco, "Bia", &da_outra)), (false, true));
+    assert!(!ver(&mut s).unwrap().1.contains("outra conta"));
+    assert!(!abre(&s.banco, "Bia", &novo));
 }
 
 /// R4: a loja ganha outro gerente enquanto o código novo é preparado, e a saída de quem o pediu, que esperava por isso, passa
@@ -1155,6 +1176,75 @@ fn o_relogio_que_volta_nao_prende_ninguem() {
     assert_eq!(ok(&mut s, "entrar_com_codigo", com_o_codigo("Ana", &codigo))["entrou"], true);
 }
 
+#[test]
+fn t012_cartao_renovado_revoga_gravacao_antiga_na_mesma_sessao() {
+    let (mut s, _) = loja();
+    so_o_codigo(&mut s);
+    let pedido = s.sessao_do_cartao().unwrap();
+    gerar(&mut s, ANA);
+    assert!(!s.impressao_vigente(&pedido), "o cartão vencido não pode ser entregue");
+    let novo = s.sessao_do_cartao().unwrap();
+    assert!(s.impressao_vigente(&novo));
+}
+
+#[test]
+fn t012_cartao_deve_corresponder_ao_conteudo_entregue() {
+    let (mut s, _) = loja();
+    let ler_cartao = |s: &mut Servico| {
+        let mut dados = ok(s, "codigo_de_recuperacao_ver", json!({}));
+        dados.as_object_mut().unwrap().remove("texto");
+        dados
+    };
+    let primeiro = ler_cartao(&mut s);
+    assert!(s.sessao_do_cartao_para(&primeiro.to_string()).is_ok());
+    for campo in ["codigo", "matriz", "loja", "computador", "geradoEm"] {
+        let mut errado = primeiro.clone();
+        errado[campo] = if campo == "matriz" { json!(["111"]) } else { json!("Outro") };
+        assert!(s.sessao_do_cartao_para(&errado.to_string()).is_err(), "não conferiu {campo}");
+    }
+    ok(&mut s, "codigo_de_recuperacao_gerar", json!({"senha": ANA}));
+    let segundo = ler_cartao(&mut s);
+    assert!(s.sessao_do_cartao_para(&primeiro.to_string()).is_err());
+    assert!(s.sessao_do_cartao_para(&segundo.to_string()).is_ok());
+    anotei(&mut s);
+    assert!(s.sessao_do_cartao_para(&segundo.to_string()).is_err());
+}
+
+#[test]
+fn t012_cartao_nao_entrega_versao_superada_em_outro_caixa() {
+    let pasta = Pasta::nova();
+    let (mut s, ana) = loja();
+    so_o_codigo(&mut s);
+    let pedido = s.sessao_do_cartao().unwrap();
+    let mut outro = pasta.outro_computador(&s, "outro");
+    entrar(&mut outro, &ana, ANA);
+    gerar(&mut outro, ANA);
+    chegam(&outro.banco, &s.banco);
+    assert!(!s.impressao_vigente(&pedido));
+    assert!(s.sessao_do_cartao().is_err());
+}
+
+#[test]
+fn t012_ultima_recuperacao_so_depois_de_confirmar() {
+    let (mut s, ana) = loja();
+    let conta = conta_de(&s, &ana);
+    let mut codigo = so_o_codigo(&mut s);
+    while restam(&s, &conta) > 1 {
+        codigo = gerar(&mut s, ANA);
+    }
+    ok(&mut s, "sair", json!({}));
+    let mut dados = com_o_codigo("Ana", &codigo);
+    let resposta = ok(&mut s, "entrar_com_codigo", dados.clone());
+    assert!(resposta["ultimaMudanca"].as_str().is_some_and(|t| t.contains("última")));
+    assert!(abre(&s.banco, "Ana", &codigo));
+    assert_eq!(restam(&s, &conta), 1);
+    assert!(s.sessao.is_none());
+    dados["ciente"] = json!(true);
+    assert_eq!(ok(&mut s, "entrar_com_codigo", dados)["entrou"], true);
+    assert_eq!(restam(&s, &conta), 0);
+    assert!(!abre(&s.banco, "Ana", &codigo));
+}
+
 /// [morre com o doc 24] A entrada não gasta a última mudança da conta sozinha; pedido, o código a gasta; sem nenhuma, a
 /// pessoa lê por quê, e o código que ela tem continua conferindo.
 #[test]
@@ -1169,8 +1259,21 @@ fn sem_mudancas_recusa_com_texto() {
     }
     assert_eq!(entrar_vendo(&mut s, &bia, &senha)["codigoPendente"], false);
     assert!(codigo_da_conta::precisa_de_codigo(&estado(&s), &conta) && restam(&s, &conta) == 1);
-    let codigo = gerar(&mut s, &senha);
+    let previa = ok(&mut s, "codigo_de_recuperacao_previa", json!({}));
+    assert!(previa["ultima"].as_str().is_some_and(|t| t.contains("última")));
+    assert!(!previa["revisao"].as_str().unwrap().is_empty());
+    let mut d = json!({"senha":senha, "chaveOperacao":crate::tempo::novo_id()});
+    for revisao in ["", "desatualizada"] {
+        d["revisao"] = json!(revisao);
+        assert_eq!(ok(&mut s, "codigo_de_recuperacao_gerar", d.clone())["previa"], previa);
+        assert_eq!(restam(&s, &conta), 1);
+        assert_eq!(ver(&mut s), None);
+    }
+    d["revisao"] = previa["revisao"].clone();
+    assert_eq!(ok(&mut s, "codigo_de_recuperacao_gerar", d)["codigoPendente"], true);
+    let codigo = so_o_codigo(&mut s);
     assert_eq!(restam(&s, &conta), 0);
+    assert!(ok(&mut s, "codigo_de_recuperacao_previa", json!({}))["semMudancas"].is_string());
     let r = erro(&mut s, "codigo_de_recuperacao_gerar", json!({ "senha": senha }));
     assert_eq!(r.1, crate::troca::protocolo4::contas::TEXTO_SEM_MUDANCAS);
     assert_eq!(ver(&mut s), None);

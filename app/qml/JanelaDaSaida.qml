@@ -13,7 +13,8 @@ Painel {
     // função recebida se a pessoa quiser continuar.
     property var guardarAntes: null
     // `foiDaLoja`: saiu da loja (a sessão acabou); senão, continua como operador.
-    signal saiu(bool foiDaLoja, string texto)
+    // `outraConta`: o texto é o recado comprido de quem ainda tem outra conta de gerente.
+    signal saiu(bool foiDaLoja, string texto, bool outraConta)
     signal irParaUsuarios(var propriedades)
 
     // Como o núcleo chama as duas: "deixar_de_ser_gerente" e "sair_da_loja".
@@ -23,11 +24,8 @@ Painel {
     property int passo: 0
     property bool enviando: false
     property string erroGeral: ""
-    // As permissões que já ficaram com outro gerente nesta abertura: "5 permissões ficaram com Bia."
-    property string jaDeixadas: ""
     // Uma chave por abertura: o toque duplo e a nova tentativa são a mesma operação.
     property string chave: ""
-    property string chaveDasPermissoes: ""
 
     readonly property bool dependeDeQuem: !!previa && (previa.ultimoGerente || !!previa.esperando)
     readonly property bool podeEscolher: dependeDeQuem && !previa.textoSemEscolha
@@ -71,9 +69,7 @@ Painel {
             return
         }
         tipo = pedida
-        jaDeixadas = ""
         chave = Api.novaChave()
-        chaveDasPermissoes = Api.novaChave()
         limparSenhas()
         limparErros()
         mostrarPrevia(r.dados, "")
@@ -85,13 +81,30 @@ Painel {
     function mostrarPrevia(dados, escolhida) {
         previa = dados
         quem.indice = dados.candidatos.length === 1 ? 0 : dados.candidatos.findIndex(c => c.id === escolhida)
+        // A lista também pode mudar por sincronização, sem disparar um clique no seletor.
+        if ((pessoa?.id || "") !== escolhida)
+            limparSenhasDeQuemCuida()
     }
-    function mostrarPasso(qual) {
+    function limparSenhasDeQuemCuida() {
+        for (const c of [senhaDela, novaDela, novaDela2]) {
+            c.texto = ""
+            c.erro = ""
+        }
+    }
+    function mostrarPasso(qual, corrigindoSenha = false) {
         passo = qual
+        miolo.doComeco = null
+        miolo.contentY = 0
         if (passo === 0 && podeEscolher)
             quem.combo.forceActiveFocus()
         else if (passo === 0 && irAUsuarios.visible)
             irAUsuarios.forceActiveFocus()
+        // Com repasse há uma escolha antes da senha. A seta deixa o aviso à
+        // vista e o primeiro Tab chega à escolha, sem pular um campo.
+        else if (passo === 1 && permissoes > 0 && !corrigindoSenha)
+            focarNaSeta()
+        else if (passo === 1 && !soSair && !corrigindoSenha)
+            miolo.comecarEm(senha, focarNaSeta)
         else if (passo === 1 && !soSair)
             senha.focar()
         else
@@ -100,7 +113,9 @@ Painel {
     // O cursor chega ao campo antes de a janelinha se arrumar (ao abrir, ao mudar de passo, com um erro novo). Faltando
     // altura, o campo inteiro, com o erro dele, fica à vista.
     function mostrarCursor() {
-        for (const c of [senhaDela, novaDela, novaDela2, senha, operador, operador2]) {
+        if (miolo.doComeco)
+            return
+        for (const c of [senhaDela, novaDela, novaDela2, senha]) {
             if (!c.entrada.activeFocus)
                 continue
             const y = c.mapToItem(miolo.contentItem, 0, 0).y
@@ -109,12 +124,12 @@ Painel {
         }
     }
     function limparSenhas() {
-        for (const c of [senhaDela, novaDela, novaDela2, senha, operador, operador2])
+        for (const c of [senhaDela, novaDela, novaDela2, senha])
             c.texto = ""
     }
     function limparErros() {
         erroGeral = ""
-        for (const c of [quem, senhaDela, novaDela, novaDela2, deixarCom, senha, operador, operador2])
+        for (const c of [quem, senhaDela, novaDela, novaDela2, deixarCom, senha])
             c.erro = ""
     }
     function falta(campo, texto) {
@@ -155,12 +170,6 @@ Painel {
             falta(senha, "Digite a sua senha de gerente.")
             return
         }
-        if (!daLoja && operador.texto === "") {
-            falta(operador, "Crie a sua senha de operador.")
-            return
-        }
-        if (!daLoja && !iguais(operador, operador2))
-            return
         if (typeof guardarAntes !== "function" || guardarAntes(() => saida.mandar()))
             mandar()
     }
@@ -168,28 +177,6 @@ Painel {
         if (enviando || !opened || passo !== 1)
             return
         enviando = true
-        if (permissoes > 0 && deixarCom.indice > 0 && jaDeixadas === "")
-            mandarPermissoes(previa.gerentes[deixarCom.indice - 1], permissoes)
-        else
-            mandarSaida()
-    }
-    function mandarPermissoes(gerente, quantas) {
-        Api.gravarDemorado("vagas_passar", { para: gerente.conta, quantas: quantas, senha: senha.texto }, espera.texto, r => {
-            if (!r.ok) {
-                naoDeu(r)
-                return
-            }
-            feitoNela = true
-            jaDeixadas = quantas === 1 ? "1 permissão de criar gerentes ficou com " + gerente.nome + "."
-                                       : quantas + " permissões de criar gerentes ficaram com " + gerente.nome + "."
-            // A tela mudou no meio: a saída não foi pedida, e as senhas já não estão aqui.
-            if (opened)
-                mandarSaida()
-            else
-                enviando = false
-        }, chaveDasPermissoes, true)
-    }
-    function mandarSaida() {
         const dados = { senha: senha.texto }
         if (pessoa)
             dados.quemCuida = { usuario: pessoa.id, senha: senhaDela.texto, senhaNova: novaDela.texto, senhaNova2: novaDela2.texto }
@@ -201,14 +188,15 @@ Painel {
             }
             enviando = false
             close()
-            saiu(foiDaLoja, r.dados && r.dados.texto ? r.dados.texto : "")
+            saiu(foiDaLoja, r.dados && r.dados.texto ? r.dados.texto : "", !!(r.dados && r.dados.outraConta))
         }
         if (foiDaLoja) {
+            // A saída e a entrega das permissões usam a mesma chave e gravação.
+            if (permissoes > 0 && deixarCom.indice > 0)
+                dados.deixar = { para: previa.gerentes[deixarCom.indice - 1].conta, quantas: permissoes }
             Api.gravarDemorado("conta_sair_da_loja", dados, espera.texto, depois, chave, true)
             return
         }
-        dados.senhaOperador = operador.texto
-        dados.senhaOperador2 = operador2.texto
         Api.gravarDemorado("conta_deixar_de_ser_gerente", dados, espera.texto, depois, chave, true)
     }
     // O motivo aparece no campo dele, no passo dele. Só a senha recusada sai; o resto fica como estava.
@@ -224,17 +212,29 @@ Painel {
             return
         }
         const daPessoa = { quemCuidaSenha: [senhaDela], quemCuidaSenhaNova: [novaDela, novaDela2], quemCuidaSenhaNova2: [novaDela2] }
-        const meus = { senha: [senha], senhaOperador: [operador, operador2], senhaOperador2: [operador2] }
+        const meus = { senha: [senha] }
         const senhas = (dependeDeQuem ? daPessoa[r.campo] : undefined) || meus[r.campo]
         if (senhas) {
-            mostrarPasso(daPessoa[r.campo] ? 0 : 1)
+            mostrarPasso(daPessoa[r.campo] ? 0 : 1, true)
             senhas.forEach(c => c.texto = "")
             falta(senhas[0], r.erro)
         } else if (r.campo === "quemCuida") {
             relerQuemCuida(r.erro)
         } else if (r.campo === "para" || r.campo === "quantas") {
-            deixarCom.erro = r.erro
-            deixarCom.combo.forceActiveFocus()
+            const conta = previa.gerentes[deixarCom.indice - 1]?.conta
+            const atual = Api.chamar("conta_saida_previa")
+            if (atual.ok && atual.dados) {
+                mostrarPrevia(atual.dados, "")
+                deixarCom.indice = previa.gerentes.findIndex(g => g.conta === conta) + 1
+            }
+            if (dependeDeQuem)
+                mostrarPasso(0)
+            if (deixarCom.visible) {
+                deixarCom.erro = r.erro
+                deixarCom.combo.forceActiveFocus()
+            } else {
+                erroGeral = r.erro
+            }
         } else {
             erroGeral = r.erro
         }
@@ -268,7 +268,7 @@ Painel {
                 visible: saida.passo === 0 && text !== ""
                 text: saida.previa ? saida.previa.texto : ""
                 textFormat: Text.PlainText
-                color: Tema.tinta
+                color: Tema.tintaNo(palette.window)
                 font: Tema.letra.corpo
                 wrapMode: Text.WordWrap
                 Layout.fillWidth: true
@@ -278,7 +278,7 @@ Painel {
                 visible: saida.passo === 0 && text !== "" && text !== saida.previa.texto
                 text: saida.previa ? saida.previa.textoSemEscolha : ""
                 textFormat: Text.PlainText
-                color: Tema.tinta
+                color: Tema.tintaNo(palette.window)
                 font: Tema.letra.corpo
                 wrapMode: Text.WordWrap
                 Layout.fillWidth: true
@@ -291,12 +291,7 @@ Painel {
                 modelo: saida.previa ? saida.previa.candidatos.map(c => c.nome) : []
                 Layout.fillWidth: true
                 // A senha é de cada um: outra pessoa começa com os campos vazios.
-                onEscolhido: {
-                    for (const c of [senhaDela, novaDela, novaDela2]) {
-                        c.texto = ""
-                        c.erro = ""
-                    }
-                }
+                onEscolhido: saida.limparSenhasDeQuemCuida()
             }
             Nota {
                 readonly property bool ehAviso: true
@@ -350,11 +345,18 @@ Painel {
                 visible: saida.passo === 1
                 text: saida.soSair ? saida.previa.textoSoSairDaLoja
                       : saida.daLoja ? "Sua conta deixa de entrar neste e nos outros computadores da loja. Suas vendas e registros ficam guardados."
-                      : "Você continua trabalhando na loja como operador. Para isso, crie agora a sua senha de operador."
+                      : "Você continua como caixa com a mesma senha. Ela deixa de autorizar ações de gerente."
                 textFormat: Text.PlainText
-                color: Tema.tinta
+                color: Tema.tintaNo(palette.window)
                 font: Tema.letra.corpo
                 wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+            }
+            Nota {
+                readonly property bool ehAviso: true
+                ProtecaoAviso {}
+                visible: saida.passo === 1
+                text: "Sua senha ainda pode abrir cópias anteriores. A mudança protege as próximas cópias em cada caixa que já recebeu o aviso."
                 Layout.fillWidth: true
             }
             Text {
@@ -362,7 +364,7 @@ Painel {
                 visible: saida.passo === 1 && !!saida.pessoa
                 text: saida.pessoa ? "Quem vai cuidar da loja: " + saida.pessoa.nome + "." : ""
                 textFormat: Text.PlainText
-                color: Tema.tinta
+                color: Tema.tintaNo(palette.window)
                 font.family: Tema.texto
                 font.weight: Font.DemiBold
                 font.pixelSize: 16
@@ -391,15 +393,9 @@ Painel {
             Selecao {
                 id: deixarCom
                 objectName: "deixarPermissoesCom"
-                visible: saida.passo === 1 && saida.permissoes > 0 && saida.jaDeixadas === ""
+                visible: saida.passo === 1 && saida.permissoes > 0
                 rotulo: saida.permissoes === 1 ? "Deixar 1 permissão com" : "Deixar " + saida.permissoes + " permissões com"
                 modelo: ["Ninguém"].concat(saida.previa ? saida.previa.gerentes.map(g => g.nome) : [])
-                Layout.fillWidth: true
-            }
-            Nota {
-                objectName: "permissoesDeixadas"
-                visible: saida.passo === 1 && saida.jaDeixadas !== ""
-                text: saida.jaDeixadas
                 Layout.fillWidth: true
             }
             Campo {
@@ -407,32 +403,6 @@ Painel {
                 objectName: "senhaDeQuemSai"
                 visible: saida.passo === 1 && !saida.soSair
                 rotulo: "Sua senha de gerente"
-                senha: true
-                maximo: 256
-                Layout.fillWidth: true
-                onConfirmado: {
-                    if (saida.daLoja)
-                        saida.confirmar()
-                    else
-                        operador.focar()
-                }
-            }
-            Campo {
-                id: operador
-                objectName: "senhaDeOperadorNova"
-                visible: senha.visible && !saida.daLoja
-                rotulo: "Senha de operador, nova"
-                dica: "Pelo menos 4 caracteres"
-                senha: true
-                maximo: 256
-                Layout.fillWidth: true
-                onConfirmado: operador2.focar()
-            }
-            Campo {
-                id: operador2
-                objectName: "senhaDeOperadorNova2"
-                visible: operador.visible
-                rotulo: "Repita a senha de operador"
                 senha: true
                 maximo: 256
                 Layout.fillWidth: true

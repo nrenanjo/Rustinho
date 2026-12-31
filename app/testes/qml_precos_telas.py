@@ -17,7 +17,7 @@ telas usam), e da janela vêm as funções do Main.qml que elas chamam.
   L  a disposição: nada passa da borda dos cartões da ficha, da menor janela à maior, com e sem os avisos, nos 4 temas;
      o preço alto e o nome comprido de uma tabela aparecem inteiros.
 
-    python3 app/testes/qml_precos_telas.py [raiz do projeto]
+    python3 app/testes/qml_precos_telas.py [raiz do projeto] [caso...]
 """
 
 import os
@@ -83,6 +83,7 @@ NUCLEO = r"""
     property var trabalhos: ({})
     property var liberado: null
     property bool gerente: true
+    property bool gerenteConfirmado: false
     property int _id: 0
 
     function zerar() {
@@ -94,6 +95,7 @@ NUCLEO = r"""
         trabalhos = ({})
         liberado = null
         gerente = true
+        gerenteConfirmado = false
         telefone = ""
     }
     function entrarComoCaixa() { gerente = false }
@@ -271,7 +273,7 @@ NUCLEO = r"""
         if (previa !== p.dados.previa)
             return erro("previaPrecos", previa ? "Os preços ou as tabelas mudaram depois da conferência. Nada foi gravado: "
                         + "confira de novo antes de confirmar." : "Confira o que muda nos preços antes de confirmar.")
-        if (liberado !== c + JSON.stringify(d))
+        if (!gerenteConfirmado && liberado !== c + JSON.stringify(d))
             return erro("precos", "Mudar estes preços pede a senha de um gerente.")
         liberado = null
         return null
@@ -371,7 +373,8 @@ Item {
             width: raiz.larguraDaJanela
             height: 900
             visible: true
-            property var estado: ({usuario: {nome: "Ana", gerente: true}})
+            // Os testes de senha simulam uma operadora com acesso aos custos.
+            property var estado: ({usuario: {nome: "Ana", gerente: Sistema.gerenteConfirmado}})
             property var avisos: []
             property bool retornandoDeF11: false
             property var guiaAtiva: null
@@ -452,6 +455,7 @@ Item {
         // Digita como a pessoa: o campo com o foco, tudo selecionado, e o texto por cima.
         function digitar(c, texto) {
             verify(!!c, "o campo não apareceu")
+            if (!c.visible && /^Nome d/.test(c.rotulo)) j.pilha.currentItem.mudarVista("principal")
             c.entrada.forceActiveFocus()
             c.entrada.selectAll()
             c.entrada.remove(c.entrada.selectionStart, c.entrada.selectionEnd)
@@ -1035,11 +1039,25 @@ Item {
             digitar(linha(2).campoPreco, "5")
             digitar(linha(2).campoPreco, "")
             digitar(campo("Custo"), "10")
-            mouseClick(marca())
+            clicarNaMarca()
             compare([linha(2).lucroTexto, linha(2).precoTexto, marca().checked], ["30", "13,00", true])
         }
 
         // ---------- A: o interruptor ----------
+        function clicarNaMarca() {
+            const t = j.pilha.currentItem
+            t.mudarVista("precos")
+            wait(40)
+            waitForPolish(j)
+            const m = marca()
+            verify(m.visible)
+            const r = achar(t, x => x.cancelFlick !== undefined && x.contentHeight > x.height && x.visible)
+            if (r) {
+                r.contentY = Math.min(r.contentHeight - r.height, Math.max(0, m.mapToItem(r.contentItem, 0, 0).y - r.height / 2))
+                wait(40)
+            }
+            mouseClick(m)
+        }
         function marca() { return chamado("acompanharTabela") }
         function test_a1_antes_de_salvar_ligar_devolve_a_tabela_e_desligar_devolve_o_digitado() {
             const t = abrirPeca(cadastrar("Filtro", {custo: "10"}))
@@ -1047,10 +1065,10 @@ Item {
             compare(marca().checked, true)
             digitar(linha(1).campoPreco, "25")
             compare(marca().checked, false, "digitar um preço desliga")
-            mouseClick(marca())
+            clicarNaMarca()
             compare([marca().checked, linha(1).precoTexto], [true, "20,00"])
             compare(t.alterado, false, "voltou ao que está salvo")
-            mouseClick(marca())
+            clicarNaMarca()
             compare([marca().checked, linha(1).precoTexto], [false, "25,00"], "o que foi digitado não se perdeu")
             compare(Sistema.dos("precos_previa").length, 0, "nada gravado muda: não há o que conferir")
         }
@@ -1065,7 +1083,7 @@ Item {
                 digitar(linha(1)[qual], texto)
                 compare([marca().checked, t.alterado, linha(1).lucroTexto, linha(1).precoTexto], [false, true, "33,33", "13,33"],
                         "o lucro gravado não é arredondado")
-                mouseClick(marca())
+                clicarNaMarca()
                 compare([marca().checked, t.alterado, linha(1).lucroTexto, linha(1).precoTexto], [true, false, "33,33", "13,33"])
             }
             digitar(campoNome(), "Filtro de ar")
@@ -1078,12 +1096,24 @@ Item {
         function test_a2_desligar_sem_digitar_protege() {
             const id = cadastrar("Filtro", {custo: "10"})
             const t = abrirPeca(id)
-            mouseClick(marca())
+            clicarNaMarca()
             compare([marca().checked, linha(1).precoTexto, t.alterado], [false, "20,00", true])
             t.salvar()
             compare(daLoja(id).acompanha, false)
             mudarTabela(1, "lucroPadrao", "80")
             compare(daLoja(id).precos[0].preco, "20,00", "a tabela não mexe mais nela")
+        }
+
+        function test_din02_gerente_conectado_confere_sem_repetir_senha() {
+            Sistema.gerenteConfirmado = true
+            const id = cadastrar("Filtro", {custo: "10", acompanha: false, linhas: {1: {digitado: "preco", preco: "25", lucro: "150"}}})
+            const t = abrirPeca(id)
+            const conferir = painel("conferirPrecos")
+            clicarNaMarca()
+            tryVerify(() => conferir.opened)
+            mouseClick(chamado("confirmarPrecos", conferir.contentItem))
+            tryVerify(() => t.acompanha, 3000, "o gerente já está conectado")
+            compare(Sistema.dos("gerente_liberar").length,0)
         }
 
         function test_a3_religar_tem_a_previa_e_a_senha() {
@@ -1094,7 +1124,7 @@ Item {
             const conferir = painel("conferirPrecos")
 
             // Desistir (a seta ou o Esc) não muda nada.
-            mouseClick(marca())
+            clicarNaMarca()
             tryVerify(() => conferir.opened, 3000, "a prévia não abriu")
             verify(escrito(conferir.contentItem).indexOf("R$ 25,00 → R$ 20,00") >= 0, escrito(conferir.contentItem))
             conferir.close()
@@ -1102,7 +1132,7 @@ Item {
             compare([marca().checked, daLoja(id).acompanha, daLoja(id).precos[0].preco], [false, false, "25,00"])
 
             // Desistir da senha volta à prévia, sem gravar.
-            mouseClick(marca())
+            clicarNaMarca()
             tryVerify(() => conferir.opened)
             const s = senhaDaPrevia(conferir)
             mouseClick(chamado("confirmarPrecos", conferir.contentItem))
@@ -1129,13 +1159,13 @@ Item {
             const id = cadastrar("Filtro", {custo: "10", acompanha: false, linhas: {1: {digitado: "preco", preco: "25", lucro: "150"}}})
             const t = abrirPeca(id)
             const conferir = painel("conferirPrecos")
-            mouseClick(marca())
+            clicarNaMarca()
             tryVerify(() => conferir.opened, 3000, ultimoAviso())
             compare(chamado("observacaoDosPrecos", conferir.contentItem).visible, false, "nada por salvar, nada a lembrar")
             conferir.close()
             tryVerify(() => !conferir.visible)
             digitar(campo("Custo"), "20")
-            mouseClick(marca())
+            clicarNaMarca()
             tryVerify(() => conferir.opened, 3000, ultimoAviso())
             const e = escrito(conferir.contentItem)
             verify(e.indexOf("R$ 25,00 → R$ 20,00") >= 0 && /O custo que você digitou continua na ficha/.test(e), e)
@@ -1158,7 +1188,7 @@ Item {
             Sistema.outro("produto_salvar", Object.assign(f, {nome: "Filtro de óleo", trabalhoId: "",
                                                               precos: f.precos.map(p => Object.assign({}, p, {digitado: ""}))}))
             const conferir = painel("conferirPrecos")
-            mouseClick(marca())
+            clicarNaMarca()
             tryVerify(() => conferir.opened, 3000, ultimoAviso())
             mouseClick(chamado("confirmarPrecos", conferir.contentItem))
             senha(senhaDaPrevia(conferir))
@@ -1481,31 +1511,33 @@ Item {
                     verify(waitForPolish(j, 20000), "a tela não terminou de se arrumar")
                     verify(e.activeFocus, "perdeu o cursor em " + e.text)
                     verify(e.contentWidth <= e.width - e.leftPadding - e.rightPadding, e.text + " não cabe em " + e.width)
-                    ao_lado.push(l.columns)
+                    ao_lado.push(l.campoPreco.parent.parent.columns)
                 }
                 compare(l.precoTexto, "999.999,99")
-                compare([ao_lado[0], ao_lado[9]], [2, 1], "o preço baixo fica ao lado do lucro; o alto, embaixo")
+                compare([ao_lado[0], ao_lado[9]], [3, 1], "o preço baixo fica ao lado do lucro; o alto, embaixo")
                 // Na menor janela, o preço principal fica embaixo também quando é baixo.
                 mudarJanela(340)
                 digitar(l.campoPreco, "20,00")
-                compare(l.columns, 1)
+                compare(l.campoPreco.parent.parent.columns, 1)
             } finally {
                 mudarJanela(raiz.larguraDaJanela)
             }
         }
         function conferirCartoes(t, caso, ficha) {
+            // A permissão simulada deve corresponder à ficha exibida durante o arranjo.
+            Sistema.gerente = ficha.verCustos
+            t.mudarVista("principal")
             t.ficha = ficha
             // Quem não vê custos mudou um preço: a frase que ensina a desfazer está à vista.
             t.acompanha = ficha.verCustos
             chamado("campoCodigoBarras").texto = caso.endsWith("não-GTIN") ? "ABC-123456" : ""
             wait(20)
             waitForPolish(j)
-            compare(chamado("desfazerPreco").visible, !ficha.verCustos, caso)
             verify(chamado("precosQueMudaram").visible, caso)
             compare(chamado("naoGtinFicha").visible, caso.endsWith("não-GTIN"), caso)
             const cartoes = cartoesDaFicha(t)
             const precos = cartoes.find(c => c.titulo === "Preços")
-            verify(!!precos && cartoes.length >= 6, caso + ": " + cartoes.map(c => c.titulo))
+            verify(!!precos && cartoes.length >= 4, caso + ": " + cartoes.map(c => c.titulo))
             for (const c of cartoes) {
                 // Com a máquina cheia, o arranjo pode levar mais que um quadro.
                 for (let n = 0; n < 20 && foraDoCartao(c).length > 0; ++n)
@@ -1519,6 +1551,17 @@ Item {
             verify(b.x >= a.x + peca.width + 12 ? precos.width >= 340 : b.x === a.x && b.y > a.y + peca.height,
                    caso + ": " + [a.x, peca.width, b.x, precos.width])
             verify(b.x + precos.width <= t.width, caso)
+            const principal = linha(1).campoPreco.entrada
+            verify(principal.contentWidth <= principal.width - principal.leftPadding - principal.rightPadding, caso + " preço principal")
+            t.mudarVista("precos")
+            wait(20)
+            waitForPolish(j)
+            compare(chamado("desfazerPreco").visible, !ficha.verCustos, caso)
+            verify(chamado("precosQueMudaram").visible, caso)
+            const outros = cartoesDaFicha(t)
+            verify(outros.some(c => c.titulo === "Tabelas de preço") && outros.length >= 3, caso)
+            for (const c of outros)
+                compare(foraDoCartao(c), [], caso + ", cartão " + c.titulo + " de " + c.width.toFixed(0))
             for (const n of [1, 2, 3, 4, 5]) {
                 // O preço aparece inteiro no campo: cortado, "12.345,67" pareceria "45,67".
                 const l = linha(n), e = l.campoPreco.entrada
@@ -1538,14 +1581,14 @@ Item {
             const t = abrirPeca(id)
             const e = escrito(t)
             verify(!/lucro|sugerid|% sobre/i.test(e), "o olho fechado fala de lucro: " + e.match(/.*(lucro|sugerid|% sobre).*/i))
-            mouseClick(marca())
+            clicarNaMarca()
             wait(50)
             compare(painel("conferirPrecos").visible, false, "a prévia não abre com o olho fechado")
             verify(/Mostrar valores/.test(ultimoAviso()), ultimoAviso())
             compare(marca().checked, false)
             // Fechar o olho com a prévia aberta a fecha.
             Tema.oculto = false
-            mouseClick(marca())
+            clicarNaMarca()
             tryVerify(() => painel("conferirPrecos").opened)
             Tema.oculto = true
             tryVerify(() => !painel("conferirPrecos").visible)
@@ -1556,6 +1599,147 @@ Item {
             compare(chamado("reaplicarTabela").visible, false)
         }
 
+        function test_o2_escolha_do_rascunho_perde_acesso() {
+            const id = cadastrar("Filtro", {custo:"10"})
+            const t = retomar(id, t=>digitar(campo("Custo"), "15"), ()=>compra(id, "20"))
+            tryVerify(()=>j.escolha.opened)
+            verify(j.escolha.conflitos.some(c=>c.chave==="custo"))
+            Sistema.entrarComoCaixa()
+            Api.conferirConsultas()
+            tryVerify(()=>!j.escolha.visible)
+            verify(!j.escolha.conflitos.length)
+            compare(Sistema.dos("produto_salvar").length,0)
+        }
+
+        function test_o2_revogacao_entre_rascunho_e_ficha() {
+            const id = cadastrar("Filtro", {custo:"10"})
+            const t = retomar(id, t=>digitar(campo("Custo"),"15"), ()=>{
+                compra(id,"20")
+                Sistema.entrarComoCaixa()
+                j.estado = {usuario:{nome:"Bia",gerente:false}}
+            })
+            verify(!t.verCustos)
+            verify(!j.escolha.conflitos.some(c=>c.chave==="custo"),"a pergunta recebeu o custo restrito")
+            compare(t.coletar().custo,"")
+        }
+
+        function test_o2_conflito_ao_liberar_custos() {
+            for (const caso of ["agora","anotado","voltou"]) {
+                const lado = caso === "voltou" ? "agora" : caso
+                const id = cadastrar("Anel "+lado, {custo:"10"})
+                const primeira = abrirPeca(id)
+                digitar(campoNome(),"Anel anotado")
+                digitar(campo("Custo"),"15")
+                verify(primeira.guardarRascunhoAgora(true))
+                const chave = primeira.rascunhoId
+                const estado = JSON.parse(JSON.stringify(Sistema.trabalhos[chave]))
+                j.pilha.clear(StackView.Immediate)
+                compra(id,"20")
+                Sistema.entrarComoCaixa()
+                for (const f of [estado.base,estado.ficha]) {
+                    f.custo = ""
+                    f.precos.forEach(p=>{p.lucro="";p.digitado=""})
+                }
+                const t = abrirPeca(id,{rascunhoRecuperado:{resumo:{id:chave},estado:estado}})
+                verify(!t.verCustos)
+                digitar(campoNome(),"Anel azul")
+                Sistema.gerente=true
+                Api.conferirConsultas()
+                tryVerify(()=>j.escolha.opened && j.escolha.conflitos.some(c=>c.chave==="custo"),2000)
+                compare(Sistema.dos("produto_salvar").length,0)
+                if (caso === "voltou") {
+                    compra(id,"10")
+                    j.escolha.marcar("custo","agora")
+                    mouseClick(achar(j.escolha.contentItem,x=>x.objectName==="escolhaDoRascunhoContinuar"))
+                    tryVerify(()=>j.escolha.opened && j.escolha.conflitos.some(c=>c.chave==="custo" && c.agora==="10,00"),2000)
+                    verify(!j.escolha.completo)
+                }
+                for (const c of j.escolha.conflitos)
+                    j.escolha.marcar(c.chave,lado)
+                mouseClick(achar(j.escolha.contentItem,x=>x.objectName==="escolhaDoRascunhoContinuar"))
+                tryVerify(()=>!j.escolha.visible)
+                compare(campoNome().texto,"Anel azul")
+                compare(Sistema.ler(campo("Custo").texto),caso==="voltou"?1000:lado==="agora"?2000:1500)
+                compare(Sistema.dos("produto_salvar").length,0)
+                j.pilha.clear(StackView.Immediate)
+            }
+        }
+
+        function test_o2_ficha_anotada_retorna_com_a_permissao() {
+            const id = cadastrar("Anel", {custo: "10"})
+            const primeira = abrirPeca(id)
+            digitar(campoNome(), "Anel anotado")
+            digitar(campo("Custo"), "15")
+            digitar(linha(1).campoLucro, "60")
+            verify(primeira.guardarRascunhoAgora(true))
+            const chave = primeira.rascunhoId
+            const estado = JSON.parse(JSON.stringify(Sistema.trabalhos[chave]))
+            const custoGuardado = estado.ficha.custo
+            compare(Sistema.ler(custoGuardado), 1500)
+            j.pilha.clear(StackView.Immediate)
+            Sistema.entrarComoCaixa()
+            j.estado = {usuario: {nome: "Bia", gerente: false}}
+            for (const f of [estado.base, estado.ficha]) {
+                f.custo = ""
+                f.precos.forEach(p => {p.lucro="";p.digitado=""})
+            }
+            const t = abrirPeca(id,{rascunhoRecuperado:{resumo:{id:chave},estado:estado}})
+            verify(!t.verCustos)
+            digitar(campoNome(), "Anel azul")
+            Sistema.gerente = true
+            Api.conferirConsultas()
+            tryCompare(t,"verCustos",true)
+            compare(campoNome().texto,"Anel azul")
+            compare(campo("Custo").texto,custoGuardado)
+            compare(linha(1).lucroTexto,"60")
+            compare(linha(1).precoTexto,"24,00")
+            verify(t.guardarRascunhoAgora(true))
+            compare(Sistema.trabalhos[chave].ficha.custo,custoGuardado)
+        }
+
+        function test_o2_acesso_muda_com_a_ficha_aberta() {
+            const id = cadastrar("Anel", {custo: "10"})
+            for (const produto of [id, ""]) {
+                Sistema.entrarComoCaixa()
+                j.estado = {usuario: {nome: "Bia", gerente: false}}
+                const t = abrirPeca(produto)
+                verify(!t.verCustos)
+                digitar(campoNome(), "Anel azul")
+                Sistema.gerente = true
+                Api.conferirConsultas()
+                tryCompare(t, "verCustos", true, 2200)
+                compare(campoNome().texto, "Anel azul")
+                compare(t.coletar().custo, produto ? "10,00" : "")
+                verify(linha(1).campoLucro.visible)
+                verify(t.alterado)
+                Api.consultasSuspensas = true
+                const cartao = cartoesDaFicha(t).find(c => c.titulo === "Preços")
+                tryVerify(() => !t.verCustos || cartao.opacity === 0 || !linha(1).campoLucro.visible,
+                          1200, "valores expostos durante a suspensão")
+                Sistema.entrarComoCaixa()
+                Api.conferirConsultas()
+                Api.consultasSuspensas = false
+                tryCompare(cartao,"opacity",1,1200)
+                tryCompare(t, "verCustos", false, 2200)
+                verify(!linha(1).campoLucro.visible)
+                verify(!/lucro|sugerid|% sobre/i.test(escrito(t)))
+                compare(campoNome().texto, "Anel azul")
+                verify(t.alterado)
+                j.pilha.clear(StackView.Immediate)
+            }
+        }
+
+        function test_o2_salvar_informa_como_abriu() {
+            const id = cadastrar("Anel", {custo: "10"})
+            for (const acesso of [true, false]) {
+                Sistema.gerente = acesso
+                const t = abrirPeca(id)
+                digitar(campoNome(), acesso ? "Anel azul" : "Anel verde")
+                t.salvar()
+                compare(ultimo("produto_salvar").custosNaTela, acesso)
+                j.pilha.clear(StackView.Immediate)
+            }
+        }
         function test_o2_quem_nao_ve_custos() {
             const id = cadastrar("Filtro", {custo: "10", acompanha: false, linhas: {1: {digitado: "preco", preco: "25", lucro: "150"}}})
             const segue = cadastrar("Anel", {custo: "10"})
@@ -1564,7 +1748,7 @@ Item {
             const t = abrirPeca(id)
             const e = escrito(t)
             verify(!/lucro|sugerid|% sobre/i.test(e), e.match(/.*(lucro|sugerid|% sobre).*/i))
-            mouseClick(marca())
+            clicarNaMarca()
             wait(50)
             compare(painel("conferirPrecos").visible, false)
             compare(Sistema.dos("precos_previa").length, 0)
@@ -1583,7 +1767,10 @@ Item {
         function test_o3_quem_nao_ve_custos_sabe_como_desfazer() {
             const id = cadastrar("Anel", {custo: "10"})
             const aMao = cadastrar("Bucha", {custo: "10", acompanha: false, linhas: {1: {digitado: "preco", preco: "25", lucro: "150"}}})
-            const saida = () => chamado("desfazerPreco")
+            const saida = () => {
+                j.pilha.currentItem.mudarVista("precos")
+                return chamado("desfazerPreco")
+            }
             abrirPeca(id)
             digitar(linha(1).campoPreco, "20,00")
             compare(saida().visible, false, "o gerente vê a explicação dele")
@@ -1598,7 +1785,7 @@ Item {
             verify(saida().visible, "a pessoa não sabe como desfazer")
             compare(saida().text, "Não quer mudar o preço? Toque em “Acompanhar tabela principal” e ele continua como estava.")
             verify(!/lucro|sugerid|custo|% sobre/i.test(escrito(t)), escrito(t))
-            mouseClick(marca())
+            clicarNaMarca()
             compare([saida().visible, marca().checked, linha(1).precoTexto], [false, true, "20,00"])
             t.salvar()
             const d = ultimo("produto_salvar")
@@ -1643,8 +1830,10 @@ def montar(pasta, sistema=None, teste=None):
     for sub in ("base", "qml"):
         for f in sorted((APP / sub).glob("*.qml")):
             texto = f.read_text()
-            if f.name == "Tema.qml":
-                (mod / f.name).write_text(texto.replace("qrc:/qt/qml/rustinho/", APP.as_uri() + "/"))
+            if "qrc:/qt/qml/rustinho/" in texto:
+                for subpasta in ("icone", "fontes"):
+                    texto = texto.replace(f"qrc:/qt/qml/rustinho/{subpasta}/", (APP / subpasta).as_uri() + "/")
+                (mod / f.name).write_text(texto)
             else:
                 shutil.copyfile(f, mod / f.name)
             linhas.append(("singleton " if texto.startswith("pragma Singleton") else "") + f"{f.stem} 1.0 {f.name}")
@@ -1659,16 +1848,18 @@ def main():
     runner = os.environ.get("RUSTINHO_QMLTESTRUNNER", "qmltestrunner")
     with tempfile.TemporaryDirectory() as tmp:
         q = montar(Path(tmp))
-        r = sp.run([runner, "-import", tmp, "-input", str(q)], stdout=sp.PIPE, stderr=sp.STDOUT, text=True, errors="replace", timeout=600,
+        casos = ["precosNasTelas::" + c for c in sys.argv[2:]]
+        r = sp.run([runner, "-import", tmp, "-input", str(q), *casos], stdout=sp.PIPE, stderr=sp.STDOUT, text=True, errors="replace", timeout=600,
                    env=dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software"))
         print(r.stdout, flush=True)
         if r.returncode:
             sys.exit(1)
-        if f"Totals: {CASOS + 2} passed, 0 failed, 0 skipped," not in r.stdout:
-            sys.exit(f"PRECOS_TELAS: a contagem não é {CASOS + 2} aprovados")
-        if re.search(r"TypeError|ReferenceError|Binding loop|is not a type", r.stdout):
+        quantidade = len(casos) or CASOS
+        if f"Totals: {quantidade + 2} passed, 0 failed, 0 skipped," not in r.stdout:
+            sys.exit(f"PRECOS_TELAS: a contagem não é {quantidade + 2} aprovados")
+        if re.search(r"TypeError|ReferenceError|Binding loop|is not a type|Cannot open:|Cannot load font:", r.stdout):
             sys.exit("PRECOS_TELAS: erro de QML na saída")
-        print("PRECOS_TELAS_OK", CASOS)
+        print("PRECOS_TELAS_OK", quantidade)
 
 
 if __name__ == "__main__":
