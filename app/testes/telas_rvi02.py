@@ -4,9 +4,10 @@
 Com a troca de dados ligada e a porta TCP da troca (47810) ocupada por outro
 programa, o servidor da troca não começa. O Rustinho tenta de novo algumas
 vezes e depois para de vez. O operador precisa ver isso na tela que usa:
-o Início mostra o aviso (primeiro "não está funcionando", depois "parou",
-com a porta ocupada como motivo) e Configurações › Caixas da loja mostra o
-motivo, em vez de parecer que a troca está funcionando.
+o Início mostra o aviso no vão (primeiro "falhou, está tentando de novo",
+depois "parou", com os botões Ver e Tentar de novo), o Ver dele leva ao motivo
+(a porta ocupada), e Configurações › Caixas da loja mostra o motivo, em vez de
+parecer que a troca está funcionando.
 
 Usa a mesma loja de teste e o mesmo jeito de ler a tela de `telas_d09.py`.
 
@@ -23,7 +24,7 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from telas_d09 import PROGRAMA, TELA, Rustinho, conferir, montar_loja, simples  # noqa: E402
+from telas_d09 import PROGRAMA, TELA, Rustinho, conferir, montar_loja, pilula_com, pilula_no_vao, simples  # noqa: E402
 import tela_virtual  # noqa: E402
 
 PORTA_TCP = 47810
@@ -96,16 +97,29 @@ def main():
         try:
             r.entrar("Ana")
             # Enquanto tenta de novo: o Início não diz que está tudo bem.
-            ok = esperar_texto(r, simples("A troca de dados não está funcionando"), 20)
-            print(("✔ " if ok else "✘ ") + "Início: enquanto tenta de novo, avisa que não está funcionando")
+            ok = esperar_texto(r, simples("A troca de dados falhou. O Rustinho está tentando de novo."), 20)
+            erro = pilula_no_vao(r.esperar_vao(), "A troca de dados falhou") if ok else "não apareceu"
+            print(("✔ " if not erro else "✘ ") + "Início: enquanto tenta de novo, avisa no vão que a troca falhou " + erro)
             r.foto("-1")
+            tudo_certo &= not erro
+            # Depois do limite (5 falhas em ~30 s no programa): parou, com os dois botões.
+            ok = esperar_texto(r, simples("Este caixa parou de trocar dados"), 60)
+            tx = r.esperar_vao()
+            erro = pilula_no_vao(tx, "Este caixa parou de trocar dados") if ok else "não apareceu"
+            print(("✔ " if not erro else "✘ ") + "Início: depois do limite, aviso no vão de que a troca parou " + erro)
+            tudo_certo &= not erro
+            r.foto("-2")
+            # O motivo não vai na frase da pílula (avisos.rs, `.pilula(…)`): fica a um toque, no Ver dela.
+            p = pilula_com(tx, "Este caixa parou de trocar dados") or {"botao": None, "outro": None}
+            botoes = {p[a][2]: a for a in ("botao", "outro") if p[a] is not None}
+            ok = set(botoes) == {"Ver", "Tentar de novo"}
+            print(("✔ " if ok else "✘ ") + f"Início: o aviso tem Ver e Tentar de novo ({sorted(botoes)})")
             tudo_certo &= ok
-            # Depois do limite (5 falhas em ~30 s no programa): parou, com o motivo.
-            ok = esperar_texto(r, simples("A troca de dados parou"), 60)
-            print(("✔ " if ok else "✘ ") + "Início: depois do limite, aviso de que a troca parou")
-            tudo_certo &= ok
+            if ok:
+                r.clicar_na_pilula("Este caixa parou de trocar dados", botoes["Ver"])
+                esperar_texto(r, simples(f"porta TCP {PORTA_TCP}"), 15)
             tudo_certo &= conferir(
-                "Início: o motivo é a porta ocupada", r.foto("-2"), r.textos(),
+                "Início: o Ver do aviso mostra o motivo, a porta ocupada", r.foto("-3-ver"), r.textos(),
                 tem=[f"porta TCP {PORTA_TCP}", "outro programa pode estar usando essa porta"],
             )
         finally:

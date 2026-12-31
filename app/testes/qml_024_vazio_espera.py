@@ -135,7 +135,11 @@ Item {
         const parada = larguraCheia(medida)
         wait(500)
         compare(larguraCheia(medida), parada, "ANDA_SEM_MEDIDA")
-        verify(!medida.andando && !aVista(findChild(medida, "faixaDoProgresso")), "ANDA_SEM_MEDIDA: faixa e medida juntas")
+        const faixa = findChild(medida, "faixaDoProgresso")
+        verify(!aVista(faixa), "ANDA_SEM_MEDIDA: faixa e medida juntas")
+        const origem = faixa.x
+        wait(150)
+        compare(faixa.x, origem)
         medida.valor = 0.5
         tryVerify(() => Math.abs(larguraCheia(medida) - 200) < 1, 1000, "a barra não seguiu a medida")
         medida.valor = 7
@@ -151,20 +155,20 @@ Item {
     }
     function test_movimento_reduzido() {
         const f = findChild(semMedida, "faixaDoProgresso")
-        verify(semMedida.andando, "a faixa não anda")
         const x = f.x
         tryVerify(() => f.x !== x, 1000, "a faixa não anda")
         Tema.modoMovimento = "ligado"
-        verify(!semMedida.andando, "MOVIMENTO_REDUZIDO")
         const y = f.x
         wait(200)
         compare(f.x, y, "MOVIMENTO_REDUZIDO")
         verify(aVista(f) && f.x >= 0 && f.x + f.width <= semMedida.width, "MOVIMENTO_REDUZIDO: a faixa parou fora da barra")
         verify(aVista(findChild(semMedida, "fraseDoProgresso")), "MOVIMENTO_REDUZIDO sem o texto")
         Tema.modoMovimento = "desligado"
-        verify(semMedida.andando)
+        tryVerify(() => f.x !== y, 1000, "a faixa não voltou a andar")
         semMedida.visible = false
-        verify(!semMedida.andando, "ESCONDIDA_E_ANDANDO")
+        const oculta = f.x
+        wait(200)
+        compare(f.x, oculta, "ESCONDIDA_E_ANDANDO")
     }
     function test_texto_e_medida_nao_encostam() {
         const f = findChild(apertada, "fraseDoProgresso"), m = findChild(apertada, "medidaDoProgresso"), b = findChild(apertada, "barraDoProgresso")

@@ -104,7 +104,7 @@ impl ContextoP4 {
 
 /// Texto para a tela: este caixa ainda não é aprovado na loja (o protocolo 4 não vale nele).
 pub const TEXTO_CAIXA_SEM_APROVACAO: &str = "Este caixa ainda não foi aprovado na loja. O gerente aprova cada caixa \
-     uma vez, com um convite gerado num caixa já aprovado (Configurações › Caixas da loja).";
+     uma vez, com um convite gerado num caixa já aprovado (Configurações › Simultaneidade › Caixas).";
 
 /// O contexto P4 deste caixa, ou o motivo de ele ainda não falar o P4: sem loja,
 /// sem raiz fixada, identidade indisponível agora (nunca gera identidade nova
@@ -370,10 +370,6 @@ pub(super) fn responder_ingresso(
     let Some(c) = canal::casar_convite_da_prova_beta(&candidatos, exportador, chave_cliente, &eu, pedido, prova) else {
         return recusa(Erro::validacao(TEXTO_CONVITE_NAO_CONFERE));
     };
-    let registro = match ingresso::atender(conn, &ctx.linha, &ctx.identidade.identidade, &c.id, pedido, &agora) {
-        Ok(r) => r,
-        Err(e) => return recusa(e),
-    };
     let prova_servidor = match canal::gerar_prova_servidor(
         &c.segredo_hash,
         exportador,
@@ -385,12 +381,25 @@ pub(super) fn responder_ingresso(
         Ok(p) => p,
         Err(e) => return recusa(e),
     };
-    canal::MensagemIngresso::AprovadoBeta { prova_servidor, registro: Box::new(registro) }
+    match ingresso::atender(conn, &ctx.linha, &ctx.identidade.identidade, &c.id, pedido, &agora) {
+        Ok(registro) => canal::MensagemIngresso::AprovadoBeta { prova_servidor, registro: Box::new(registro) },
+        Err(e) => {
+            let Some(motivo) = canal::MotivoDaEntrada::pelo_texto(&e.para_a_tela()) else {
+                return recusa(e);
+            };
+            let _ = recusa(e);
+            canal::MensagemIngresso::RecusaComProva(canal::AvisoDeEntrada {
+                prova_servidor,
+                raiz: ctx.linha.resumo(),
+                loja_id: ctx.linha.loja_id.clone(),
+                recusa: Some(motivo),
+            })
+        }
+    }
 }
 
-/// 010 (T024b, B-4 c): a recusa da entrada pelo convite. O detalhe (o `Display`, com o texto do banco) vai ao registro
-/// deste caixa; o motivo, que o caixa novo mostra na tela (`canal.rs`, `Recusado`), é o da tela: a recusa escrita de
-/// propósito fica igual; o erro do banco e o interno viram a frase segura.
+/// O detalhe fica no registro deste caixa. O canal envia apenas a recusa.
+/// Antes de confirmar a origem, o caixa novo usa uma mensagem própria.
 fn recusa_do_ingresso(chave_cliente: &Chave, e: &Erro) -> canal::MensagemIngresso {
     crate::registro::anotar(&format!(
         "troca de dados (protocolo 4): entrada recusada para a chave {}: {e}",
@@ -420,17 +429,242 @@ fn chave_dos_ouvidos(caminho: &Path) -> PathBuf {
     std::fs::canonicalize(caminho).unwrap_or_else(|_| caminho.to_path_buf())
 }
 
+const MAXIMO_OUVIDOS: usize = 32;
+
 /// Guarda um anúncio `RSA4` ouvido (só o endereço e a loja; até 32, por 2 minutos).
 pub(super) fn guardar_ouvido(caminho: &Path, ip: std::net::IpAddr, bytes: &[u8]) {
     let Ok(a) = crate::troca::protocolo4::anuncio::abrir(bytes, agora_ms()) else { return };
     let endereco = SocketAddr::new(ip, a.porta);
     let mut m = ouvidos_mapa().lock().unwrap_or_else(|e| e.into_inner());
-    let lista = m.entry(chave_dos_ouvidos(caminho)).or_default();
+    let chave = chave_dos_ouvidos(caminho);
+    let lista = m.entry(chave.clone()).or_default();
     lista.retain(|o| o.endereco != endereco && o.visto.elapsed() < Duration::from_secs(120));
-    lista.push(Ouvido { endereco, loja: a.loja_id, visto: Instant::now() });
-    if lista.len() > 32 {
+    let ouvido = Ouvido { endereco, loja: a.loja_id, visto: Instant::now() };
+    // O histórico curto e a busca que está acontecendo têm vidas diferentes.
+    // Uma repetição tardia não substitui uma chegada ainda por atender.
+    let mut buscas = BUSCAS.lock().unwrap_or_else(|e| e.into_inner());
+    buscas.retain(|fraca| {
+        let Some(busca) = fraca.upgrade() else { return false };
+        if busca.banco == chave {
+            busca.receber(&ouvido);
+        }
+        true
+    });
+    lista.push(ouvido);
+    if lista.len() > MAXIMO_OUVIDOS {
         lista.remove(0);
     }
+}
+
+/// Só existe durante o pedido de entrada. O motor entrega os destinos na
+/// ordem em que os ouviu. A tentativa não segura a fila ou o mapa.
+struct BuscaDoMotor {
+    banco: PathBuf,
+    loja: String,
+    limite: Instant,
+    fila: Mutex<Destinos>,
+    chegou: std::sync::Condvar,
+}
+
+#[derive(Default)]
+struct Destinos {
+    aceitos: std::collections::HashSet<SocketAddr>,
+    recentes: std::collections::VecDeque<SocketAddr>,
+    pendentes: std::collections::VecDeque<SocketAddr>,
+}
+
+static BUSCAS: Mutex<Vec<std::sync::Weak<BuscaDoMotor>>> = Mutex::new(Vec::new());
+
+/// Mesma janela de recepção usada na descoberta sem motor. Se o consumidor
+/// se atrasar, deixar os próximos anúncios no socket até haver espaço no lote.
+pub(super) fn capacidade_da_fila(socket: &UdpSocket) -> usize {
+    let bytes = socket2::SockRef::from(socket).recv_buffer_size().unwrap_or_default();
+    (bytes / std::mem::size_of::<[SocketAddr; MAXIMO_OUVIDOS]>()).max(1) * MAXIMO_OUVIDOS
+}
+
+pub(super) fn motor_pode_ler(banco: &Path, janela: usize) -> bool {
+    let buscas = BUSCAS.lock().unwrap_or_else(|e| e.into_inner());
+    if buscas.is_empty() {
+        return true;
+    }
+    let chave = chave_dos_ouvidos(banco);
+    buscas.iter().filter_map(std::sync::Weak::upgrade).all(|busca| {
+        busca.banco != chave
+            || Instant::now() >= busca.limite
+            || busca.fila.lock().unwrap_or_else(|e| e.into_inner()).pendentes.len() < janela
+    })
+}
+
+impl BuscaDoMotor {
+    fn iniciar(caminho: &Path, loja: &str, desde: Instant, prazo: Duration) -> Arc<Self> {
+        let busca = Arc::new(Self {
+            banco: chave_dos_ouvidos(caminho),
+            loja: loja.to_owned(),
+            limite: Instant::now() + prazo,
+            fila: Mutex::default(),
+            chegou: std::sync::Condvar::new(),
+        });
+        let mapa = ouvidos_mapa().lock().unwrap_or_else(|e| e.into_inner());
+        for ouvido in mapa.get(&busca.banco).into_iter().flatten().filter(|o| o.visto >= desde) {
+            busca.receber(ouvido);
+        }
+        let mut buscas = BUSCAS.lock().unwrap_or_else(|e| e.into_inner());
+        buscas.retain(|b| b.strong_count() != 0);
+        buscas.push(Arc::downgrade(&busca));
+        drop(mapa);
+        busca
+    }
+
+    fn receber(&self, o: &Ouvido) {
+        if o.visto > self.limite || (!self.loja.is_empty() && o.loja != self.loja) {
+            return;
+        }
+        let mut fila = self.fila.lock().unwrap_or_else(|e| e.into_inner());
+        if fila.aceitos.insert(o.endereco) {
+            fila.pendentes.push_back(o.endereco);
+            self.chegou.notify_one();
+        }
+    }
+
+    fn visitar(&self, mut tentar: impl FnMut(&[SocketAddr]) -> bool) {
+        loop {
+            let fila = self.fila.lock().unwrap_or_else(|e| e.into_inner());
+            let (mut fila, _) = self
+                .chegou
+                .wait_timeout_while(fila, self.limite.saturating_duration_since(Instant::now()), |f| {
+                    f.pendentes.is_empty()
+                })
+                .unwrap_or_else(|e| e.into_inner());
+            let n = fila.pendentes.len().min(MAXIMO_OUVIDOS);
+            let lote: Vec<_> = fila.pendentes.drain(..n).collect();
+            // Guardar as repetições da tentativa atual e da anterior, além da
+            // fila. Não reter indefinidamente o que já saiu da janela.
+            fila.recentes.extend(lote.iter().copied());
+            while fila.recentes.len() > 2 * MAXIMO_OUVIDOS {
+                if let Some(antigo) = fila.recentes.pop_front() {
+                    fila.aceitos.remove(&antigo);
+                }
+            }
+            drop(fila);
+            if lote.is_empty() || tentar(&lote) {
+                return;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn tro11_motor_consulta_a_janela_durante_fila_cheia_e_retoma() {
+    let banco = std::env::temp_dir().join(tempo::novo_id());
+    let busca = BuscaDoMotor::iniciar(&banco, "loja", Instant::now(), Duration::from_secs(5));
+    for i in 0..MAXIMO_OUVIDOS {
+        assert!(motor_pode_ler(&banco, MAXIMO_OUVIDOS));
+        busca.receber(&Ouvido {
+            endereco: SocketAddr::new(std::net::Ipv4Addr::LOCALHOST.into(), 6000 + i as u16),
+            loja: "loja".to_owned(),
+            visto: Instant::now(),
+        });
+    }
+    assert!(!motor_pode_ler(&banco, MAXIMO_OUVIDOS), "continuou acumulando sem consumidor");
+    assert!(motor_pode_ler(&banco.with_extension("outro"), MAXIMO_OUVIDOS));
+    busca.visitar(|lote| {
+        assert_eq!(lote.len(), MAXIMO_OUVIDOS);
+        assert!(motor_pode_ler(&banco, MAXIMO_OUVIDOS));
+        true
+    });
+}
+
+#[cfg(test)]
+#[test]
+fn tro11_motor_libera_lotes_atendidos_mesmo_com_mais_enderecos_chegando() {
+    let caminho = std::env::temp_dir().join(tempo::novo_id());
+    let busca = BuscaDoMotor::iniciar(&caminho, "loja", Instant::now(), Duration::from_secs(4));
+    let emitir = |lote: usize| {
+        for i in 0..MAXIMO_OUVIDOS {
+            let porta = 5000 + (lote * MAXIMO_OUVIDOS + i) as u16;
+            busca.receber(&Ouvido {
+                endereco: SocketAddr::new(std::net::Ipv4Addr::LOCALHOST.into(), porta),
+                loja: "loja".to_owned(),
+                visto: Instant::now(),
+            });
+        }
+    };
+    emitir(0);
+    let mut vistos = Vec::new();
+    let mut pico = 0;
+    busca.visitar(|lote| {
+        vistos.extend(lote.iter().map(SocketAddr::port));
+        let n = vistos.len() / MAXIMO_OUVIDOS;
+        if n == 10 {
+            return true;
+        }
+        emitir(n);
+        std::thread::sleep(Duration::from_millis(10));
+        let fila = busca.fila.lock().unwrap();
+        pico = pico.max(fila.aceitos.len() - fila.pendentes.len());
+        false
+    });
+    assert_eq!(vistos, (5000..5320).collect::<Vec<_>>());
+    assert!(pico <= 2 * MAXIMO_OUVIDOS, "ficaram {pico} endereços já atendidos");
+}
+
+#[cfg(test)]
+#[test]
+fn tro11_motor_preserva_chegadas_repetidas_e_todos_os_lotes_no_prazo() {
+    use crate::troca::protocolo4::{anuncio, Identidade};
+    let caminho = std::env::temp_dir().join(tempo::novo_id());
+    let ip = std::net::Ipv4Addr::LOCALHOST.into();
+    let id = Identidade::gerar().unwrap();
+    let loja = "loja-do-teste";
+    let pacotes: Vec<_> =
+        (4400..4467).map(|porta| anuncio::montar_beta(&id, loja, &[1; 32], porta, agora_ms()).unwrap()).collect();
+    let emitir = |i: usize| guardar_ouvido(&caminho, ip, &pacotes[i]);
+    let desde = Instant::now();
+    emitir(0);
+    let mut vistos = Vec::new();
+    BuscaDoMotor::iniciar(&caminho, loja, desde, Duration::from_secs(2)).visitar(|lote| {
+        assert!(lote.len() <= MAXIMO_OUVIDOS);
+        vistos.extend(lote.iter().map(SocketAddr::port));
+        if vistos.len() == 1 {
+            for i in 1..=65 {
+                emitir(i);
+            }
+            std::thread::sleep(Duration::from_millis(2050));
+            emitir(65);
+            emitir(66);
+        }
+        false
+    });
+    assert!(vistos.contains(&4465), "repetir depois do prazo apagou a primeira chegada");
+    assert_eq!(vistos, (4400..4466).collect::<Vec<_>>());
+    assert_eq!(ouvidos(&caminho, loja).len(), MAXIMO_OUVIDOS);
+}
+
+#[cfg(test)]
+#[test]
+fn tro11_motor_entrega_o_que_chegou_no_prazo_durante_tentativa_lenta() {
+    let caminho = std::env::temp_dir().join(tempo::novo_id());
+    let ip = std::net::Ipv4Addr::LOCALHOST.into();
+    let loja = "loja-do-teste";
+    let id = crate::troca::protocolo4::Identidade::gerar().unwrap();
+    let emitir = |porta| {
+        let pacote = crate::troca::protocolo4::anuncio::montar_beta(&id, loja, &[1; 32], porta, agora_ms()).unwrap();
+        guardar_ouvido(&caminho, ip, &pacote);
+    };
+    let desde = Instant::now();
+    emitir(4301);
+    let mut vistos = Vec::new();
+    BuscaDoMotor::iniciar(&caminho, loja, desde, Duration::from_millis(100)).visitar(|lote| {
+        vistos.extend(lote.iter().map(SocketAddr::port));
+        if vistos.len() == 1 {
+            emitir(4302);
+            std::thread::sleep(Duration::from_millis(140));
+            emitir(4303);
+        }
+        false
+    });
+    assert_eq!(vistos, vec![4301, 4302]);
 }
 
 /// Os endereços ouvidos recentemente (da `loja`, se ela é conhecida).
@@ -447,8 +681,8 @@ fn ouvidos(caminho: &Path, loja: &str) -> Vec<SocketAddr> {
 }
 
 /// Texto para a tela: não há onde procurar a loja.
-pub const TEXTO_SEM_ENDERECO: &str = "Não foi encontrado nenhum caixa da loja na rede. Use o QR do convite, ou digite \
-     o endereço do caixa onde o gerente gerou o convite.";
+pub const TEXTO_SEM_ENDERECO: &str = "Não encontrei nenhum caixa da loja na rede. Confira a data e a hora dos dois \
+     computadores. Use o QR do convite ou digite o endereço do caixa onde o gerente gerou o convite.";
 
 /// Quem entra pelo convite (DT-P4-33).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -579,29 +813,54 @@ fn entrar_com_convite(
             }
         }
     }
+    let sem_endereco = alvos.is_empty() && erro_do_digitado.is_none();
+    let busca = (sem_endereco && quem == QuemEntra::JaDaLoja)
+        .then(|| BuscaDoMotor::iniciar(caminho, &loja_esperada, Instant::now(), PRAZO_DA_PROCURA));
     for a in ouvidos(caminho, &loja_esperada) {
         if !alvos.contains(&a) {
             alvos.push(a);
         }
     }
-    // R2 B1: só procura pelos anúncios (até 12 s) quando ninguém digitou um endereço; com um nome digitado que não
-    // resolve, o erro dele sai na hora.
-    if alvos.is_empty() && erro_do_digitado.is_none() {
-        alvos = procurar_pelos_anuncios(&loja_esperada, PRAZO_DA_PROCURA);
-    }
-    if alvos.is_empty() {
-        return Err(erro_do_digitado.unwrap_or_else(|| Erro::validacao(TEXTO_SEM_ENDERECO)));
-    }
-    let mut ultimo: Option<Erro> = None;
-    for alvo in alvos {
-        match tentar_entrar(&id.identidade, &eu, &qr, &pedido, &alvo) {
-            // 010 (T006a): quem respondeu provou conhecer o convite: o resultado vale (não há outro caixa a tentar).
-            Ok(r) => return gravar_entrada_da_beta(&mut conn, &r, &qr, &loja_esperada, &id, quem, &alvo),
-            Err(e) => ultimo = Some(e),
+    let mut ultimo = None;
+    let mut entrada = None;
+    let mut primeira_lista = true;
+    let mut tentar = |lote: &[SocketAddr]| {
+        let inicial = std::mem::take(&mut primeira_lista);
+        for alvo in lote {
+            if !inicial && alvos.contains(alvo) {
+                // Não tentar o mesmo endereço do histórico outra vez nesta busca.
+                continue;
+            }
+            match tentar_entrar(&id.identidade, &eu, &qr, &pedido, alvo) {
+                Ok(r) => {
+                    entrada = Some((r, *alvo));
+                    return true;
+                }
+                Err(e) => {
+                    // Essas orientações só são emitidas depois da prova da loja.
+                    let confirmado = canal::MotivoDaEntrada::pelo_texto(&e.para_a_tela()).is_some();
+                    ultimo = Some(e);
+                    if confirmado {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    };
+    // Um anúncio antigo pode apontar para um caixa desligado. Nesse caso
+    // ainda cabe buscar, sem atrasar o erro de um endereço digitado.
+    if !tentar(&alvos) && sem_endereco {
+        let porta = crate::portatil::portas().1;
+        if !visitar_anuncios_em(&loja_esperada, PRAZO_DA_PROCURA, ("0.0.0.0", porta), &mut tentar) {
+            if let Some(busca) = busca {
+                busca.visitar(tentar);
+            }
         }
     }
-    // R2 B2: houve tentativa de verdade? Vale o erro dela (o convite vencido, por exemplo). O do nome digitado só quando
-    // nenhum caminho foi tentado.
+    if let Some((r, alvo)) = entrada {
+        return gravar_entrada_da_beta(&mut conn, &r, &qr, &loja_esperada, &id, quem, &alvo);
+    }
     Err(ultimo.or(erro_do_digitado).unwrap_or_else(|| Erro::validacao(TEXTO_SEM_ENDERECO)))
 }
 
@@ -654,39 +913,104 @@ pub(super) fn gravar_entrada_da_beta(
 /// T012: sem endereço nenhum, o caixa escuta os anúncios `RSA4` por até `prazo`
 /// (só durante a entrada que a pessoa pediu; a porta fecha no fim). Assinatura
 /// conferida; a autorização não dá para conferir sem o registro (quem confere é a
-/// prova do servidor, N-05). Para pouco depois do primeiro achado, para juntar os
-/// outros caixas que anunciam na mesma janela.
-fn procurar_pelos_anuncios(loja: &str, prazo: Duration) -> Vec<SocketAddr> {
-    procurar_pelos_anuncios_em(loja, prazo, ("0.0.0.0", crate::portatil::portas().1))
+/// prova do servidor, N-05). Entrega lotes parciais enquanto espera os outros
+/// anúncios. Só encerra mais cedo quando a tentativa dispensa novas buscas.
+pub(super) fn visitar_anuncios_em(
+    loja: &str,
+    prazo: Duration,
+    onde: impl std::net::ToSocketAddrs,
+    mut visitar: impl FnMut(&[SocketAddr]) -> bool,
+) -> bool {
+    let Ok(s) = UdpSocket::bind(onde) else { return false };
+    if s.set_read_timeout(Some(Duration::from_millis(250))).is_err() {
+        return false;
+    }
+    // Enquanto as tentativas estão em curso, reservar para os lotes pendentes
+    // até o espaço de uma janela de recepção UDP, com pelo menos um lote.
+    let lotes = capacidade_da_fila(&s) / MAXIMO_OUVIDOS;
+    let parar = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|escopo| {
+        let (tx, rx) = std::sync::mpsc::sync_channel(lotes);
+        let fim = &parar;
+        escopo.spawn(move || ouvir_lotes(s, loja, prazo, tx, fim, lotes));
+        for lote in rx {
+            if visitar(&lote) {
+                parar.store(true, std::sync::atomic::Ordering::Relaxed);
+                break;
+            }
+        }
+    });
+    true
 }
 
-/// O mesmo, escutando em `onde` (os testes usam uma porta sorteada no loopback).
+#[cfg(test)]
 pub(super) fn procurar_pelos_anuncios_em(
     loja: &str,
     prazo: Duration,
     onde: impl std::net::ToSocketAddrs,
 ) -> Vec<SocketAddr> {
-    let Ok(s) = UdpSocket::bind(onde) else { return Vec::new() };
-    if s.set_read_timeout(Some(Duration::from_millis(250))).is_err() {
-        return Vec::new();
-    }
+    let mut encontrados = Vec::new();
+    visitar_anuncios_em(loja, prazo, onde, |lote| {
+        encontrados.extend_from_slice(lote);
+        false
+    });
+    encontrados
+}
+
+fn ouvir_lotes(
+    s: UdpSocket,
+    loja: &str,
+    prazo: Duration,
+    tx: std::sync::mpsc::SyncSender<Vec<SocketAddr>>,
+    parar: &std::sync::atomic::AtomicBool,
+    lotes: usize,
+) {
     let inicio = Instant::now();
-    let mut primeiro: Option<Instant> = None;
+    let mut desde = inicio;
     let mut achados: Vec<SocketAddr> = Vec::new();
     let mut buf = [0u8; 2048];
-    while inicio.elapsed() < prazo && primeiro.is_none_or(|p| p.elapsed() < Duration::from_secs(3)) {
+    // Lembrar os endereços em espera, em tentativa e em coleta.
+    let mut ordem = std::collections::VecDeque::new();
+    let mut vistos = std::collections::HashSet::new();
+    while !parar.load(std::sync::atomic::Ordering::Relaxed) && inicio.elapsed() < prazo {
+        if !achados.is_empty() && desde.elapsed() >= Duration::from_millis(250) {
+            if tx.send(std::mem::take(&mut achados)).is_err() {
+                return;
+            }
+        }
+        let restante = prazo.saturating_sub(inicio.elapsed());
+        if restante.is_zero() || (restante < Duration::from_millis(250) && s.set_read_timeout(Some(restante)).is_err())
+        {
+            break;
+        }
         let Ok((n, origem)) = s.recv_from(&mut buf) else { continue };
+        if inicio.elapsed() >= prazo {
+            break;
+        }
         let Ok(a) = crate::troca::protocolo4::anuncio::abrir(&buf[..n], agora_ms()) else { continue };
         if !loja.is_empty() && a.loja_id != loja {
             continue;
         }
         let e = SocketAddr::new(origem.ip(), a.porta);
-        if !achados.contains(&e) {
+        if vistos.insert(e) {
+            ordem.push_back(e);
+            if ordem.len() > (lotes + 2) * MAXIMO_OUVIDOS {
+                if let Some(antigo) = ordem.pop_front() {
+                    vistos.remove(&antigo);
+                }
+            }
+            if achados.is_empty() {
+                desde = Instant::now();
+            }
             achados.push(e);
-            primeiro.get_or_insert_with(Instant::now);
+            if achados.len() == MAXIMO_OUVIDOS && tx.send(std::mem::take(&mut achados)).is_err() {
+                return;
+            }
         }
     }
-    achados
+    if !achados.is_empty() {
+        let _ = tx.send(achados);
+    }
 }
 
 /// Uma tentativa de entrada pelo convite no caixa em `alvo`.
@@ -920,6 +1244,10 @@ pub fn situacao(conn: &Connection) -> Resultado<SituacaoP4> {
         _ => None,
     });
     let mut s = SituacaoP4 { tem_raiz: tem_raiz_fixada(conn), cofre_sistema, ..SituacaoP4::default() };
+    if config::ler(conn, TROCA_PREPARADA)?.is_some_and(|s| !s.is_empty()) {
+        // Uma mídia indisponível não permite exibir a aprovação da identidade anterior.
+        return Ok(s);
+    }
     // C2R2-6 (R2 da 2C): um registro estranho (por exemplo, duas raízes sem pino)
     // não derruba a leitura: o estado do P4 fica sem o resto, e o motivo vai para o
     // registro técnico (o Início e Configurações continuam abrindo).
@@ -1006,6 +1334,9 @@ pub fn erro_da_identidade(caminho: &Path, e: Erro) -> Erro {
     }
 }
 
+#[cfg(test)]
+thread_local!(pub(super) static INTERROMPER_APOS_ATIVAR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
 /// T013 (DT-P4-42, N-04): o gerente gera uma identidade nova para este caixa,
 /// **só** quando a atual não abre (a função recusa a que abre). A antiga fica
 /// arquivada com o segredo dela; a chave anotada passa a ser a nova; a auditoria
@@ -1028,29 +1359,73 @@ pub fn gerar_identidade_nova(
     // também para ela; nos outros casos, só quando a identidade não abre (N-04).
     // O caixa retirado não fica sabendo (os outros recusam a conexão dele): o gerente
     // pode dizer que ele foi retirado (`confirmar_retirado`); a antiga fica arquivada.
-    let id = if s.retirado || confirmar_retirado {
-        cofre::regerar_identidade_retirada(pasta, &modo())?
-    } else {
-        cofre::regerar_identidade_local(pasta, &modo())?
-    };
     let disp = config::ler(conn, "dispositivo_id")?.unwrap_or_default();
-    let nova = IdentidadeNaTela {
-        codigo_pedido: id.identidade.codigo_de_pedido_beta(&disp),
-        cofre_sistema: id.cofre_sistema,
-        aprovado: false,
-    };
-    config::gravar(conn, "p4_chave_publica", &hex(&id.identidade.publica()))?;
-    config::gravar(conn, "p4_cofre_sistema", if id.cofre_sistema { "1" } else { "0" })?;
+    cofre::regerar_identidade(pasta, &modo(), s.retirado || confirmar_retirado, |geracao, id| {
+        // Persistir a intenção antes de trocar o arquivo ativo. O banco recebe apenas
+        // os dados públicos desta geração, nunca a senha nem o segredo do cofre.
+        let troca = TrocaPreparada {
+            geracao: geracao.to_owned(),
+            dispositivo: disp.clone(),
+            gerente: gerente_id.to_owned(),
+            publica: hex(&id.identidade.publica()),
+            codigo: id.identidade.codigo_de_pedido_beta(&disp),
+            cofre: id.cofre_sistema,
+        };
+        let registro = serde_json::to_string(&troca).map_err(|e| Erro::Interno(e.to_string()))?;
+        config::gravar(conn, TROCA_PREPARADA, &registro)
+    })?;
+    #[cfg(test)]
+    if INTERROMPER_APOS_ATIVAR.get() {
+        return Err(Erro::Interno("interrupção simulada após ativação".into()));
+    }
+    concluir_troca_de_identidade(conn, caminho)?
+        .ok_or_else(|| Erro::validacao("Não foi possível confirmar a nova identidade deste caixa."))
+}
+
+const TROCA_PREPARADA: &str = "p4_troca_preparada";
+
+#[derive(serde::Deserialize, Serialize)]
+struct TrocaPreparada {
+    geracao: String,
+    dispositivo: String,
+    gerente: String,
+    publica: String,
+    codigo: String,
+    cofre: bool,
+}
+
+/// A seleção da geração no disco decide se a troca ocorreu. A anotação, o
+/// histórico e a baixa da intenção entram juntos, inclusive depois de uma queda.
+pub(crate) fn concluir_troca_de_identidade(conn: &Connection, caminho: &Path) -> Resultado<Option<IdentidadeNaTela>> {
+    let Some(valor) = config::ler(conn, TROCA_PREPARADA)?.filter(|s| !s.is_empty()) else { return Ok(None) };
+    let t: TrocaPreparada = serde_json::from_str(&valor)
+        .map_err(|_| Erro::validacao("Não foi possível conferir a troca de identidade pendente."))?;
+    let pasta = caminho.parent().ok_or_else(|| Erro::Interno("banco sem pasta".into()))?;
+    let ativa = config::ler(conn, "dispositivo_id")?.unwrap_or_default() == t.dispositivo
+        && cofre::geracao_esta_ativa(pasta, &modo(), &t.geracao, &t.publica)?;
+    let tx = conn.unchecked_transaction()?;
+    if config::ler(&tx, TROCA_PREPARADA)?.as_deref() != Some(&valor) {
+        return Ok(None);
+    }
+    if !ativa {
+        config::gravar(&tx, TROCA_PREPARADA, "")?;
+        tx.commit()?;
+        return Ok(None);
+    }
+    config::gravar(&tx, "p4_chave_publica", &t.publica)?;
+    config::gravar(&tx, "p4_cofre_sistema", if t.cofre { "1" } else { "0" })?;
     crate::auditoria::registrar(
-        conn,
-        &disp,
-        Some(gerente_id),
+        &tx,
+        &t.dispositivo,
+        Some(&t.gerente),
         "p4_identidade_nova",
         "caixa",
-        &disp,
-        &[format!("Código novo deste caixa: {}", nova.codigo_pedido)],
+        &t.dispositivo,
+        &[format!("Código novo deste caixa: {}", t.codigo)],
     )?;
-    Ok(nova)
+    config::gravar(&tx, TROCA_PREPARADA, "")?;
+    tx.commit()?;
+    Ok(Some(IdentidadeNaTela { codigo_pedido: t.codigo, cofre_sistema: t.cofre, aprovado: false }))
 }
 
 /// Texto para a tela: o convite precisa da troca ligada.

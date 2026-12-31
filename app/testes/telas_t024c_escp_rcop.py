@@ -608,11 +608,12 @@ def caso_escp(fotos, logs):
     try:
         base._aux_nucleo.executar("lojas_de_teste", "montar_pendencias_com_caixa", {"RUSTINHO_LOJA_TESTE": modelo},
                                   raiz=base.RAIZ)
-        rr = u.Rustinho(modelo, "TelaPecas", {"abrirPendenciasXml": True}, fotos, "t024c_escp")
+        rr = u.Rustinho(modelo, "TelaPecas", {}, fotos, "t024c_escp")
         logs.append(rr.saida)
         time.sleep(0.5)
         rr.redimensionar(1920, 1080)
         rr.entrar("Ana")
+        rr.abrir_assistente_de_pecas()
         time.sleep(4)
         # 016 (D22): a faixa de Peças abre o assistente das pendências; a aba "Pendências de identificação" da
         # janelinha acabou. A busca da peça abre pela linha das novas ("Já existe: escolher a peça") ou, na página
@@ -978,7 +979,8 @@ def caso_rcop(fotos, logs):
         d.esperar(rr, lambda x: d.tem_texto(x, "Nome da loja"), 30)
         for rotulo, valor in (("Nome da loja", LOJA_DO_CONTROLE), ("Seu nome", "Ana"), ("Senha", "12345678"),
                               ("Repita a senha", "12345678")):
-            d.clicar_abaixo(rr, rotulo)
+            if not d.clicar_abaixo(rr, rotulo):
+                raise RuntimeError(f"Não foi possível alcançar o campo {rotulo} ao criar a loja")
             d.digitar(valor)
 
         # (b) controle com o campo de verdade.

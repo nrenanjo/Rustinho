@@ -139,27 +139,191 @@ pub struct Lugar {
     pasta: File,
     pasta_real: PathBuf,
     nome: OsString,
+    // A escolha vale para este arquivo (ou para o nome ainda livre). O
+    // descritor impede o reaproveitamento da identidade enquanto se grava.
+    original: Option<File>,
 }
 
 impl Lugar {
     /// Segura a pasta do `arquivo` (um caminho já sem link no fim). None se ela não abre ou não é uma pasta.
-    fn segurar(arquivo: &Path) -> Option<Lugar> {
+    pub(crate) fn segurar(arquivo: &Path) -> Option<Lugar> {
         let nome = arquivo.file_name()?.to_os_string();
         let (pasta, pasta_real) = segurar_pasta(arquivo.parent()?)?;
-        Some(Lugar { pasta, pasta_real, nome })
+        let seguro = caminho_da_pasta_segura(&pasta, &pasta_real)?;
+        let original = arquivo_escolhido(&Path::new(&seguro).join(&nome))?;
+        Some(Lugar { pasta, pasta_real, nome, original })
     }
 
-    /// O caminho real do arquivo (o que foi conferido). Nunca vai para a tela nem para o registro.
+    /// Caminho real conferido. No cartão fica restrito à gravação. No PDF identifica o arquivo entregue.
     pub fn real(&self) -> PathBuf {
         self.pasta_real.join(&self.nome)
+    }
+
+    pub fn existe(&self) -> bool {
+        self.original.is_some()
+    }
+
+    // A limpeza só pode olhar na pasta que recebeu o temporário, inclusive
+    // quando outro diretório tomou o endereço que a pessoa conhecia.
+    pub(crate) fn para_limpeza(&self) -> PathBuf {
+        #[cfg(unix)]
+        return Path::new(&pelo_numero(&self.pasta)).join(&self.nome);
+        #[cfg(windows)]
+        return self.real();
     }
 
     /// O caminho para gravar, dentro da pasta segura. None se a pasta mudou de lugar depois da conferência, ou se o
     /// nome não é um texto comum: aí não se grava.
     pub fn para_gravar(&self) -> Option<String> {
         let pasta = caminho_da_pasta_segura(&self.pasta, &self.pasta_real)?;
+        match (&self.original, arquivo_escolhido(&Path::new(&pasta).join(&self.nome))?) {
+            (None, None) => (),
+            (Some(antes), Some(agora)) if mesmo_arquivo(antes, &agora) => (),
+            _ => return None,
+        }
         Some(format!("{pasta}/{}", self.nome.to_str()?))
     }
+}
+
+// O nome temporário do PDF pode mudar. Manter uma referência ao arquivo
+// impede que outro arquivo com o mesmo nome seja tratado como nosso.
+pub(crate) struct ArquivoGerado {
+    referencia: File,
+    estado: std::fs::Metadata,
+    // Os bytes gerados pelo Rustinho. Nunca usar o que está no disco
+    // como referência, pois o arquivo pode mudar antes da primeira leitura.
+    conteudo: Vec<u8>,
+}
+
+impl ArquivoGerado {
+    pub(crate) fn segurar(caminho: &Path, conteudo: Vec<u8>) -> Option<Self> {
+        let referencia = arquivo_escolhido(caminho)??;
+        let estado = referencia.metadata().ok()?;
+        Some(Self { referencia, estado, conteudo })
+    }
+
+    fn mesmo_destino(&self, caminho: &Path) -> bool {
+        let Some(Some(atual)) = arquivo_escolhido(caminho) else { return false };
+        let Ok(estado) = atual.metadata() else { return false };
+        mesmo_arquivo(&self.referencia, &atual)
+            && self.estado.len() == estado.len()
+            && estado.len() == self.conteudo.len() as u64
+            && self.estado.modified().is_ok_and(|data| estado.modified().ok() == Some(data))
+    }
+
+    fn mesmos_bytes(&self, leitura: &mut File) -> bool {
+        use std::io::Read;
+        let mut bloco = [0u8; 32 * 1024];
+        for esperado in self.conteudo.chunks(bloco.len()) {
+            let lido = &mut bloco[..esperado.len()];
+            if leitura.read_exact(lido).is_err() || lido != esperado {
+                return false;
+            }
+        }
+        matches!(leitura.read(&mut bloco[..1]), Ok(0))
+    }
+
+    // A leitura completa ocorre na tarefa de entrega ou de descarte.
+    // Conferir o nome outra vez depois da leitura protege contra uma troca
+    // enquanto o disco ainda estava ocupado.
+    pub(crate) fn corresponde(&self, caminho: &Path) -> bool {
+        #[cfg(unix)]
+        {
+            if !self.mesmo_destino(caminho) {
+                return false;
+            }
+            // Ler pela referência ao arquivo regular, sem seguir uma
+            // possível substituição do nome durante a abertura.
+            let Ok(mut leitura) = File::open(pelo_numero(&self.referencia)) else { return false };
+            self.mesmos_bytes(&mut leitura) && self.mesmo_destino(caminho)
+        }
+        #[cfg(windows)]
+        self.proteger_leitura(caminho).is_some()
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn conferir_para_fila(&mut self, caminho: &Path) -> bool {
+        // A troca de nome mudou o ctime. Guardar o estado já no destino
+        // antes de comparar o conteúdo para detectar mudanças até o aceite.
+        let Ok(estado) = self.referencia.metadata() else { return false };
+        if !self.corresponde(caminho) {
+            return false;
+        }
+        self.estado = estado;
+        self.mesmo_pdf_na_fila(caminho)
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn mesmo_pdf_na_fila(&self, caminho: &Path) -> bool {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::MetadataExt;
+        // Conferir pelo descritor já aberto. A fila não abre nem lê o
+        // documento. O núcleo do sistema informa o nome atual e o estado.
+        std::fs::read_link(pelo_numero(&self.referencia)).is_ok_and(|p| p == caminho)
+            && crate::ponte::qobject::rustinho_pdf_inalterado(
+                self.referencia.as_raw_fd(),
+                self.estado.len(),
+                self.estado.mtime(),
+                self.estado.mtime_nsec(),
+                self.estado.ctime(),
+                self.estado.ctime_nsec(),
+            )
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn proteger_leitura(&self, caminho: &Path) -> Option<File> {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        let mut protegido = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(caminho)
+            .ok()?;
+        (mesmo_arquivo(&self.referencia, &protegido)
+            && self.mesmos_bytes(&mut protegido)
+            && self.mesmo_destino(caminho))
+        .then_some(protegido)
+    }
+}
+
+fn arquivo_escolhido(caminho: &Path) -> Option<Option<File>> {
+    let mut opcoes = std::fs::OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        const O_PATH: i32 = 0o10_000_000;
+        const O_NOFOLLOW: i32 = 0o400_000;
+        opcoes.read(true).custom_flags(O_PATH | O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_READ_ATTRIBUTES: u32 = 0x80;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        opcoes.access_mode(FILE_READ_ATTRIBUTES).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    match opcoes.open(caminho) {
+        Ok(f) => f.metadata().ok()?.is_file().then_some(Some(f)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(None),
+        Err(_) => None,
+    }
+}
+
+#[cfg(unix)]
+fn mesmo_arquivo(antes: &File, agora: &File) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (antes.metadata(), agora.metadata()) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    }
+}
+
+#[cfg(windows)]
+fn mesmo_arquivo(antes: &File, agora: &File) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    crate::ponte::qobject::rustinho_mesmo_arquivo(antes.as_raw_handle() as usize, agora.as_raw_handle() as usize)
 }
 
 /// Abre a pasta só para segurá-la (`O_PATH`: não pede permissão de leitura) e pergunta ao sistema onde ela está.
@@ -288,7 +452,7 @@ fn classificar(
 
 /// Revisão 36, R3: no Windows o `canonicalize` devolve `\\?\C:\...` (o caminho estendido). Esse prefixo não é rede:
 /// sai antes de olhar o começo do caminho. O `\\?\UNC\servidor\pasta` é rede de verdade e vira `\\servidor\pasta`.
-fn sem_prefixo_estendido(texto: &str) -> String {
+pub(crate) fn sem_prefixo_estendido(texto: &str) -> String {
     if let Some(resto) = texto.strip_prefix("\\\\?\\UNC\\") {
         format!("\\\\{resto}")
     } else if let Some(resto) = texto.strip_prefix("\\\\?\\") {
@@ -384,17 +548,132 @@ fn sistema_de_arquivos(mountinfo: &str, pasta: &Path) -> Option<String> {
 /// aparece no mesmo gesto; num disco parado, a janela segue e a resposta chega depois.
 pub const ESPERA_DA_CONFERENCIA: Duration = Duration::from_millis(250);
 
-/// Quanto o programa espera, ao fechar, por um cartão que ainda está sendo gravado.
+/// Quanto o programa espera, ao fechar, pelas tarefas de cartão e impressão.
 pub const ESPERA_AO_FECHAR: Duration = Duration::from_secs(60);
 
-/// Quantos cartões estão sendo conferidos ou gravados agora.
+pub fn espera_ao_fechar() -> Duration {
+    #[cfg(feature = "build-de-teste")]
+    if let Some(ms) = std::env::var("RUSTINHO_TESTE_PRINT_ESPERA").ok().and_then(|v| v.parse().ok()) {
+        return Duration::from_millis(ms);
+    }
+    ESPERA_AO_FECHAR
+}
+
+// A decisão é de cada cartão. Uma impressão de PDF ou um pedido seguinte
+// nunca desfaz uma desistência. O último sinal ao gravador e o vencimento
+// disputam a mesma mudança de estado, sem manter a trava durante a escrita.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fase {
+    Preparando,
+    Desistiu,
+    Publicando,
+}
+
+pub(crate) struct Cartao {
+    numero: i32,
+    fase: Mutex<Fase>,
+}
+
+static CARTOES: Mutex<Vec<std::sync::Weak<Cartao>>> = Mutex::new(Vec::new());
+
+impl Cartao {
+    pub fn novo(numero: i32) -> std::sync::Arc<Self> {
+        let pedido = std::sync::Arc::new(Self { numero, fase: Mutex::new(Fase::Preparando) });
+        let mut todos = CARTOES.lock().unwrap_or_else(|e| e.into_inner());
+        todos.retain(|p| p.strong_count() > 0);
+        todos.push(std::sync::Arc::downgrade(&pedido));
+        pedido
+    }
+
+    pub fn liberar(&self, definitivo: bool) -> bool {
+        let mut fase = self.fase.lock().unwrap_or_else(|e| e.into_inner());
+        if *fase != Fase::Preparando {
+            return false;
+        }
+        if definitivo {
+            *fase = Fase::Publicando;
+        }
+        true
+    }
+
+    pub fn desistir(&self) -> bool {
+        let mut fase = self.fase.lock().unwrap_or_else(|e| e.into_inner());
+        if *fase == Fase::Publicando {
+            return false;
+        }
+        *fase = Fase::Desistiu;
+        true
+    }
+
+    pub fn desistiu(&self) -> bool {
+        *self.fase.lock().unwrap_or_else(|e| e.into_inner()) == Fase::Desistiu
+    }
+
+    pub fn anotar_falha(&self, conferir: bool) {
+        FALHAS.lock().unwrap_or_else(|e| e.into_inner()).push((self.numero, conferir));
+    }
+}
+
+pub fn desistir(numero: i32) -> bool {
+    CARTOES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter_map(std::sync::Weak::upgrade)
+        .any(|p| p.numero == numero && p.desistir())
+}
+
+// A fila do Qt pode parar antes que a janela receba a resposta. Conservar
+// o pedido e a necessidade de conferir a pasta, sem dados do cartão.
+static FALHAS: Mutex<Vec<(i32, bool)>> = Mutex::new(Vec::new());
+
+pub const CONFERIR_PASTA: &str = "Confira a pasta. Não consegui confirmar se a imagem do código foi salva. Procure a imagem e o arquivo anterior também entre os arquivos ocultos que terminam em .part ou .anterior. Se moveu ou copiou a pasta, confira os dois locais.";
+
+pub fn avisado(numero: i32) {
+    FALHAS.lock().unwrap_or_else(|e| e.into_inner()).retain(|(n, _)| *n != numero);
+}
+
+pub struct Fechamento {
+    pub aviso: Option<&'static str>,
+    pub ainda_gravando: bool,
+}
+
+pub fn ao_fechar() -> Fechamento {
+    let terminou = esperar_o_fim(espera_ao_fechar());
+    let mut ha_cartao = false;
+    let mut publicando = false;
+    if !terminou {
+        let todos = CARTOES.lock().unwrap_or_else(|e| e.into_inner());
+        for pedido in todos.iter().filter_map(std::sync::Weak::upgrade) {
+            ha_cartao = true;
+            publicando |= !pedido.desistir();
+        }
+    }
+    let falhas = FALHAS.lock().unwrap_or_else(|e| e.into_inner());
+    let aviso = if falhas.iter().any(|(_, conferir)| *conferir) {
+        Some(CONFERIR_PASTA)
+    } else if publicando {
+        Some("Confira a imagem do código na pasta escolhida. O disco demorou a responder e não foi possível confirmar a gravação.")
+    } else if ha_cartao || !falhas.is_empty() {
+        Some("A imagem do código não foi salva. Se precisar de outro código, peça a um gerente.")
+    } else {
+        None
+    };
+    if ha_cartao {
+        eprintln!("Rustinho: o disco não respondeu. {}", aviso.unwrap_or_default());
+    }
+    // O PDF também usa o Qt, mesmo sem um cartão que precise de aviso.
+    Fechamento { aviso, ainda_gravando: !terminou }
+}
+
+/// Quantas tarefas de cartão e PDF estão em andamento.
 static EM_ANDAMENTO: (Mutex<u32>, Condvar) = (Mutex::new(0), Condvar::new());
 
-/// Um cartão em andamento; sai da conta quando a tarefa acaba, também por um erro inesperado.
-struct Andamento;
+/// Uma tarefa de cartão ou PDF em andamento; sai da conta quando a tarefa acaba, também por um erro inesperado.
+pub(crate) struct Andamento;
 
 impl Andamento {
-    fn comecar() -> Andamento {
+    pub(crate) fn comecar() -> Andamento {
         *EM_ANDAMENTO.0.lock().unwrap_or_else(|e| e.into_inner()) += 1;
         Andamento
     }
@@ -407,8 +686,7 @@ impl Drop for Andamento {
     }
 }
 
-/// Ao fechar o programa: espera o cartão que está sendo gravado. Sem isso, o programa acabaria no meio da gravação e o
-/// cartão se perderia (nos discos em que o Qt dá um nome ao irmão, sobraria um pedaço dele). `false` = passou do limite.
+/// Espera a gravação do cartão e as tarefas de impressão antes de desmontar o Qt. `false` = passou do limite.
 pub fn esperar_o_fim(limite: Duration) -> bool {
     let fim = Instant::now() + limite;
     let mut quantos = EM_ANDAMENTO.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -680,8 +958,21 @@ mod testes {
         assert!(caminho_aceito(if cfg!(windows) { "C:/Users/Ana/a.png" } else { "/home/ana/a.png" }));
     }
 
-    // R2.8 (achado 10): a gravação lenta não segura quem pediu; a recusa rápida volta na hora; a conferência lenta e os
-    // erros inesperados respondem uma vez só, da outra linha. `esperar_o_fim` só volta com tudo gravado.
+    #[test]
+    fn t012_cartao_desistido_nao_e_reativado_por_pdf_ou_outro_cartao() {
+        let a = Cartao::novo(27012);
+        assert!(a.liberar(false));
+        assert!(desistir(27012));
+        let _pdf = Andamento::comecar();
+        let b = Cartao::novo(27013);
+        assert!(!a.liberar(true));
+        assert!(b.liberar(false));
+        assert!(b.liberar(true));
+        assert!(!desistir(27013));
+        assert!(!b.liberar(true));
+    }
+
+    // R2.8. A janela pode parar de esperar, mas a resposta deve chegar uma única vez.
     #[test]
     fn r28_a10_fora_da_janela() {
         let espera = |ms| std::thread::sleep(Duration::from_millis(ms));

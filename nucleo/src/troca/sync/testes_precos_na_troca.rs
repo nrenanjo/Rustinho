@@ -12,6 +12,16 @@ use crate::{produtos, usuarios};
 /// A tabela de preço dos testes ("Revenda").
 pub(super) const REVENDA: i64 = 2;
 
+/// Equivale à confirmação de um par que informou a versão e os recursos desta compilação.
+pub(super) fn confirmar_versao_dos_pares(b: &Banco) {
+    b.conn
+        .execute(
+            "UPDATE sync_par SET esquema = ?1, compativel_em = ?2, recursos = ?3",
+            params![estrutura::versao_da_estrutura() as i64, tempo::agora(), RECURSOS.join(",")],
+        )
+        .unwrap();
+}
+
 /// O primeiro caixa da loja, com `pecas` peças de custo R$ 10,00 que acompanham as tabelas (a Revenda sugere 80%: R$ 18,00).
 pub(super) fn loja(pecas: usize) -> (Banco, String, Vec<String>) {
     let a = Banco::em_memoria().unwrap();
@@ -53,6 +63,120 @@ pub(super) fn outro_caixa(de: &Banco) -> Banco {
     let mut b = Banco::em_memoria().unwrap();
     levar(de, &mut b);
     b
+}
+
+#[test]
+fn retirar_barras_repetidas_libera_as_duas_etiquetas_nos_dois_caixas() {
+    let (a, u, ids) = loja(2);
+    let (errada, certa) = (&ids[0], &ids[1]);
+    let b = outro_caixa(&a);
+    let codigo = "036000291452";
+    // Os caixas, ainda separados, atribuíram o mesmo código a peças diferentes.
+    for (x, id) in [(&a, errada), (&b, certa)] {
+        let mut f = produtos::ficha(&x.conn, id).unwrap();
+        f.codigo_barras = codigo.into();
+        produtos::salvar(&x.conn, &x.dispositivo, &u, &f).unwrap();
+    }
+    let mut caixas = [a, b];
+    todos_trocam(&mut caixas);
+    for id in &ids {
+        assert!(!crate::etiquetas::etiqueta(&caixas[0].conn, id).unwrap().bloqueio.is_empty());
+    }
+    let a = &mut caixas[0];
+    let mut f = produtos::ficha(&a.conn, errada).unwrap();
+    f.codigo_barras = "CORR-123".into();
+    let d = a.dispositivo.clone();
+    mudanca(a, |c| {
+        produtos::salvar(c, &d, &u, &f).unwrap();
+    });
+    todos_trocam(&mut caixas);
+    for x in &caixas {
+        for id in &ids {
+            assert!(crate::etiquetas::etiqueta(&x.conn, id).unwrap().bloqueio.is_empty(), "etiqueta presa");
+        }
+        for (busca, id) in [(codigo, certa), ("CORR-123", errada)] {
+            let achou = crate::busca::pelo_codigo_exato(&x.conn, busca).unwrap();
+            assert_eq!(achou.len(), 1);
+            assert_eq!(&achou[0].id, id);
+        }
+        assert_eq!(conflitos_abertos(&x.conn).unwrap(), 0);
+    }
+}
+
+#[test]
+fn retirar_barras_extras_preserva_as_outras_e_a_nota_nao_as_repoe_no_segundo_caixa() {
+    let (mut a, u, ids) = loja(1);
+    let id = &ids[0];
+    let mut f = produtos::ficha(&a.conn, id).unwrap();
+    f.codigo_barras = "PRINCIPAL".into();
+    produtos::salvar(&a.conn, &a.dispositivo, &u, &f).unwrap();
+    let mut nota = ["001234", "1234", "001234"].map(|codigo| produtos::GtinFicha {
+        gtin: codigo.into(),
+        tipo: "comercial".into(),
+        origem: "cBarra".into(),
+    });
+    nota[2].tipo = "tributavel".into();
+    nota[2].origem = "cBarraTrib".into();
+    assert_eq!(produtos::registrar_gtins_xml(&a.conn, id, &nota).unwrap(), 3);
+    let mut b = outro_caixa(&a);
+    let mut antiga = produtos::ficha(&b.conn, id).unwrap();
+    let mut pedido = serde_json::to_value(&antiga).unwrap();
+    pedido["retirarBarras"] = serde_json::json!(["001234"]);
+    let f = serde_json::from_value(pedido).unwrap();
+    let d = a.dispositivo.clone();
+    mudanca(&mut a, |c| {
+        produtos::salvar(c, &d, &u, &f).unwrap();
+    });
+    levar(&a, &mut b);
+    for x in [&a, &b] {
+        let ficha = produtos::ficha(&x.conn, id).unwrap();
+        assert_eq!(ficha.gtins.len(), 2);
+        assert_eq!(ficha.codigo_barras, "PRINCIPAL");
+        assert!(ficha.gtins.iter().any(|g| g.gtin == "1234"));
+        assert!(ficha.historico.iter().any(|r| r.detalhes.iter().any(|d| d.contains("001234"))));
+    }
+    antiga.local = "B".into();
+    produtos::salvar(&b.conn, &b.dispositivo, &u, &antiga).unwrap();
+    assert_eq!(produtos::registrar_gtins_xml(&b.conn, id, &nota).unwrap(), 0);
+    assert!(crate::busca::pelo_codigo_exato(&b.conn, "001234").unwrap().is_empty());
+    assert_eq!(produtos::ficha(&b.conn, id).unwrap().gtins.len(), 2);
+}
+
+#[test]
+fn retirar_barras_com_ids_distintos_e_nota_atrasada() {
+    let (a, u, ids) = loja(1);
+    let id = &ids[0];
+    let mut f = produtos::ficha(&a.conn, id).unwrap();
+    f.codigo_barras = "PRINCIPAL".into();
+    produtos::salvar(&a.conn, &a.dispositivo, &u, &f).unwrap();
+    let mut caixas = [outro_caixa(&a), a];
+    let mut nota =
+        [produtos::GtinFicha { gtin: "036000291452".into(), tipo: "comercial".into(), origem: "cEAN".into() }];
+    // A mesma linha nasce com dois ids. Cada caixa conserva o seu ao trocar.
+    for x in &caixas {
+        assert_eq!(produtos::registrar_gtins_xml(&x.conn, id, &nota).unwrap(), 1);
+    }
+    todos_trocam(&mut caixas);
+    let [a, b] = &mut caixas;
+    let mut pedido = serde_json::to_value(produtos::ficha(&a.conn, id).unwrap()).unwrap();
+    pedido["retirarBarras"] = serde_json::json!([nota[0].gtin]);
+    let f = serde_json::from_value(pedido).unwrap();
+    let d = a.dispositivo.clone();
+    let lista = mudanca(a, |c| {
+        produtos::salvar(c, &d, &u, &f).unwrap();
+    });
+    // Ainda sem saber da retirada, B recebe a mesma identificação no campo tributável.
+    nota[0].origem = "cEANTrib".into();
+    nota[0].tipo = "tributavel".into();
+    assert_eq!(produtos::registrar_gtins_xml(&b.conn, id, &nota).unwrap(), 1);
+    todos_trocam(&mut caixas);
+    for x in &caixas {
+        let ficha = produtos::ficha(&x.conn, id).unwrap();
+        assert_eq!(ficha.gtins.len(), 1);
+        assert_eq!(ficha.gtins[0].gtin, "PRINCIPAL");
+        assert!(crate::busca::pelo_codigo_exato(&x.conn, &nota[0].gtin).unwrap().is_empty());
+    }
+    assert!(lista.len() > 1 && lista.iter().all(|a| a.marca.total as usize == lista.len()));
 }
 
 /// Todos trocam com todos, até ninguém ter novidade.
@@ -254,12 +378,7 @@ pub(super) fn queda_no_meio_reinicio_e_o_resto_por_um_terceiro_caixa() {
     assert!(pendencias_da_troca(&c.conn).unwrap().is_empty());
     assert_eq!(super::espera::esperando(&c.conn, Some(&a.dispositivo)).unwrap(), 1);
     assert_eq!(resumo_agora(&c.conn, &a.dispositivo).unwrap()["pendencias"], 1);
-    c.conn
-        .execute(
-            "UPDATE sync_par SET esquema = ?1, compativel_em = ?2",
-            params![estrutura::versao_da_estrutura() as i64, tempo::agora()],
-        )
-        .unwrap();
+    confirmar_versao_dos_pares(&c);
     assert_eq!(caixas_conhecidos(&c.conn).unwrap()[0].texto, TEXTO_MUDANCA_CHEGANDO);
     // Um quarto caixa que receba deste não fica com a metade.
     let mut d = outro_caixa(&c);
@@ -446,8 +565,16 @@ pub(super) fn lote_desfeito_por_outra_alteracao_nao_perde_a_mudanca() {
     recusada.id = "recusada".into();
     recusada.marca = Marca::default();
     recusada.operacao_id = None;
+    // A validação já isola preços inválidos antes da escrita. Force uma recusa
+    // na própria escrita para continuar a testar a reversão da transação.
+    c.conn
+        .execute_batch(
+            "CREATE TEMP TRIGGER recusar_avulsa BEFORE INSERT ON produto_preco WHEN NEW.preco = 1987
+             BEGIN SELECT RAISE(ABORT, 'recusa simulada'); END;",
+        )
+        .unwrap();
     let mut v: Value = serde_json::from_str(recusada.dados.as_deref().unwrap()).unwrap();
-    v["protegido"] = json!(7);
+    v["preco"] = json!(1987);
     recusada.dados = Some(v.to_string());
     // As duas primeiras partes num lote; o resto junto com a recusada.
     lote_com_cursor(&mut c, &a.dispositivo, &partes[..2]);
@@ -455,6 +582,10 @@ pub(super) fn lote_desfeito_por_outra_alteracao_nao_perde_a_mudanca() {
     lote.insert(1, Alteracao { ordem: 99, ..recusada });
     let r = lote_com_cursor(&mut c, &a.dispositivo, &lote);
     assert!(r.suspenso && r.avancou);
+    assert_eq!(
+        um::<String>(&c, "SELECT detalhe FROM sync_pendencia WHERE alteracao_id = 'recusada'"),
+        TEXTO_LOTE_RECUSADO
+    );
     assert_eq!(
         (revenda(&c), estados(&c)),
         (antes.clone(), (0, partes.len() as i64 + 1)),
@@ -1028,18 +1159,48 @@ impl Rede {
 
     /// O outro computador, de estrutura `esquema`, pede as alterações a este.
     fn ele_pede(&self, esquema: i64) -> Value {
+        self.ele_pede_com_recursos(esquema, RECURSOS)
+    }
+
+    fn ele_pede_com_recursos(&self, esquema: i64, recursos: &[&str]) -> Value {
+        self.enviar_pedido(
+            json!({ "tipo": "puxar", "protocolo": PROTOCOLO, "desde": 0, "marca": null, "dispositivo": "dv",
+                                  "nome": "Caixa 2", "porta": 1, "esquema": esquema, "recursos": recursos,
+                                  "loja": self.loja_id, "novo": false, "raiz": self.raiz }),
+        )
+    }
+
+    fn enviar_pedido(&self, pedido: Value) -> Value {
         use crate::troca::protocolo4::canal;
         let fluxo = TcpStream::connect(("127.0.0.1", self.porta)).unwrap();
         let mut c = canal::conectar_autorizado(fluxo, &self.outro, &self.so_a, Duration::from_secs(60), None).unwrap();
-        let pedido = json!({ "tipo": "puxar", "protocolo": PROTOCOLO, "desde": 0, "marca": null, "dispositivo": "dv",
-                             "nome": "Caixa 2", "porta": 1, "esquema": esquema, "recursos": RECURSOS,
-                             "loja": self.loja_id, "novo": false, "raiz": self.raiz });
         c.enviar_json(&pedido, Duration::from_secs(60), None).unwrap();
         c.receber_json(TAMANHO_MAXIMO, Duration::from_secs(60), None).unwrap()
     }
 
     /// Este pede ao outro, que tem `lista` e responde sem recusar (como um que não confere a estrutura).
     fn eu_peco(&self, esquema: i64, geracao: &str, lista: &[Alteracao]) -> Resultado<(String, usize)> {
+        self.eu_peco_com_hora(esquema, geracao, lista, 0)
+    }
+
+    fn eu_peco_com_hora(
+        &self,
+        esquema: i64,
+        geracao: &str,
+        lista: &[Alteracao],
+        diferenca: i64,
+    ) -> Resultado<(String, usize)> {
+        self.eu_peco_com_recursos(esquema, geracao, lista, diferenca, RECURSOS)
+    }
+
+    fn eu_peco_com_recursos(
+        &self,
+        esquema: i64,
+        geracao: &str,
+        lista: &[Alteracao],
+        diferenca: i64,
+        recursos: &[&str],
+    ) -> Resultado<(String, usize)> {
         use crate::troca::protocolo4::canal;
         let ouvinte = TcpListener::bind("127.0.0.1:0").unwrap();
         let porta = ouvinte.local_addr().unwrap().port();
@@ -1059,9 +1220,9 @@ impl Rede {
                     let desde = pedido["desde"].as_i64().unwrap();
                     let novas: Vec<&Alteracao> = lista.iter().filter(|x| x.seq > desde).collect();
                     let resposta = json!({ "protocolo": PROTOCOLO, "dispositivo": "dv", "nome": "Caixa 2",
-                                           "alteracoes": novas, "temMais": false, "agoraMs": agora_ms(),
+                                           "alteracoes": novas, "temMais": false, "agoraMs": agora_ms()+diferenca,
                                            "geracao": geracao, "seqMaxima": lista.last().map_or(0, |x| x.seq),
-                                           "esquema": esquema, "recursos": RECURSOS, "loja": loja_id,
+                                           "esquema": esquema, "recursos": recursos, "loja": loja_id,
                                            "novo": false, "raiz": raiz });
                     if c.enviar_json(&resposta, Duration::from_secs(60), None).is_err() {
                         break;
@@ -1079,6 +1240,120 @@ impl Rede {
     fn encerrar(mut self) {
         assert!(self.motor.encerrar(Duration::from_secs(60)));
     }
+}
+
+#[test]
+fn tro19_paginas_do_registro_preservam_a_versao_confirmada_e_a_porta() {
+    let rede = Rede::nova();
+    let a = &rede.a;
+    let r = rede.ele_pede(estrutura::versao_da_estrutura() as i64);
+    assert_eq!(r["registroPendente"], true);
+    let estado = || {
+        let c = caixas_conhecidos(&a.conn).unwrap().into_iter().find(|c| c.dispositivo == "dv").unwrap();
+        (c.esquema, c.compativel_em, c.bloqueia, c.aviso_saidas, c.texto)
+    };
+    let antes = estado();
+    assert!(!antes.2 && !antes.1.is_empty());
+    let mut n = 0;
+    loop {
+        let resposta = rede.enviar_pedido(json!({ "tipo":"registro", "protocolo":PROTOCOLO, "dispositivo":"dv",
+            "nome":"Caixa 2", "porta":2, "copia":r["resumoRegistro"], "pagina":n, "raiz":rede.raiz }));
+        assert_eq!(resposta["pagina"], n);
+        n += 1;
+        if n == resposta["paginas"].as_u64().unwrap() {
+            break;
+        }
+    }
+    assert!(um::<String>(a, "SELECT endereco FROM sync_par WHERE dispositivo='dv'").ends_with(":1"));
+    assert_eq!(um::<i64>(a, "SELECT count(*) FROM sync_endereco WHERE dispositivo='dv' AND endereco LIKE '%:2'"), 1);
+    assert_eq!(estado(), antes);
+    rede.encerrar();
+}
+
+#[test]
+fn tro19_recurso_de_pendencias_obrigatorio_nos_dois_sentidos() {
+    let rede = Rede::nova();
+    let a = &rede.a;
+    let esquema = estrutura::versao_da_estrutura() as i64;
+    let recursos: Vec<_> = RECURSOS.iter().copied().filter(|r| *r != RECURSO_PENDENCIAS).collect();
+    let lote: Vec<_> = registro(&loja(1).0, 0).into_iter().filter(|x| x.tabela == "produto").collect();
+    assert!(!lote.is_empty());
+    a.conn
+        .execute(
+            "INSERT INTO sync_pendencia (lado,par,alteracao_id,origem,seq,tabela,chave,operacao,
+        dispositivo,quando,motivo,detalhe,criado_em,atualizado_em)
+        VALUES ('nao_enviada','dv','teste','teste',1,'produto','[]','gravar','teste',?1,
+                'incompativel_esquema','teste',?1,?1)",
+            [tempo::agora()],
+        )
+        .unwrap();
+    let pendentes = || um::<i64>(a, "SELECT count(*) FROM sync_pendencia WHERE estado='pendente' AND par='dv'");
+    let pedido = rede.ele_pede_com_recursos(esquema, &recursos);
+    let antes = pendentes();
+    let resposta = rede.eu_peco_com_recursos(esquema, "g", &lote, 0, &recursos);
+    let depois = pendentes();
+    let cursor = um::<i64>(a, "SELECT COALESCE(MAX(cursor), 0) FROM sync_par");
+    let recebidas = um::<i64>(a, "SELECT COUNT(*) FROM produto WHERE nome='Peça 1'");
+    let recusa_pedido = pedido["recusado"].as_str() == Some(PROTOCOLO_DIFERENTE) && pedido["alteracoes"].is_null();
+    let recusa_resposta = resposta.is_err_and(|e| e.to_string().contains(PROTOCOLO_DIFERENTE));
+    assert_eq!((recusa_pedido, recusa_resposta, antes, depois, cursor, recebidas), (true, true, 1, 1, 0, 0));
+    let aviso = || caixas_conhecidos(&a.conn).unwrap().into_iter().find(|c| c.dispositivo == "dv").unwrap().texto;
+    assert_eq!(aviso(), PROTOCOLO_DIFERENTE);
+    assert!(!rede.ele_pede(esquema)["alteracoes"].as_array().unwrap().is_empty());
+    assert_eq!(pendentes(), 0);
+    assert!(rede.eu_peco(esquema, "g", &lote).unwrap().1 > 0);
+    assert_ne!(aviso(), PROTOCOLO_DIFERENTE);
+    rede.encerrar();
+}
+
+#[test]
+fn tro10_segundo_contato_vazio_mantem_pendencia_e_diferenca_de_hora() {
+    let rede = Rede::nova();
+    let daqui = estrutura::versao_da_estrutura() as i64;
+    let lista: Vec<_> = registro(&loja(1).0, 0).into_iter().filter(|x| x.tabela == "produto").collect();
+    rede.a
+        .conn
+        .execute_batch(
+            "CREATE TRIGGER tro10 BEFORE INSERT ON produto BEGIN SELECT RAISE(ABORT, 'falha sintética do item'); END;",
+        )
+        .unwrap();
+    rede.eu_peco(daqui, "g", &lista).unwrap();
+    let antes = um::<String>(&rede.a, "SELECT erro FROM sync_par WHERE dispositivo='dv'");
+    assert!(antes.contains(super::aplicacao::TEXTO_LOTE_COMECO));
+    let (_, novas) = rede.eu_peco_com_hora(daqui, "g", &lista, 720000).unwrap();
+    let par = pares(&rede.a.conn).unwrap().into_iter().find(|p| p.dispositivo == "dv").unwrap();
+    let h = historico_da_troca(&rede.a.conn, 10).unwrap().caixas.into_iter().find(|p| p.dispositivo == "dv").unwrap();
+    let q = um::<i64>(&rede.a, "SELECT COUNT(*) FROM sync_pendencia WHERE estado='pendente' AND origem='dv'");
+    rede.a.conn.execute("UPDATE sync_pendencia SET estado='resolvida' WHERE origem='dv'", []).unwrap();
+    rede.eu_peco(daqui, "g", &lista).unwrap();
+    let finalizado = um::<String>(&rede.a, "SELECT erro FROM sync_par WHERE dispositivo='dv'");
+    rede.encerrar();
+    assert!(finalizado.is_empty(), "{finalizado}");
+    assert_eq!(novas, 0);
+    assert!(q > 0);
+    assert_eq!(par.erro, h.erro);
+    assert!(par.erro.contains(&antes) && par.erro.contains("12 min"), "{}", par.erro);
+}
+
+#[test]
+fn tro08_puxada_preserva_o_aviso_do_lote_suspenso() {
+    let rede = Rede::nova();
+    let daqui = estrutura::versao_da_estrutura() as i64;
+    let lista: Vec<_> = registro(&loja(1).0, 0).into_iter().filter(|x| x.tabela == "produto").collect();
+    assert!(!lista.is_empty());
+    rede.a
+        .conn
+        .execute_batch(
+            "CREATE TRIGGER tro08 BEFORE INSERT ON produto BEGIN SELECT RAISE(ABORT, 'falha sintética do item'); END;",
+        )
+        .unwrap();
+    rede.eu_peco(daqui, "g", &lista).unwrap();
+    let erro = um::<String>(&rede.a, "SELECT erro FROM sync_par WHERE dispositivo = 'dv'");
+    let qtd = um::<i64>(&rede.a, "SELECT COUNT(*) FROM sync_pendencia WHERE estado='pendente'");
+    rede.encerrar();
+    assert!(qtd > 0);
+    assert!(erro.contains(super::aplicacao::TEXTO_LOTE_COMECO), "aviso no caixa: {erro:?}");
+    assert!(!erro.contains("falha sintética"));
 }
 
 /// Pela rede, nos dois sentidos: o computador de outra estrutura não recebe nem entrega nada, a numeração não anda, e a

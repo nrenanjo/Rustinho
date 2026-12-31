@@ -1,21 +1,29 @@
 #!/usr/bin/env python3
-"""Teste das notificações do Início: quadrados, faixas, cliques e gestos (0.9.16).
+"""Teste dos avisos do Início no abismo (0.9.20; decisões do dono de 25, 29 e 30/12/2026).
 
-Abre o Rustinho de verdade numa tela virtual (Xvfb) com a loja de teste
-(RUSTINHO_LOJA_AVISOS): informativas (parcela vencida, conta a pagar vencida,
-encomenda em aberto), uma de atenção (diferença entre caixas) e duas críticas
-(computador de outra loja recusado; banco que veio de outro computador). Faz
-os cliques e os gestos com o mouse (xdotool) e confere pela tela, pelo banco
-(as marcas "minimizada" e "escondida" deste computador) e pelos pixels (o
-triângulo de alerta em cada tema).
+Abre o Rustinho de verdade numa tela virtual (Xvfb) com a loja de teste (RUSTINHO_LOJA_AVISOS): parcelas e conta vencidas,
+encomenda por pedir, uma diferença entre caixas, os dados que faltam na loja e dois avisos graves (o caixa sem poder dar
+códigos, porque o banco veio de outro computador, e o caixa de outra loja recusado). Os quadrados, as faixas, o triângulo e
+os gestos de antes acabaram: cada aviso é uma pílula no vão que parte a tela. O roteiro clica, rola e arrasta com o mouse
+(xdotool) e confere pela tela e pelo banco (a tabela `aviso_dispensado`):
 
-O quadrado não tem texto: ele é achado pelo nome acessível (o título da
-notificação), que o Rustinho escreve junto com os textos da tela.
+  1  Uma pílula por assunto, sem repetir, com a frase inteira e o botão certo; o mais grave embaixo, com o anel do erro.
+  2  Três à vista por vez, dentro do vão e no meio dele; as outras chegam com a roda do mouse.
+  3  O vão não cobre a tela: acima dele nada se mexe, e o que está embaixo desce a altura dele.
+  4  Só com avisos, o vão não tem seta (dono, 30/12, 9h05). Um clique no preto, em qualquer beirada, não leva nenhum destes, que
+     voltam em 45 minutos; ao voltar ao Início, todos estão lá.
+  5  Arrastar uma pílula, para qualquer lado, não dispensa.
+  6  O botão leva ao lugar certo e não dispensa. Fora do Início o vão não fica, e na volta todos estão lá.
+  7  O clique na frase dispensa só aquele e deixa os outros, também quando é grave; a luzinha acende e mostra de novo o que foi dispensado.
+  8  O dispensado volta em 45 minutos (nem antes, nem com o relógio que voltou no tempo), sozinho, sem a pessoa fazer nada.
+  9  Fechar e abrir: o dispensado continua guardado, e os outros aparecem.
+  10 Janela estreita: frase inteira em mais linhas, tudo dentro da janela, sem seta.
+  11 Resolvida a causa, só aquele aviso sai.
+  12 Os quatro temas: o anel do grave é o do erro, e os dois anéis se veem no preto.
 
     python3 app/testes/telas_notificacoes.py [pasta para as fotos]
 """
 
-import datetime
 import os
 import shutil
 import sqlite3
@@ -26,12 +34,34 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import telas_d09 as base  # noqa: E402
-from telas_d09 import PROGRAMA, RAIZ, simples  # noqa: E402
+from telas_d09 import PROGRAMA, RAIZ  # noqa: E402
+from telas_tema_0918 import cores_do_tema, rgb  # noqa: E402
 import tela_virtual  # noqa: E402
 
 # A tela virtual pode ser trocada (RUSTINHO_TELA=:92) quando a :85 estiver ocupada.
 base.TELA = os.environ.get("RUSTINHO_TELA", ":85")
 TELA = base.TELA
+
+RECEBER = "4 parcelas atrasadas para receber."
+PAGAR = "1 conta vencida para pagar."
+ENCOMENDAS = "1 encomenda para pedir."
+DIFERENCA = "1 diferença entre caixas espera sua escolha."
+DADOS_DA_LOJA = "Faltam dados da loja para a conferência fiscal."
+CODIGOS = "Este caixa está sem poder dar códigos às peças."
+OUTRA_LOJA = "Caixa da outra loja é de outra loja. Os dados dele não entram aqui."
+# O roteiro encerra o programa pelo processo, e a abertura seguinte diz isto. Não é dos avisos da loja: fora da conta.
+QUEDA = "O Rustinho fechou de repente"
+# De cima para baixo: a frase, o botão e se é grave.
+AVISOS = [
+    (RECEBER, "Ver crediário", False),
+    (PAGAR, "Ver contas a pagar", False),
+    (ENCOMENDAS, "Ver encomendas", False),
+    (DIFERENCA, "Ver", False),
+    (DADOS_DA_LOJA, "Informar UF e CNPJ", False),
+    (CODIGOS, "Resolver", True),
+    (OUTRA_LOJA, "Ver", True),
+]
+TODAS = [frase for frase, _, _ in AVISOS]
 
 
 def xdo(*args):
@@ -47,9 +77,8 @@ def nao_chamar(*_):
 
 
 def banco(pasta, sql, *p):
-    """Só para as marcas deste computador e a recusa da outra loja (chaves que
-    não vão para a troca: os gatilhos não rodam; se rodassem, as funções
-    abaixo acusariam)."""
+    """Só para o que é deste computador: as dispensas, o tema e a recusa da outra loja (não vão para a troca: os gatilhos
+    não rodam; se rodassem, as funções abaixo acusariam)."""
     c = sqlite3.connect(os.path.join(pasta, "rustinho.db"), timeout=10)
     for nome, n in (("rustinho_id", 0), ("rustinho_agora", 0), ("rustinho_operacao", 0),
                     ("rustinho_historia", 3), ("normalizar", 1)):
@@ -62,64 +91,58 @@ def banco(pasta, sql, *p):
         c.close()
 
 
-def marca(pasta, tipo, id_):
-    r = banco(pasta, "SELECT valor FROM config WHERE chave = ?", f"aviso_{tipo}.{id_}")
-    return r[0][0] if r else None
+def dispensados(pasta):
+    """O que a Ana dispensou neste computador."""
+    return sorted(a for a, in banco(pasta, "SELECT d.aviso FROM aviso_dispensado d JOIN usuario u ON u.id = d.usuario_id "
+                                           "WHERE u.nome = 'Ana'"))
 
 
-def brilhos(foto, x, y, largura, altura):
-    """Brilho (0–255) de cada ponto de um retângulo da foto."""
-    s = subprocess.run(["convert", foto, "-crop", f"{largura}x{altura}+{x}+{y}", "-colorspace", "Gray",
-                        "-depth", "8", "txt:-"], capture_output=True, text=True, check=True).stdout
-    return [int(linha.split("(")[1].split(")")[0].split(",")[0]) for linha in s.splitlines()[1:] if "(" in linha]
+def dispensado_ha(pasta, aviso, minutos):
+    """Como se a pessoa tivesse dispensado há tantos minutos."""
+    banco(pasta, "UPDATE aviso_dispensado SET dispensado_em = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?) WHERE aviso = ?",
+          f"{-minutos} minutes", aviso)
+
+
+def luz(cor):
+    def f(v):
+        v /= 255
+        return v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4
+    r, g, b = (f(v) for v in rgb(cor))
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def no_preto(cor):
+    """O contraste da cor sobre o preto do vão."""
+    return (luz(cor) + 0.05) / 0.05
 
 
 class Rustinho(base.Rustinho):
-    def na_tela(self):
-        """Os textos dentro da janela (uma notificação que saiu deslizando
-        fica fora dela até a tela recarregar)."""
-        return [(x, y, t) for x, y, t in self.textos() if x >= 0 and y >= 0]
+    def com_as_frases(self, quais, segundos=8.0, em_ordem=True, chegou=()):
+        """Lê até o vão parar com estas pílulas, nesta ordem e nenhuma a mais (nenhuma: o vão fechado). Quem chama confere.
+        Sem `em_ordem`: as mesmas, em qualquer ordem (a que chega com o vão já aberto entra embaixo, à vista). `chegou`: as que
+        acabaram de entrar; a lista ainda desliza até elas depois de o vão parar."""
+        def pronto(t):
+            return (frases(t) == list(quais) if em_ordem else sorted(frases(t)) == sorted(quais)) \
+                and set(chegou) <= {p["frase"] for p in a_vista(t)}
+        return self.esperar_vao(pronto, segundos)
 
-    def todos(self, pedaco):
-        return [(x, y) for x, y, t in self.na_tela() if simples(pedaco) in simples(t)]
+    def ponteiro_longe(self):
+        """O ponteiro no canto: a dica e o realce de quem está embaixo dele não entram na leitura."""
+        xdo("mousemove", "3", "3")
+        time.sleep(0.3)
 
-    def achar(self, pedaco):
-        p = self.todos(pedaco)
-        return p[0] if p else None
-
-    def tem(self, pedaco):
-        return self.achar(pedaco) is not None
-
-    def clicar_em(self, pedaco):
-        p = self.achar(pedaco)
-        if not p:
-            raise RuntimeError(f"não achei \"{pedaco}\" (veja {self.saida})")
-        xdo("mousemove", str(p[0]), str(p[1]), "click", "1")
-        time.sleep(0.9)
-
-    def arrastar(self, pedaco, dx):
-        p = self.achar(pedaco)
-        if not p:
-            raise RuntimeError(f"não achei \"{pedaco}\" para arrastar (veja {self.saida})")
-        x, y = p
+    def arrastar_pilula(self, frase, dx, dy):
+        p = self.trazer_pilula(frase)
+        if p is None:
+            raise RuntimeError(f"a pílula \"{frase}\" não apareceu (veja {self.saida})")
+        x, y = p["frase_ret"][0] + 40, p["frase_ret"][1] + p["frase_ret"][3] // 2
         xdo("mousemove", str(x), str(y))
         xdo("mousedown", "1")
         for i in range(1, 13):
-            # O ponteiro para na borda da janela (o cartão vai junto até lá).
-            xdo("mousemove", str(max(1, int(x + dx * i / 12))), str(y))
+            xdo("mousemove", str(max(1, int(x + dx * i / 12))), str(int(y + dy * i / 12)))
             time.sleep(0.03)
         xdo("mouseup", "1")
         time.sleep(1.2)
-
-    def esperar(self, condicao, segundos):
-        for _ in range(int(segundos / 0.5)):
-            try:
-                if condicao():
-                    return True
-            except RuntimeError:
-                pass
-            time.sleep(0.5)
-        return False
 
     def encolher(self, largura, altura):
         ids = subprocess.run(["xdotool", "search", "--onlyvisible", "--class", "rustinho"],
@@ -129,31 +152,20 @@ class Rustinho(base.Rustinho):
         time.sleep(2)
 
 
-# Títulos (o da faixa e o nome do quadrado são o mesmo título).
-RECEBER = "A receber"
-PAGAR = "A pagar"
-ENCOMENDAS = "Encomendas"
-ATENCAO = "Atenção: Caixas"
-CRITICA_LOJA = "Crítico: Troca de dados recusada"
-CRITICA_CODIGOS = "Crítico: Códigos"
-# Botões de ação (só na faixa).
-BOTAO_RECEBER = "Ver crediário"
-TEXTO_ATENCAO = "diferença entre caixas"   # só aparece na faixa aberta da atenção
-# Só na descrição longa da crítica da outra loja (a faixa aberta). Na loja da Beta (010, T006a) a descrição diz "é de
-# outra loja (a identidade da loja dele é diferente da desta)"; o "usa a mesma senha da rede" era do protocolo 3.
-TEXTO_CRITICA_LOJA = "a identidade da loja dele"
-BOTAO_CRITICA = "Ver caixas"   # a crítica "outra_loja" leva a Simultaneidade › Caixas
-LADO = 92                 # lado do quadrado (janela larga)
+def frases(textos):
+    """As frases das pílulas, de cima para baixo; nenhuma, com o vão fechado."""
+    vao = base.vao_da_tela(textos)
+    todas = [p["frase"] for p in base.pilulas_do_vao(textos)] if vao and vao["altura"] > 0 else []
+    return [x for x in todas if not x.startswith(QUEDA)]
 
 
-def canto_do_triangulo(foto, centro):
-    """Brilhos do canto superior direito do quadrado (onde fica o triângulo)."""
-    x, y = centro
-    return brilhos(foto, x + LADO // 2 - 9 - 18, y - LADO // 2 + 9, 18, 17)
+def a_vista(textos):
+    vao = base.vao_da_tela(textos)
+    return [p for p in base.pilulas_do_vao(textos) if base.dentro_do_vao(p["ret"], vao)]
 
 
 def main():
-    for p in ("Xvfb", "xdotool", "import", "convert"):
+    for p in ("Xvfb", "xdotool", "import"):
         if not shutil.which(p):
             sys.exit(f"falta o programa {p}")
     if not os.path.exists(PROGRAMA):
@@ -167,137 +179,185 @@ def main():
 
     def ok(nome, condicao, foto=""):
         nonlocal certo
-        print(("✔ " if condicao else "✘ ") + nome + ("" if condicao else f" (foto: {foto})"))
+        print(("✔ " if condicao else "✘ ") + nome + ("" if condicao else f" (foto: {foto})"), flush=True)
         certo &= bool(condicao)
+
+    def abrir(nome):
+        r = Rustinho(pasta, "TelaInicio", {}, fotos, nome)
+        r.entrar("Ana")
+        return r
 
     try:
         montar_loja(pasta)
-        r = Rustinho(pasta, "TelaInicio", {}, fotos, "1-inicio")
+        r = abrir("1-inicio")
         try:
-            r.entrar("Ana")
-            f = r.foto("-0")
-            # 4. Várias críticas: cada uma na sua faixa, expandidas.
-            ylj, ycod = r.achar(CRITICA_LOJA), r.achar(CRITICA_CODIGOS)
-            ok("4: duas críticas, cada uma na sua faixa", ylj and ycod and abs(ylj[1] - ycod[1]) > 40, f)
-            ok("4: críticas expandidas (com o texto)", r.tem(TEXTO_CRITICA_LOJA), f)
-            # Não críticas começam em quadrado (sem faixa, sem botão).
-            ok("não críticas começam em quadrado", all(r.tem(x) for x in (RECEBER, PAGAR, ENCOMENDAS, ATENCAO))
-               and not r.tem(BOTAO_RECEBER) and not r.tem(TEXTO_ATENCAO), f)
-            # 11. Ordem: busca, faixas críticas, quadrados, grade (sem sobrepor).
-            ybusca = r.achar("Buscar peça")[1]
-            yq = r.achar(RECEBER)[1]
-            ygrade = r.achar("Vender / Receber")[1]
-            ok("11: ordem busca, críticas, quadrados, grade", ybusca < min(ylj[1], ycod[1])
-               and max(ylj[1], ycod[1]) < yq < ygrade, f)
-            # 12. Triângulo PNG do tema claro: preto.
-            canto = canto_do_triangulo(f, r.achar(RECEBER))
-            ok("12: tema claro, triângulo preto no quadrado", min(canto) < 70, f"{f} brilho mínimo {min(canto)}")
-
-            # 1. Informativa: quadrado → faixa.
-            r.clicar_em(RECEBER)
+            r.ponteiro_longe()
+            t = r.com_as_frases(TODAS)
             f = r.foto("-1")
-            ok("1: clique no quadrado abre a faixa", r.tem(BOTAO_RECEBER) and marca(pasta, "minimizado", "receber") == "0", f)
-            ok("3: as outras não críticas continuam em quadrado", not r.tem(TEXTO_ATENCAO), f)
-            # 2 e 3. Atenção: abrir fecha a informativa aberta.
-            r.clicar_em(ATENCAO)
-            f = r.foto("-2a")
-            ok("2: clique no quadrado da atenção abre a faixa", r.tem(TEXTO_ATENCAO)
-               and marca(pasta, "minimizado", "conflitos") == "0", f)
-            ok("3: uma faixa não crítica por vez", not r.tem(BOTAO_RECEBER)
-               and marca(pasta, "minimizado", "receber") == "1", f)
-            r.clicar_em(ATENCAO)
-            f = r.foto("-2b")
-            ok("2: clique na faixa da atenção volta ao quadrado", not r.tem(TEXTO_ATENCAO)
-               and marca(pasta, "minimizado", "conflitos") == "1", f)
-            # 5. Crítica: clique, direita e esquerda não mudam nada.
-            r.clicar_em(CRITICA_LOJA)
-            r.arrastar(CRITICA_LOJA, 360)
-            r.arrastar(CRITICA_LOJA, -420)
-            f = r.foto("-5")
-            ok("5: crítica não minimiza nem some (clique, direita, esquerda)", r.tem(CRITICA_LOJA)
-               and r.tem(BOTAO_CRITICA) and r.tem(TEXTO_CRITICA_LOJA)
-               and marca(pasta, "minimizado", "outra_loja") is None and marca(pasta, "escondido", "outra_loja") is None, f)
-            # 9. Botão interno só faz a ação.
-            r.clicar_em(RECEBER)
-            r.clicar_em(BOTAO_RECEBER)
-            time.sleep(1)
-            f = r.foto("-9")
-            ok("9: o botão leva ao crediário", not r.tem(CRITICA_LOJA) and r.tem("Receber"), f)
-            ok("9: e não alterna a notificação", marca(pasta, "minimizado", "receber") == "0")
+            pilulas = base.pilulas_do_vao(t)
+            ok("1: uma pílula por assunto, sem repetir, com o mais grave embaixo", frases(t) == TODAS, f"{f} {frases(t)}")
+            ok("1: cada uma com o botão dela, e só ele",
+               [(p["botao"] and p["botao"][2], p["outro"]) for p in pilulas] == [(b, None) for _, b, _ in AVISOS],
+               f"{f} {[(p['botao'], p['outro']) for p in pilulas]}")
+            ok("1: nenhuma frase cortada", not any(p["cortada"] for p in pilulas), f)
+            ok("1: o jeito de antes acabou (nem quadrado, nem faixa, nem \"Crítico:\")",
+               not [x for _, _, x in t if x.startswith(("Atenção:", "Crítico:", "GEO:cartaoNotificacao"))], f)
+            vistas = a_vista(t)
+            ok("2: três à vista, as mais graves", [p["frase"] for p in vistas] == TODAS[-3:], f"{f} {[p['frase'] for p in vistas]}")
+            erros = [e for e in (base.pilula_no_vao(t, p["frase"]) for p in vistas) if e]
+            ok("2: cada uma inteira, no meio do vão, e o vão sem seta", vistas and not erros, f"{f} {erros}")
+
+            # 4. O clique no preto não leva os que voltam em 45 minutos: cada um sai no clique dele (o 7).
+            for canto in ("esquerda", "direita"):
+                clicou = r.clicar_no_preto(canto)
+                time.sleep(0.8)
+                t = r.esperar_vao()
+                ok(f"4: um clique no preto ({canto}) não fecha nenhum", clicou and frases(t) == TODAS and dispensados(pasta) == [],
+                   f"{r.foto('-4a-' + canto)} {frases(t)} {dispensados(pasta)}")
+            r.ponteiro_longe()
+
+            # 6. O botão. No caminho, a prova da 4: ao voltar ao Início, todos estão lá.
+            r.clicar("Vender / Receber")
+            time.sleep(1.5)
             xdo("key", "Escape")
-            ok("9: de volta, a faixa continua aberta", r.esperar(lambda: r.tem(BOTAO_RECEBER), 8), r.foto("-9b"))
-            # 6. Direita na faixa informativa: volta ao quadrado, sem esconder.
-            r.arrastar(RECEBER, 360)
-            f = r.foto("-6a")
-            ok("6: direita na faixa informativa volta ao quadrado", not r.tem(BOTAO_RECEBER) and r.tem(RECEBER)
-               and marca(pasta, "minimizado", "receber") == "1" and marca(pasta, "escondido", "receber") is None, f)
-            # 6. Esquerda no quadrado da atenção: continua, nada escondido.
-            r.arrastar(ATENCAO, -420)
-            f = r.foto("-6b")
-            ok("6: esquerda na atenção: continua em quadrado", r.tem(ATENCAO)
-               and marca(pasta, "escondido", "conflitos") is None, f)
-            # 6. Esquerda no quadrado da informativa: some até a meia-noite.
-            r.arrastar(RECEBER, -420)
-            f = r.foto("-6c")
-            ok("6: esquerda na informativa: some", not r.tem(RECEBER), f)
-            ok("6: e fica marcada como escondida hoje", marca(pasta, "escondido", "receber") is not None)
-            # Arrasto curto não muda nada nem vira clique.
-            antes = marca(pasta, "minimizado", "conflitos")
-            r.arrastar(ATENCAO, 40)
-            f = r.foto("-6d")
-            ok("arrasto curto não muda nada", marca(pasta, "minimizado", "conflitos") == antes
-               and not r.tem(TEXTO_ATENCAO), f)
-            # 12. P-NOTIF (0.9.19-dev.1): triângulo de alerta nos quatro modos.
-            for modo in ("dely_noite", "cerejeira", "cerejeira_noite", "dely"):
-                banco(pasta, "INSERT INTO config(chave, valor) VALUES ('tela_tema', ?) "
-                      "ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor", modo)
-                r.fechar()
-                r = Rustinho(pasta, "TelaInicio", {}, fotos, "12-" + modo)
-                r.entrar("Ana")
-                f = r.foto("-triangulo")
-                canto = canto_do_triangulo(f, r.achar(PAGAR))
-                ok(f"12: {modo} mostra o triângulo", max(canto) > 200 if modo.endswith("_noite") else min(canto) < 70, f)
+            t = r.com_as_frases(TODAS)
+            ok("4: ao voltar ao Início, todos estão lá", frases(t) == TODAS, f"{r.foto('-4b')} {frases(t)}")
+            # 2. A roda traz as de cima, e o botão de quem chegou vale.
+            p = r.trazer_pilula(RECEBER)
+            t = r.esperar_vao()
+            ok("2: a roda traz a primeira para dentro do vão", p is not None and [q["frase"] for q in a_vista(t)] == TODAS[:3],
+               f"{r.foto('-2')} {[q['frase'] for q in a_vista(t)]}")
+            r.clicar_na_pilula(RECEBER)
+            time.sleep(1.5)
+            t = r.esperar_vao()
+            f = r.foto("-6")
+            ok("6: o botão leva ao crediário", any(x.startswith("Crediário e convênio") for _, _, x in t), f)
+            ok("6: e fora do Início o vão fecha", frases(t) == [], f"{f} {frases(t)}")
+            ok("6: sem dispensar nenhum", dispensados(pasta) == [], str(dispensados(pasta)))
+            xdo("key", "Escape")
+            t = r.com_as_frases(TODAS)
+            ok("6: de volta, todos estão lá", frases(t) == TODAS, f"{r.foto('-6b')} {frases(t)}")
+
+            # 5. Arrastar.
+            for rotulo, dx, dy in (("para a direita", 360, 0), ("para a esquerda", -300, 0), ("para baixo", 0, 90),
+                                   ("um pouco", 40, 0)):
+                r.arrastar_pilula(OUTRA_LOJA, dx, dy)
+                t = r.esperar_vao()
+                ok(f"5: arrastar {rotulo} não dispensa", frases(t) == TODAS and dispensados(pasta) == [],
+                   f"{r.foto('-5')} {frases(t)} {dispensados(pasta)}")
+
+            # 7. Dispensar um do dia, e depois um grave.
+            resta = [x for x in TODAS if x != RECEBER]
+            r.clicar_na_pilula(RECEBER, "frase")
+            t = r.com_as_frases(resta)
+            f = r.foto("-7a")
+            ok("7: o clique na frase dispensa só aquele", frases(t) == resta and dispensados(pasta) == ["receber"],
+               f"{f} {frases(t)} {dispensados(pasta)}")
+            resta.remove(OUTRA_LOJA)
+            r.clicar_na_pilula(OUTRA_LOJA, "frase")
+            t = r.com_as_frases(resta)
+            f = r.foto("-7b")
+            ok("7: o grave também sai com o clique", frases(t) == resta and dispensados(pasta) == ["outra_loja", "receber"],
+               f"{f} {frases(t)} {dispensados(pasta)}")
+            ok("7: a luzinha acende", len(base.geos_de(t, "luzDosAvisos")) == 1, f)
+            x, y, w, h = (base.geos_de(t, "luzDosAvisos") or [(0, 0, 0, 0)])[0]
+            xdo("mousemove", str(x + w // 2), str(y + h // 2), "click", "1")
+            t = r.com_as_frases(TODAS, em_ordem=False, chegou=[RECEBER, OUTRA_LOJA])
+            f = r.foto("-7c")
+            ok("7: e mostra de novo os dispensados, com os outros", sorted(frases(t)) == sorted(TODAS), f"{f} {frases(t)}")
+            ok("7: os dispensados chegam à vista", {RECEBER, OUTRA_LOJA} <= {p["frase"] for p in a_vista(t)},
+               f"{f} {[p['frase'] for p in a_vista(t)]}")
+            r.textos_para_clicar()
+            xdo("mousemove", str(x + w // 2), str(y + h // 2), "click", "1")
+            r.ponteiro_longe()
+            t = r.com_as_frases(resta)
+            ok("7: outro clique nela os guarda de volta", frases(t) == resta, f"{r.foto('-7d')} {frases(t)}")
+
         finally:
             r.fechar()
 
-        # 8. Fechar e abrir: a atenção continua minimizada; a informativa,
-        # escondida (hoje); as críticas, abertas.
-        r = Rustinho(pasta, "TelaInicio", {}, fotos, "2-reabrir")
+        # 9. Fechar e abrir.
+        r = abrir("2-reabrir")
         try:
-            r.entrar("Ana")
-            f = r.foto("-8")
-            ok("8: atenção continua em quadrado depois de abrir de novo", r.tem(ATENCAO)
-               and not r.tem(TEXTO_ATENCAO), f)
-            ok("8: informativa escondida continua escondida hoje", not r.tem(RECEBER), f)
-            ok("8: críticas continuam abertas", r.tem(CRITICA_LOJA) and r.tem(CRITICA_CODIGOS), f)
-            # 7. "Meia-noite": a marca de escondida passa a ser de ontem.
-            ontem = (datetime.date.today() - datetime.timedelta(days=1)).isoformat()
-            banco(pasta, "UPDATE config SET valor = ? WHERE chave = 'aviso_escondido.receber'", ontem)
-            ok("7: no outro dia, a informativa volta sozinha", r.esperar(lambda: r.tem(RECEBER), 30), r.foto("-7"))
-            # 10. Janela estreita: os 4 quadrados não cabem numa linha e quebram,
-            # sem sair da janela; a grade fica abaixo deles.
+            r.ponteiro_longe()
+            t = r.com_as_frases(resta)
+            ok("9: fechar e abrir: os dispensados continuam guardados, e os outros aparecem", frases(t) == resta,
+               f"{r.foto('-9')} {frases(t)}")
+            # 8. Os 45 minutos: o Início relê a cada 20 segundos.
+            dispensado_ha(pasta, "receber", 43)
+            dispensado_ha(pasta, "outra_loja", 46)
+            volta = [x for x in TODAS if x != RECEBER]
+            t = r.com_as_frases(volta, 30, chegou=[OUTRA_LOJA])
+            f = r.foto("-8a")
+            ok("8: passados os 45 minutos, volta sozinho", frases(t) == volta, f"{f} {frases(t)}")
+            ok("8: e chega à vista", OUTRA_LOJA in {p["frase"] for p in a_vista(t)}, f"{f} {[p['frase'] for p in a_vista(t)]}")
+            ok("8: antes disso, não", RECEBER not in frases(t) and "receber" in dispensados(pasta), f)
+            dispensado_ha(pasta, "receber", -5)
+            t = r.com_as_frases(TODAS, 30, em_ordem=False, chegou=[RECEBER])
+            f = r.foto("-8b")
+            ok("8: com o relógio que voltou no tempo, aparece, à vista", sorted(frases(t)) == sorted(TODAS)
+               and RECEBER in {p["frase"] for p in a_vista(t)}, f"{f} {frases(t)}")
+
+            # 10. Janela estreita. Continua à vista a primeira das que estavam (Abismo.qml, `primeira`): a pessoa não se perde.
+            primeira = (a_vista(t) or [{"frase": "nenhuma"}])[0]["frase"]
             r.encolher(340, 900)
-            f = r.foto("-10-estreita")
-            pos = [p for t in (RECEBER, PAGAR, ENCOMENDAS, ATENCAO) for p in r.todos(t)]
-            ys = sorted({y for _, y in pos})
-            ok("10: na janela estreita, os quadrados quebram linha", len(pos) == 4 and len(ys) >= 2
-               and max(x for x, _ in pos) < 340, f"{f} {pos}")
-            grade = r.achar("Vender / Receber")
-            ok("11: a grade continua abaixo dos quadrados", grade is None or grade[1] > max(ys), f)
+            r.ponteiro_longe()
+            t = r.com_as_frases(TODAS, em_ordem=False)
+            f = r.foto("-10a")
+            pilulas = a_vista(t)
+            erros = [e for e in (base.pilula_no_vao(t, p["frase"]) for p in pilulas) if e]
+            ok("10: na janela estreita, as pílulas ficam dentro do vão e da janela, e a de cima é a que já estava em cima",
+               sorted(frases(t)) == sorted(TODAS) and pilulas and not erros and pilulas[0]["frase"] == primeira
+               and all(0 <= p["ret"][0] and p["ret"][0] + p["ret"][2] <= 340 for p in pilulas),
+               f"{f} {erros} {[(p['frase'], p['ret'], p['linhas']) for p in pilulas]}, antes {primeira}")
+            for i, frase in enumerate((OUTRA_LOJA, frases(t)[0])):
+                p = r.trazer_pilula(frase)
+                t = r.esperar_vao()
+                f = r.foto(f"-10{'bc'[i]}")
+                ok(f"10: a roda traz {'a comprida, inteira em mais linhas' if i == 0 else 'a primeira'}",
+                   p is not None and base.pilula_no_vao(t, frase) == ""
+                   and (i == 1 or base.pilula_com(t, frase)["linhas"] >= 2), f"{f} {base.pilula_no_vao(t, frase)}")
             r.encolher(1280, 760)
-            # 13. Resolver uma ocorrência não mexe nas outras.
+
+            # 11. Resolver.
             banco(pasta, "DELETE FROM config WHERE chave = 'sync_outra_loja'")
-            ok("13: resolvida, a crítica da outra loja sai", r.esperar(lambda: not r.tem(CRITICA_LOJA), 30),
-               r.foto("-13"))
-            f = r.foto("-13b")
-            ok("13: a outra crítica e os quadrados continuam", r.tem(CRITICA_CODIGOS) and r.tem(ATENCAO)
-               and r.tem(RECEBER), f)
-            # 14. Sem duplicatas.
-            t = [simples(x) for _, _, x in r.na_tela()]
-            ok("14: uma de cada (sem duplicata)", t.count(simples(ATENCAO)) == 1 and t.count(simples(RECEBER)) == 1
-               and t.count(simples(CRITICA_CODIGOS)) == 1, f)
+            resta = TODAS[:-1]
+            t = r.com_as_frases(resta, 30, em_ordem=False)
+            ok("11: resolvida a causa, só aquele aviso sai", sorted(frases(t)) == sorted(resta), f"{r.foto('-11')} {frases(t)}")
         finally:
             r.fechar()
+
+        # 12. Os quatro temas.
+        for modo in ("dely", "dely_noite", "cerejeira", "cerejeira_noite"):
+            banco(pasta, "INSERT INTO config(chave, valor) VALUES ('tela_tema', ?) "
+                  "ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor", modo)
+            r = abrir("12-" + modo)
+            try:
+                r.ponteiro_longe()
+                t = r.com_as_frases(TODAS[:-1])
+                f = r.foto()
+                aneis = {p["frase"]: p["cor"] for p in base.pilulas_do_vao(t)}
+                grave, comum = aneis.get(CODIGOS, ""), {c for x, c in aneis.items() if x != CODIGOS}
+                erro = cores_do_tema(modo)["roxoVermelhoClaro"].lower()
+                ok(f"12: {modo}: o anel do grave é o do erro ({grave} × {erro})", grave == erro, f)
+                ok(f"12: {modo}: os outros têm um anel só, diferente dele ({comum})", len(comum) == 1 and grave not in comum, f)
+                ok(f"12: {modo}: os dois se veem no preto", len(comum) == 1 and grave
+                   and min(no_preto(c) for c in (grave, *comum)) >= 3, f)
+                # 3. Só no fim, para não alterar as dispensas que a reabertura e o relógio conferem.
+                if modo == "cerejeira_noite":
+                    dispensou = r.dispensar_avisos()
+                    r.ponteiro_longe()
+                    fechada = r.esperar_vao(lambda tx: base.vao_da_tela(tx)["altura"] == 0)
+                    ok("3: dispensados todos, um a um, o vão fecha",
+                       frases(t) == TODAS[:-1] and dispensou and base.vao_da_tela(fechada)["altura"] == 0,
+                       f"{r.foto('-3')} {dispensados(pasta)}")
+                    # A luz dos avisos guardados só existe depois de dispensá-los, e afasta o nome da loja, que fica ao lado dela.
+                    sem_a_luz = [x for x in fechada if x[2] != "Ver os avisos guardados" and "Caixa 1" not in x[2]]
+                    acima, embaixo, erros = base.andou_com_o_vao(sem_a_luz, t)
+                    ok(f"3: o vão não cobre a tela: acima nada se mexe, e o que está embaixo desce a altura dele ({acima} textos "
+                       f"acima, {embaixo} embaixo)", acima >= 5 and embaixo >= 2 and not erros, f"{f} {erros[:4]}")
+            finally:
+                r.fechar()
     finally:
         xvfb.terminate()
         shutil.rmtree(pasta, ignore_errors=True)

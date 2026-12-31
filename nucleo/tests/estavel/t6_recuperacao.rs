@@ -197,7 +197,9 @@ fn t6_filho_backup() {
 }
 
 /// T6.2 — Morre no meio de um backup: o banco não é afetado, as cópias
-/// prontas abrem e o pedaço interrompido é limpo no backup seguinte.
+/// prontas abrem e o pedaço interrompido, passada a hora em que ele ainda
+/// podia ser de outro caixa, é limpo no backup seguinte. Fica só a trava da
+/// pasta (DAD-07), vazia e solta, que é a mesma para todos os caixas.
 #[test]
 fn t6_2_queda_durante_o_backup() {
     if std::env::var_os(FILHO).is_some() {
@@ -213,12 +215,23 @@ fn t6_2_queda_durante_o_backup() {
     l.reabrir();
     assert!(diferencas(&foto, &foto_do_negocio(&l.conexao())).is_empty(), "o backup mudou os dados");
     let pasta_backup = rustinho_nucleo::backup::ajustes(&l.conexao(), Some(&l.db)).unwrap().pasta;
-    // Faz mais um: limpa o que sobrou do interrompido.
-    rustinho_nucleo::backup::fazer(&l.db, false).unwrap();
-    for e in std::fs::read_dir(&pasta_backup).unwrap().flatten() {
-        let nome = e.file_name().to_string_lossy().to_string();
-        assert!(!nome.starts_with(".rustinho-"), "sobrou pedaço de backup: {nome}");
+    // Duas horas depois, faz mais um: limpa o que sobrou do interrompido.
+    const TRAVA: &str = ".rustinho-parciais.lock";
+    let escondidos = || -> Vec<PathBuf> {
+        let nome = |p: &PathBuf| p.file_name().unwrap().to_string_lossy().to_string();
+        let lista = std::fs::read_dir(&pasta_backup).unwrap().map(|e| e.unwrap().path());
+        lista.filter(|p| nome(p).starts_with(".rustinho-") && nome(p) != TRAVA).collect()
+    };
+    for sobra in escondidos() {
+        let f = std::fs::File::options().write(true).open(&sobra).unwrap();
+        f.set_modified(std::time::SystemTime::now() - Duration::from_secs(2 * 3600)).unwrap();
     }
+    rustinho_nucleo::backup::fazer(&l.db, false).unwrap();
+    assert_eq!(escondidos(), Vec::<PathBuf>::new(), "sobrou pedaço de backup");
+    let trava = std::fs::File::open(Path::new(&pasta_backup).join(TRAVA)).unwrap();
+    assert_eq!(trava.metadata().unwrap().len(), 0, "a trava não guarda nada");
+    trava.try_lock().expect("ninguém está gravando: a trava está solta");
+    drop(trava);
     for c in rustinho_nucleo::backup::listar(&pasta_backup) {
         rustinho_nucleo::backup::conferir(&l.conexao(), Path::new(&c.caminho), SENHA_ANA)
             .unwrap_or_else(|e| panic!("a cópia {} não abre: {e}", c.nome));

@@ -6,9 +6,8 @@ espera deixava o relógio rodando; o toque seguinte chamava `janela.guiaDestacar
 Na tela inteira isso é uma disputa de tempo (apareceu 1 vez em 9 rodadas); aqui o momento é provocado de propósito.
 
 Teste de QML (qmltestrunner, sem janela). Usa o próprio código da tela: o Timer `esperaDaGuia` e as funções
-`destacarCampoDaGuia` e `sair` são tirados de `app/qml/TelaConfiguracoes.qml` e de `android/rust/qml/…` (as duas
-cópias), com uma janela simulada que, como a pilha de verdade, deixa `janela` nula quando a tela sai. Qualquer
-TypeError/ReferenceError reprova (failOnWarning). Confere:
+`destacarCampoDaGuia` e `sair` vêm da tela do computador. O teste registra uma janela simulada no serviço real.
+TypeError e ReferenceError reprovam.
   1. desistir durante a espera: o relógio para e nenhum erro acontece;
   2. a tela sai da pilha por outro caminho durante a espera: nenhum erro acontece;
   3. a guia já acabou: o destaque não acontece;
@@ -30,6 +29,7 @@ RAIZ = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.pat
 
 TESTE = """import QtQuick
 import QtTest
+import rustinho
 
 TestCase {
     name: "OS2_%COPIA%"
@@ -39,10 +39,13 @@ TestCase {
         id: tela
         width: 400
         height: 400
-        property var janela: null
         property var guia: null
         // 016 T077: o campo que a guia acendeu (na tela de verdade, uma propriedade dela).
         property Item campoAcesoDaGuia: null
+        // Dev4: os passos do estado e do CNPJ, que não são deste campo.
+        property int passosDaGuia: 0
+        property bool salvarAceso: false
+        function faltamNaLoja() { return [] }
         Flickable {
             id: rolagem
             width: 400
@@ -58,14 +61,15 @@ TestCase {
     }
     QtObject {
         id: janelaFalsa
+        readonly property var guiaAtiva: tela.guia
         property int destaques: 0
         property int concluidas: 0
         property int voltas: 0
         property var ultimoCampo: null
         function guiaDestacar(campo, area) { destaques++; ultimoCampo = campo }
-        // Como a pilha de verdade: ao concluir a guia ou voltar, a tela sai e "janela" passa a valer null.
-        function concluirGuia(ok) { concluidas++; tela.janela = null; return true }
-        function voltar() { voltas++; tela.janela = null }
+        // A saída não desregistra o serviço da janela.
+        function concluirGuia(ok) { concluidas++; tela.retiradaDaPilha = true; return true }
+        function voltar() { voltas++; tela.retiradaDaPilha = true }
     }
     function init() {
         failOnWarning(/TypeError|ReferenceError/)
@@ -75,10 +79,12 @@ TestCase {
         janelaFalsa.voltas = 0
         janelaFalsa.ultimoCampo = null
         campoDaGuia.focos = 0
-        tela.janela = janelaFalsa
+        verify(ServicosDaTela.registrar(janelaFalsa))
+        tela.geracaoAoAbrir = ServicosDaTela.geracao
+        tela.retiradaDaPilha = false
         tela.guia = { requisito: { campos: ["loja.uf_cnpj"] }, alvo: null }
     }
-    function cleanup() { esperaDaGuia.stop() }
+    function cleanup() { esperaDaGuia.stop(); ServicosDaTela.desregistrar(janelaFalsa) }
     // O que comecarGuia() faz no fim: zera a espera e liga o relógio.
     function comecarEspera() {
         esperaDaGuia.tentativas = 0
@@ -102,9 +108,26 @@ TestCase {
     }
     function test_2_tela_sai_por_outro_caminho_durante_a_espera() {
         comecarEspera()
-        tela.janela = null   // a pilha tirou a tela (sessão encerrada, backup restaurado), sem passar por sair()
+        tela.retiradaDaPilha = true
+        ServicosDaTela.desregistrar(janelaFalsa)
         esperarORelogio()
         compare(janelaFalsa.destaques, 0)
+    }
+    function test_2b_retirada_com_atendente_ainda_ativo() {
+        comecarEspera()
+        tela.retiradaDaPilha = true
+        verify(ServicosDaTela.disponivel)
+        esperarORelogio()
+        compare(janelaFalsa.destaques, 0)
+        compare(campoDaGuia.focos, 0)
+    }
+    function test_2c_outra_janela_nao_herda_o_foco() {
+        comecarEspera()
+        ServicosDaTela.desregistrar(janelaFalsa)
+        verify(ServicosDaTela.registrar(janelaFalsa))
+        esperarORelogio()
+        compare(janelaFalsa.destaques, 0)
+        compare(campoDaGuia.focos, 0)
     }
     function test_3_guia_ja_acabou() {
         tela.guia = null
@@ -122,7 +145,7 @@ TestCase {
         tela.sair()
         compare(janelaFalsa.concluidas, 1)
         compare(janelaFalsa.voltas, 0)
-        tela.janela = janelaFalsa
+        tela.retiradaDaPilha = false
         tela.guia = null
         tela.sair()
         compare(janelaFalsa.voltas, 1)
@@ -132,11 +155,13 @@ TestCase {
 """
 
 PADROES = [
+    ("vida da tela", r"^    property int geracaoAoAbrir: .*?^    readonly property bool emAtendimento: [^\n]+\n", True),
     ("o relógio esperaDaGuia", r"^    Timer \{\n        id: esperaDaGuia\n.*?^    \}\n", True),
     ("destacarCampoDaGuia", r"^    function destacarCampoDaGuia\(campo\) \{\n.*?^    \}\n", True),
     ("sair", r"^    function sair\(\) \{\n.*?^    \}\n", True),
     # 016 T077: os campos acesos juntos (só na cópia do app; a do Android, suspensa, ainda não tem).
     ("acesosDaGuia", r"^    function acesosDaGuia\(campo\) \{\n.*?^    \}\n", False),
+    ("comecarPassos", r"^    function comecarPassos\(campo\) \{\n.*?^    \}\n", True),
 ]
 
 
@@ -170,19 +195,26 @@ def main():
     qmltestrunner = runner()
     falhou = []
     for copia, rel in (("app", "app/qml/TelaConfiguracoes.qml"), ("android", "android/rust/qml/TelaConfiguracoes.qml")):
+        if copia != "app":
+            continue
         pasta = tempfile.mkdtemp(prefix="rustinho-qml-os2-")
         try:
+            modulo = os.path.join(pasta, "rustinho")
+            os.mkdir(modulo)
+            shutil.copyfile(os.path.join(RAIZ, "app/base/ServicosDaTela.qml"), os.path.join(modulo, "ServicosDaTela.qml"))
+            with open(os.path.join(modulo, "qmldir"), "x", encoding="utf-8") as f:
+                f.write("module rustinho\nsingleton ServicosDaTela 1.0 ServicosDaTela.qml\n")
             arquivo = os.path.join(pasta, f"tst_os2_{copia}.qml")
             with open(arquivo, "w", encoding="utf-8") as f:
                 f.write(TESTE.replace("%COPIA%", copia).replace("%BLOCOS%", blocos(os.path.join(RAIZ, rel))))
-            r = subprocess.run([qmltestrunner, "-input", arquivo], env=dict(os.environ, QT_QPA_PLATFORM="offscreen"),
+            r = subprocess.run([qmltestrunner, "-import", pasta, "-input", arquivo], env=dict(os.environ, QT_QPA_PLATFORM="offscreen"),
                                capture_output=True, text=True, errors="replace")
             print(r.stdout + r.stderr)
             if r.returncode != 0:
                 falhou.append(copia)
         finally:
             shutil.rmtree(pasta, ignore_errors=True)
-    print("RESULTADO:", "reprovou em " + ", ".join(falhou) if falhou else "as duas cópias passaram")
+    print("RESULTADO:", "reprovou em " + ", ".join(falhou) if falhou else "passou no computador")
     sys.exit(1 if falhou else 0)
 
 

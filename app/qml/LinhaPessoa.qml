@@ -1,123 +1,89 @@
 import QtQuick
+import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import rustinho
 
-// Um cliente ou fornecedor na lista (faixas alternadas).
-Rectangle {
+LinhaBase {
     id: linha
     property var item: ({})
     property int indice: 0
-    property bool atual: false
-
+    property bool atual: linhaAtual
+    readonly property color color: corDoFundo
     signal abrir()
 
-    readonly property bool par: (indice + 1) % 2 === 0
-    // Faixas alternadas (V-6): no roxo, clara e escura com o texto invertido.
-    readonly property color corBase: Tema.faixa(par)
-    readonly property color corTexto: atual ? Tema.tintaAtual : Tema.tintaDaFaixa(par)
-    readonly property color corSuave: atual ? Tema.claroSuave(0.78) : Tema.tintaSuaveDaFaixa(par)
+    readonly property string codigo: (item.codigo || "") + (item.codigoPendente ? " (?)" : "")
+    readonly property string documento: Tema.sigilo(item.documento)
+    readonly property string detalhes: [item.fantasia, item.veiculos,
+        item.cliente && item.fornecedor ? "cliente e fornecedor" : ""].filter(Boolean).join(" · ")
+    readonly property string espera: item.codigoPendente ? "Este código ainda espera a confirmação deste computador em Duplicatas" : ""
+    property real larguraDoCodigo: Tema.medida.folgaLinha * 5
+    readonly property bool compacta: Tema.estreito || width < Tema.medida.janelinhaMaxima
+    ordemDaLinha: indice
+    duasLinhas: true
+    nomeDaLinha: [codigo, espera, item.nome, item.ativo === false ? "inativo" : "", detalhes,
+                  documento, item.telefone, item.cidade].filter(Boolean).join(", ")
+    onAbriuLinha: abrir()
 
-    radius: Tema.raio
-    color: atual ? Tema.atual : sobre.hovered ? Qt.darker(corBase, 1.04) : corBase
-    palette.window: Tema.superficie(color)
-    implicitHeight: Math.max(64, conteudo.implicitHeight + 22)
+    component Coluna: Text {
+        visible: !linha.compacta
+        textFormat: Text.PlainText
+        font: Tema.letra.lista
+        color: linha.corDoTexto
+        elide: Text.ElideRight
+        ToolTip.visible: sobre.hovered && (truncated || aviso !== "")
+        property string aviso: ""
+        ToolTip.text: Tema.dicaSegura(aviso || text)
+        HoverHandler { id: sobre }
+    }
 
-    RowLayout {
-        id: conteudo
-        anchors.fill: parent
-        anchors.leftMargin: Tema.estreito ? 14 : 18
-        anchors.rightMargin: Tema.estreito ? 14 : 20
-        spacing: Tema.estreito ? 10 : 18
-
-        Text {
-            text: (linha.item.codigo || "") + (linha.item.codigoPendente ? " (?)" : "")
-            textFormat: Text.PlainText
-            color: linha.item.codigoPendente ? (linha.atual ? Tema.tintaAtual : Tema.vermelhoDaFaixa(linha.par)) : linha.corSuave
-            font.family: Tema.texto
-            font.weight: Font.DemiBold
-            font.pixelSize: 15
-            elide: Text.ElideRight
-            visible: !Tema.estreito
-            Layout.preferredWidth: 64
-        }
-
-        ColumnLayout {
-            spacing: 1
+    Coluna {
+        text: linha.codigo
+        aviso: linha.espera
+        color: linha.item.codigoPendente ? Tema.erro : linha.corDoTexto
+        // O código automático só muda no fim: cortar no meio deixa o número à vista.
+        elide: Text.ElideMiddle
+        Layout.preferredWidth: larguraDoCodigo
+    }
+    ColumnLayout {
+        spacing: Tema.e1
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
+        Layout.preferredWidth: 0
+        RowLayout {
+            spacing: Tema.e2
             Layout.fillWidth: true
-            RowLayout {
-                spacing: 8
+            Coluna {
+                visible: true
+                text: (linha.compacta && linha.codigo ? linha.codigo + " · " : "") + (linha.item.nome || "")
+                font.family: Tema.texto
+                font.pixelSize: Tema.letra.lista.pixelSize
+                font.weight: Font.DemiBold
+                aviso: linha.nomeDaLinha
                 Layout.fillWidth: true
-
-                Text {
-                    text: linha.item.nome || ""
-                    textFormat: Text.PlainText
-                    color: linha.corTexto
-                    font.family: Tema.fonteLinha
-                    font.weight: Font.Bold
-                    font.pixelSize: Tema.estreito ? 20 : 22
-                    elide: Text.ElideRight
-                    Layout.fillWidth: true
-                    Layout.minimumWidth: 0
-                }
-                Text {
-                    text: "(inativo)"
-                    textFormat: Text.PlainText
-                    visible: linha.item.ativo === false
-                    color: Tema.tintaSuaveNo(linha.color)
-                    font.family: Tema.texto
-                    font.weight: Font.DemiBold
-                    font.pixelSize: 14
-                }
+                Layout.minimumWidth: 0
             }
             Text {
-                text: {
-                    const partes = [linha.item.fantasia, linha.item.cidade, linha.item.veiculos]
-                    if (Tema.estreito)
-                        partes.unshift(linha.item.telefone)
-                    if (linha.item.cliente && linha.item.fornecedor)
-                        partes.push("cliente e fornecedor")
-                    return partes.filter(x => !!x).join("  ·  ")
-                }
+                text: "(inativo)"
                 textFormat: Text.PlainText
-                visible: text !== ""
-                color: linha.corSuave
-                font.family: Tema.serifa
-                font.italic: true
-                font.pixelSize: 14
-                elide: Text.ElideRight
-                Layout.fillWidth: true
+                visible: linha.item.ativo === false
+                color: linha.corDoApoio
+                font: Tema.letra.rotulo
             }
         }
-
         Text {
-            text: Tema.sigilo(linha.item.documento)
+            text: linha.compacta ? [linha.item.telefone, linha.item.cidade, linha.documento, linha.detalhes].filter(Boolean).join(" · ")
+                                 : linha.detalhes
             textFormat: Text.PlainText
-            color: linha.corSuave
-            font.family: Tema.texto
-            font.pixelSize: 15
+            visible: text !== ""
+            color: linha.corDoApoio
+            font: Tema.letra.apoio
+            wrapMode: linha.compacta ? Text.Wrap : Text.NoWrap
             elide: Text.ElideRight
-            visible: !Tema.estreito
-            Layout.preferredWidth: 190
-        }
-
-        Text {
-            text: linha.item.telefone || ""
-            textFormat: Text.PlainText
-            color: linha.corTexto
-            font.family: Tema.texto
-            font.weight: Font.DemiBold
-            font.pixelSize: 15
-            horizontalAlignment: Text.AlignRight
-            elide: Text.ElideRight
-            visible: !Tema.estreito
-            Layout.preferredWidth: 150
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
         }
     }
-
-    HoverHandler {
-        id: sobre
-        cursorShape: Qt.PointingHandCursor
-    }
-    PressaoLinha { id: pressaoLinha1 }
-    TapHandler { onTapped: p => { if (pressaoLinha1.clique(p)) linha.abrir() } }
+    Coluna { text: linha.documento; Layout.preferredWidth: Tema.e5 * 10 }
+    Coluna { text: linha.item.telefone || ""; Layout.preferredWidth: Tema.medida.botaoPequeno * 5 }
+    Coluna { text: linha.item.cidade || ""; Layout.preferredWidth: Tema.e5 * 9 }
 }

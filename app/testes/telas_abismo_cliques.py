@@ -104,9 +104,18 @@ def varredura(placar, p, nome, m, *, fina, com=("mouse", "dedo", "menu", "direit
         # O botão direito só muda do corte para baixo, onde o Qt 6.9 em diante faz o menu de um aperto já trocado de lugar.
         pontos = [q for q in todos if modo != "direito" or q[1] >= m.corte - 1]
         ligada(p, False)
-        certo = varrer(p, modo, [[x, m.por_dentro(y)] for x, y in pontos])
+        internos = [[x, m.por_dentro(y)] for x, y in pontos]
+        # O primeiro clique direito pode focar um campo e rolar Configurações.
+        # Estabilize a posição antes de comparar as duas passadas completas.
+        rolagem = piloto.achar("rolagemDasConfiguracoes") + "?.contentY"
+        conferir = modo == "direito" and p.js(rolagem + " !== undefined")
+        if conferir:
+            varrer(p, modo, internos)
+            antes = p.js(rolagem)
+        certo = varrer(p, modo, internos)
         ligada(p, True)
-        # O que a primeira passada muda (o campo com o cursor) já mudou: a segunda encontra a tela igual.
+        if conferir:
+            placar.ok(f"{nome}: C1 as duas passadas partem da mesma posição", p.js(rolagem) == antes)
         achado = varrer(p, modo, pontos)
         if not any(certo):
             print(f"MEDIDA {nome}, {modo}: este Qt não entrega este toque às telas", flush=True)
@@ -228,7 +237,9 @@ def roda(placar, p, nome, m, lista):
 
 def gestos(m, y0, y1):
     """Os caminhos do dedo, no lugar em que a pessoa o vê. y0 e y1: o começo e o fim da lista por dentro."""
-    baixo = m.visto(y1) - 6  # o mais embaixo que ainda é lista
+    # Quando só aparecem poucos pontos abaixo do vão, recue no máximo até
+    # o meio dessa faixa. Seis pontos fixos fariam o gesto começar no vão.
+    baixo = m.visto(y1) - min(6, (y1 - m.corte) / 2)
     alto = max(y0 + 6, m.corte - 150)
 
     def caminho(de, ate, passo):
@@ -263,10 +274,11 @@ def fora_do_lugar(m, meio, ys, valores):
     erros, seguindo = [], False
     for y, v in zip(ys, valores):
         esperado = meio + m.no_arrasto(ys[0]) - m.no_arrasto(y)
-        # Até a lista reconhecer o arrasto (uns 10 pontos), ela fica parada.
-        seguindo = seguindo or abs(esperado - meio) > 22
-        if abs(v - (esperado if seguindo else meio)) > 1 and (seguindo or abs(v - esperado) > 1):
+        # Até a lista reconhecer o arrasto (uns 10 pontos), ela fica parada, inclusive no passo em que o reconhece: com o
+        # abismo fechado também é assim, e só se nota quando esse passo é um salto.
+        if abs(v - esperado) > 1 and (seguindo or abs(v - meio) > 1):
             erros.append((round(y), round(v - esperado)))
+        seguindo = seguindo or abs(esperado - meio) > 22
     return erros, seguindo
 
 
@@ -276,8 +288,15 @@ def arrastos(placar, p, nome, m, lista):
     _, folga = meio_do_caminho(p, lista)
     if not placar.ok(f"{nome}: a lista tem folga para o arrasto", folga > 500, f"{folga}"):
         return
+    if not placar.ok(f"{nome}: há lista dos dois lados do vão", y0 < m.corte < y1):
+        return
+    # A 150% quase não sobra lista embaixo do abismo: um arrasto ali teria 2 pontos, e isso é um clique.
+    caminhos = {c: ys for c, ys in gestos(m, y0, y1).items()
+                if max(abs(m.no_arrasto(y) - m.no_arrasto(ys[0])) for y in ys) > 24}
+    placar.ok(f"{nome}: C4 cabem na janela os arrastos que atravessam o abismo",
+              {"sobe e atravessa o abismo", "desce e atravessa o abismo"} <= set(caminhos), str(list(caminhos)))
     for com in ("mouse", "dedo"):
-        for caminho, ys in gestos(m, y0, y1).items():
+        for caminho, ys in caminhos.items():
             meio, valores, andou = arrastar(p, lista, com, x, ys)
             erros, seguindo = fora_do_lugar(m, meio, ys, valores)
             placar.ok(f"{nome}: C4 {com}: {caminho}", seguindo and not erros,
@@ -287,7 +306,8 @@ def arrastos(placar, p, nome, m, lista):
             fechado = 0
             if abs(andou) > 1:
                 p.abismo(False)
-                fechado = arrastar(p, lista, com, x, ys)[2]
+                # Com ele fechado a lista está um vão mais acima: o mesmo gesto começa na mesma linha dela, e não abaixo dela.
+                fechado = arrastar(p, lista, com, x, [y - m.vao for y in ys])[2]
                 p.abismo(True)
                 print(f"MEDIDA {nome}, {com}, {caminho}: parado e solto, a lista andou {andou:.0f} com o abismo aberto e "
                       f"{fechado:.0f} fechado", flush=True)
@@ -846,7 +866,8 @@ def resumo_do_inicio(estado):
 
 def desistir_do_cartao(placar, p, nome):
     """C9 no Início: arrastar um cartão para o abismo e segurar ali não o abre nem o fixa (o toque demorado)."""
-    cartao = ("(() => { const busca = i => { if (!i.visible) return null; if (i.mostraPino !== undefined && i.item.disponivel"
+    cartao = ("(() => { const busca = i => { if (!i.visible) return null; if (i.fixarPedido"
+              " && i.botao && i.botao.estrela === true && i.item && i.item.disponivel"
               " && i.item.podeFixar !== false) return i;"
               " for (const f of i.children) { const a = busca(f); if (a) return a } return null };"
               " return busca(pilha.currentItem) })()")
@@ -866,7 +887,14 @@ def desistir_do_cartao(placar, p, nome):
                 f" r.cancelFlick(); r.contentY = {inicial}; return true }})()"):
             # O Rustinho descarta de propósito o toque dado logo depois de uma lista mudar.
             time.sleep(0.45)
-            p.ate(lambda: p.js(f"!{rolagem}.moving && !janela.descartandoClique"))
+        # A grade também suspende os toques quando muda a ordem dos cartões,
+        # mesmo se a lista já estiver na altura inicial.
+        if not p.ate(lambda: p.js(f"""(() => {{
+            const r = {rolagem}, o = {cartao}
+            return r && o && !r.moving && r.contentY === {inicial}
+                && !janela.descartandoClique && o.bloqueadaPonteiro === false
+        }})()""")):
+            raise piloto.Inconclusivo("C9 não conseguiu repor a lista do Início antes do arrasto")
 
     def segurar(com, de, ate, onde="aberto"):
         """Arrasta, segura e solta. Diz no que o Início mudou (nada, se não mudou) e o deixa como estava."""
@@ -876,14 +904,25 @@ def desistir_do_cartao(placar, p, nome):
         time.sleep(1)
         p.pedir(com, t="solta", x=x, y=ate)
         time.sleep(0.3)
+        # Sem o vão, o mesmo trajeto pode abrir outra tela. Nesse caso a lista
+        # do Início já não está aqui. Guardar o destino para comparar os gestos.
+        medida = p.ate(lambda: p.js(f"""(() => {{
+            if (pilha.busy) return null
+            if (!String(pilha.currentItem).startsWith('TelaInicio')) return [null]
+            const r = {rolagem}
+            return r && !r.moving ? [r.contentY] : null
+        }})()"""))
+        if not medida:
+            raise piloto.Inconclusivo(f"C9 não conseguiu medir o fim do arrasto com o abismo {onde}")
         depois = inicio()
-        if p.ate(lambda: p.js(f"!{rolagem}.moving")) and p.js(f"{rolagem}.contentY") != inicial:
-            rolou[onde].append(round(p.js(f"{rolagem}.contentY") - inicial))
-        if depois == antes:
-            return None
-        if p.js("!String(pilha.currentItem).startsWith('TelaInicio')"):
+        if medida[0] is None:
+            print(f"MEDIDA {nome}, {com}, {onde}: abriu {depois[0]}", flush=True)
             p.pedir("tecla", v=TECLA_ESC)
         else:
+            if medida[0] != inicial:
+                rolou[onde].append(round(medida[0] - inicial))
+            if depois == antes:
+                return None
             no_lugar()
             parado = (topo + m.corte) / 2
             p.pedir("gesto", com=com, ms=30, pontos=[[x, parado]] * 2, js="1")
@@ -895,16 +934,17 @@ def desistir_do_cartao(placar, p, nome):
 
     for com in ("mouse", "dedo"):
         # Sem sair do lugar, segurar o dedo ainda é o toque demorado.
-        mudou = [(c, d) for c in saidas(m, topo, base) if abs(c[2] - c[1]) >= 11 for d in [segurar(com, *c[1:])] if d]
+        gestos = [c for c in saidas(m, topo, base) if abs(c[2] - c[1]) >= 11]
+        mudou = [(c, d) for c in gestos for d in [segurar(com, *c[1:])] if d]
         # No Qt 6.8.3, arrastar o cartão com o mouse e segurar o fixa também sem abismo nenhum: a lista do Início fica com
         # o mouse, e o cartão não sabe que ele andou. O abismo não muda isso; aqui só não pode haver nada a mais, nem
         # nada diferente: com ele fechado, o mesmo arrasto tem de dar no mesmo.
-        fechado = {}
-        if mudou:
-            p.abismo(False)
-            # O mesmo arrasto, com o mesmo tamanho, a partir do mesmo lugar do cartão.
-            fechado = {c: segurar(com, *(y if c[1] < m.corte else y - m.vao for y in c[1:]), onde="fechado") for c, _ in mudou}
-            p.abismo(True)
+        # Comparar também a rolagem quando não houve navegação nem mudança nos fixos.
+        # Antes, nesses casos, a lista de resultados com o vão fechado ficava vazia.
+        p.abismo(False)
+        fechado = {c: segurar(com, *(y if c[1] < m.corte else y - m.vao for y in c[1:]), onde="fechado")
+                   for c in gestos}
+        p.abismo(True)
         de_sempre = [c for c, d in mudou if fechado[c] == d]
         if mudou:
             print(f"MEDIDA {nome}, {com}: arrastar o cartão e segurar mudou o Início em {len(mudou)} casos com o abismo"

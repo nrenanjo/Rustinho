@@ -138,7 +138,17 @@ AJUDAS = """
         return todos(raiz || w.Overlay.overlay, i => typeof i.text === "string" && i.text !== "" && aVista(i)).map(i => i.text)
     }
     function le(texto) {
-        return textos(w.Overlay.overlay).concat(textos(w.contentItem)).some(t => t.indexOf(texto) >= 0)
+        const f = w.avisosDoAbismo // os avisos ficam fora das telas, na raiz da janela
+        return textos(w.Overlay.overlay).concat(textos(w.contentItem), f.vivas().map(c => f.dizer(c).texto)).some(t => t.indexOf(texto) >= 0)
+    }
+    function conferirAviso(texto, limite, fechou) {
+        const pronto = () => (!fechou || abertas().length === 0) && le(texto)
+        const inicio = Date.now()
+        while (!pronto() && Date.now() - inicio < limite)
+            wait(25)
+        const a = w.avisosDoAbismo
+        verify(pronto(), "aviso " + a.tipo + " ativo=" + a.ativo + ", janelas=" + abertas().length
+               + ", na fila=" + JSON.stringify(a.vivas().map(c => a.dizer(c).texto)))
     }
     function botao(texto) {
         for (const raiz of [w.Overlay.overlay, w.contentItem]) {
@@ -247,6 +257,8 @@ TestCase {
         Sistema.mandados = []
         Sistema.nucleo = {
             estado: () => ok(daLoja), menu: ok({todos: []}), avisos_do_dia: ok([]), trabalho_listar: ok({meus: [], deOutroCaixa: [], deUsuariosDesativados: []}),
+            lembranca_ler: () => ok({de: daLoja.usuario?.id || "", estado: null}),
+            lembranca_guardar: d => ok(d.estado === null ? {apagado:true} : {guardado:true}),
             permissao: () => ok({pode: !!daLoja.usuario && daLoja.usuario.gerente}), entrega_confirmar: ok(null), gerente_encerrar: ok(null),
             usuarios_entrada: ok([{id: "u1", nome: "Ana", gerente: true}, {id: "u2", nome: "Bia", gerente: true}]),
             config_ler: () => ok({loja: "Loja Exemplo", caixa: "Caixa 1", cnpj: "", uf: "", ufs: ["RJ", "SP"], endereco: "", telefone: "", imprimirDireto: false,
@@ -324,9 +336,9 @@ TestCase {
     function test_minha_conta_fica_logo_abaixo_de_minha_senha() {
         const t = configuracoes(), bloco = achar("minhaConta")
         verify(bloco, "o bloco não aparece para o gerente")
-        const corpo = bloco.parent
-        const antes = Array.from(corpo.children).filter(i => i.visible && i.titulo !== undefined && i.y < bloco.y).sort((a, b) => b.y - a.y)[0]
-        compare(antes.titulo, "Minha senha")
+        const senha = achar("cartaoMinhaSenha")
+        verify(senha && senha.visible)
+        verify(senha.mapToItem(bloco,0,senha.height).y <= 0)
         verify(botao("Deixar de ser gerente") && botao("Sair da loja") && !botao("Escolher agora"))
         clicar("deixarDeSerGerente")
         compare(janelinha().titulo, "Deixar de ser gerente")
@@ -339,6 +351,8 @@ TestCase {
     }
     function test_minha_conta_so_para_gerente() {
         daLoja.usuario = {id: "u3", nome: "Caio", gerente: false}
+        // Loja liberada para o caixa, sem liberar os controles de gerente.
+        Sistema.nucleo.permissao = d => ok({pode: d.acao === "configuracoes"})
         w.atualizarEstado()
         configuracoes()
         verify(!achar("minhaConta"))
@@ -368,43 +382,81 @@ TestCase {
     }
 
     // ---- A janelinha ----
+    // A pessoa escolhida saiu da lista com as senhas dela digitadas, e sobrou outra, que já vem escolhida: as senhas eram da
+    // primeira. Só mudando de lugar na lista, ela continua a mesma, e nada se apaga.
+    function test_a_escolhida_mudou_sozinha_data() {
+        const davi = {id: "u4", nome: "Davi", temSenha: true}, caio = {id: "u3", nome: "Caio", temSenha: true}
+        return [{tag: "sumiu e sobrou outra", ficam: [davi], quem: "Davi", senhas: ["", "", ""]},
+                {tag: "mudou de lugar", ficam: [davi, caio], quem: "Caio", senhas: ["caixa-do-caio", "nova-do-caio", "nova-do-caio"]}]
+    }
+    function test_a_escolhida_mudou_sozinha(d) {
+        previa = novaPrevia({ultimoGerente: true, texto: txUltimo, gerentes: [], candidatos: [{id: "u3", nome: "Caio", temSenha: true}, {id: "u4", nome: "Davi", temSenha: true}]})
+        const j = abrirSaida("sair_da_loja")
+        escolherCaio(j)
+        clicar("continuarSaida")
+        escrever("senhaDeQuemSai", "gerente-1")
+        previa = Object.assign({}, previa, {candidatos: d.ficam})
+        Sistema.nucleo.conta_sair_da_loja = nao("quemCuida", "Escolha outra pessoa.")
+        clicar("confirmarSaida")
+        tryVerify(() => j.passo === 0 && achar("senhaDeQuemCuida"), 3000)
+        compare(j.pessoa.nome, d.quem)
+        compare([achar("senhaDeQuemCuida").texto, achar("senhaNovaDeQuemCuida").texto, achar("senhaNovaDeQuemCuida2").texto], d.senhas, "senhas da escolha anterior")
+        compare(ondeEsta("caixa-do-caio").length > 0, d.quem === "Caio", "a senha de uma pessoa com o nome de outra")
+    }
+
+    function test_senha_unica_saida() {
+        abrirSaida("deixar_de_ser_gerente")
+        verify(!achar("senhaDeOperadorNova") && !achar("senhaDeOperadorNova2"))
+        escrever("senhaDeQuemSai", "gerente-1")
+        clicar("confirmarSaida")
+        tryVerify(() => mandou(cmdDeixar).length === 1)
+        const d = mandou(cmdDeixar)[0].dados
+        compare([d.senha,d.senhaOperador,d.senhaOperador2], ["gerente-1",undefined,undefined])
+    }
+    function test_copias_anteriores_data() { return ["deixar_de_ser_gerente", "sair_da_loja"].map(t => ({tag:t})) }
+    function test_aviso_ao_repassar_data() { return modos.map(m => ({tag: m})) }
+    function test_aviso_ao_repassar(d) {
+        daLoja.tema = d.tag
+        Tema.tema = d.tag
+        tamanho(340, 480)
+        const j = vistas["sair, com permissoes"]()
+        assentar(j.contentItem, 120)
+        const miolo = todos(j.contentItem, i => i.conteudoDoMiolo !== undefined)[0]
+        const aviso = todos(miolo, i => typeof i.text === "string"
+                            && i.text.startsWith("Sua senha ainda pode abrir cópias anteriores.") && aVista(i))[0]
+        verify(!!aviso)
+        const y = aviso.mapToItem(miolo, 0, 0).y
+        verify(y >= -0.5 && y + aviso.height <= miolo.height + 0.5,
+               "Aviso fora da área visível ao abrir " + [y, aviso.height, miolo.height])
+        verify(comFoco() !== "confirmarSaida")
+    }
+    function test_copias_anteriores(d) {
+        abrirSaida(d.tag)
+        verify(le("Sua senha ainda pode abrir cópias anteriores. A mudança protege as próximas cópias em cada caixa que já recebeu o aviso."))
+        compare(mandou(cmdDeixar).length, 0)
+    }
     function test_deixar_de_ser_gerente() {
         const j = abrirSaida("deixar_de_ser_gerente")
-        verify(le("Você continua trabalhando na loja como operador. Para isso, crie agora a sua senha de operador."))
+        verify(le("Você continua como caixa com a mesma senha. Ela deixa de autorizar ações de gerente."))
         verify(!le("deixou preenchendo"), "quem continua na loja recupera os próprios rascunhos")
         clicar("confirmarSaida")
         compare(achar("senhaDeQuemSai").erro, "Digite a sua senha de gerente.")
+        const aceita = Sistema.nucleo.conta_deixar_de_ser_gerente
+        Sistema.nucleo.conta_deixar_de_ser_gerente = nao("senha", "Senha errada.")
         escrever("senhaDeQuemSai", "errada-1")
         clicar("confirmarSaida")
-        compare(achar("senhaDeOperadorNova").erro, "Crie a sua senha de operador.")
-        escrever("senhaDeOperadorNova", "operador-1")
-        escrever("senhaDeOperadorNova2", "operador-2")
-        clicar("confirmarSaida")
-        compare(achar("senhaDeOperadorNova2").erro, "As duas senhas não são iguais.")
-        compare(mandou(cmdDeixar).length, 0, "nada disso precisa do núcleo")
-        // Cada recusa do núcleo fica no campo dela, e só a senha recusada sai.
-        const aceita = Sistema.nucleo.conta_deixar_de_ser_gerente
-        escrever("senhaDeOperadorNova2", "operador-1")
-        Sistema.nucleo.conta_deixar_de_ser_gerente = nao("senha", "Senha errada.")
-        clicar("confirmarSaida")
         tryCompare(achar("senhaDeQuemSai"), "erro", "Senha errada.")
-        compare([achar("senhaDeQuemSai").texto, achar("senhaDeOperadorNova").texto, achar("senhaDeOperadorNova2").texto], ["", "operador-1", "operador-1"])
+        compare(achar("senhaDeQuemSai").texto, "")
         verify(achar("senhaDeQuemSai").entrada.activeFocus)
-        escrever("senhaDeQuemSai", "gerente-1")
-        Sistema.nucleo.conta_deixar_de_ser_gerente = nao("senhaOperador", "A senha de operador precisa ser diferente da sua senha de gerente.")
-        clicar("confirmarSaida")
-        tryCompare(achar("senhaDeOperadorNova"), "erro", "A senha de operador precisa ser diferente da sua senha de gerente.")
-        compare([achar("senhaDeQuemSai").texto, achar("senhaDeOperadorNova").texto, achar("senhaDeOperadorNova2").texto], ["gerente-1", "", ""])
         verify(j.opened)
-        escrever("senhaDeOperadorNova", "operador-1")
-        escrever("senhaDeOperadorNova2", "operador-1")
+        escrever("senhaDeQuemSai", "gerente-1")
         Sistema.nucleo.conta_deixar_de_ser_gerente = aceita
         clicar("confirmarSaida")
         tryVerify(() => naTela("TelaInicio") && !w.estado.usuario.gerente, 3000)
-        tryVerify(() => le("Você deixou de ser gerente. Continue como operador."), 2000)
-        compare(mandou(cmdDeixar).length, 3)
-        const d = mandou(cmdDeixar)[2].dados
-        compare([d.senha, d.senhaOperador, d.senhaOperador2, d.quemCuida], ["gerente-1", "operador-1", "operador-1", undefined])
+        conferirAviso("Você deixou de ser gerente. Continue como operador.", 2000, false)
+        compare(mandou(cmdDeixar).length, 2)
+        const d = mandou(cmdDeixar)[1].dados
+        compare([d.senha, d.senhaOperador, d.senhaOperador2, d.quemCuida], ["gerente-1", undefined, undefined, undefined])
         compare(new Set(mandou(cmdDeixar).map(m => m.dados.chaveOperacao)).size, 1, "a nova tentativa é a mesma operação")
         verify(!le("A tela mudou"))
     }
@@ -463,8 +515,8 @@ TestCase {
     function test_virou_o_ultimo_gerente_no_meio() {
         const j = abrirSaida("deixar_de_ser_gerente")
         escrever("senhaDeQuemSai", "gerente-1")
-        escrever("senhaDeOperadorNova", "operador-1")
-        escrever("senhaDeOperadorNova2", "operador-1")
+
+
         previa = novaPrevia({ultimoGerente: true, texto: txUltimo, gerentes: []})
         const aceita = Sistema.nucleo.conta_deixar_de_ser_gerente
         Sistema.nucleo.conta_deixar_de_ser_gerente = nao("quemCuida", txUltimo)
@@ -474,7 +526,7 @@ TestCase {
         Sistema.nucleo.conta_deixar_de_ser_gerente = aceita
         escolherCaio(j)
         clicar("continuarSaida")
-        compare([achar("senhaDeQuemSai").texto, achar("senhaDeOperadorNova").texto], ["gerente-1", "operador-1"])
+        compare(achar("senhaDeQuemSai").texto, "gerente-1")
         clicar("confirmarSaida")
         tryVerify(() => naTela("TelaInicio") && !w.estado.usuario.gerente, 3000)
         compare(mandou(cmdDeixar)[1].dados.quemCuida.usuario, "u3")
@@ -499,11 +551,14 @@ TestCase {
             tryVerify(() => !j.opened, 2000)
             return
         }
-        compare(achar("irAUsuarios").text, d.botao)
+        const destino = achar("irAUsuarios")
+        verify(destino !== null, "Falta o botão " + d.botao)
+        compare(destino.text, d.botao)
         clicar("irAUsuarios")
         tryVerify(() => naTela("TelaUsuarios") && !pilha().busy, 3000)
         compare(abertas().length, 0)
-        compare([pilha().currentItem.editando, pilha().currentItem.mostrarFicha], [null, d.novo])
+        // Sem pessoa nova a cadastrar, Usuários abre na ficha de quem entrou.
+        compare([pilha().currentItem.editando?.id, pilha().currentItem.mostrarFicha], [d.novo ? undefined : "u1", d.novo])
     }
     function test_pessoa_sem_senha_leva_a_ficha_dela() {
         const caio = pessoa("u3", "Caio", {semSenha: true})
@@ -523,10 +578,42 @@ TestCase {
         abrirSaida("deixar_de_ser_gerente")
         verify(le(txOutra), "a pessoa sabe antes de confirmar")
         escrever("senhaDeQuemSai", "gerente-1")
-        escrever("senhaDeOperadorNova", "operador-1")
-        escrever("senhaDeOperadorNova2", "operador-1")
+
+
         clicar("confirmarSaida")
-        tryVerify(() => abertas().length === 0 && le(txOutra), 3000)
+        conferirAviso(txOutra, 3000, true)
+        ficaAteOClique(txOutra)
+    }
+    // Os recados da entrada são pílulas do abismo.
+    function pilula(texto) {
+        let raiz = w.contentItem
+        while (raiz.parent) raiz = raiz.parent
+        return todos(raiz, i => i.objectName === "pilulaDoAviso" && !i.saindo && i.texto === texto)[0] || null
+    }
+    function clicarNaPilula(texto, rotulo) {
+        tryVerify(() => pilula(texto) !== null, 2000, "não está no abismo: " + texto)
+        passar(700)
+        const p = pilula(texto), b = rotulo ? todos(p, i => i.text === rotulo && i.clicked !== undefined && i.visible)[0] : p
+        verify(b, "a pílula não tem o botão " + rotulo)
+        mouseClick(b, rotulo ? b.width / 2 : 40, b.height / 2)
+        tryVerify(() => pilula(texto) === null, 2000)
+    }
+    // O recado comprido, com o alerta de segurança, não passa sozinho; quem saiu da loja também o lê, na entrada.
+    function ficaAteOClique(texto) {
+        const f = w.avisosDoAbismo
+        verify(f.vivas().some(c => f.dizer(c).texto === texto), "não está no abismo: " + texto)
+        f.andar(600000, f.vivas())
+        verify(f.vivas().some(c => f.dizer(c).texto === texto), "PASSOU_SOZINHO " + texto)
+    }
+    function test_sair_da_loja_com_outra_conta() {
+        previa = novaPrevia({outraConta: true, textoOutraConta: txOutra})
+        Sistema.nucleo.conta_sair_da_loja = () => { daLoja.usuario = null; return ok({outraConta: true, texto: txOutra}) }
+        abrirSaida("sair_da_loja")
+        escrever("senhaDeQuemSai", "gerente-1")
+        clicar("confirmarSaida")
+        tryVerify(() => naTela("TelaEntrar"), 3000)
+        conferirAviso(txOutra, 3000, true)
+        ficaAteOClique(txOutra)
     }
     // Já saiu da loja com a outra conta: continuar como operador não é possível, e a tela leva ao que é.
     function test_ja_saiu_com_a_outra_conta() {
@@ -548,21 +635,42 @@ TestCase {
         const com = achar("deixarPermissoesCom")
         compare([com.rotulo, com.indice, com.modelo], ["Deixar 5 permissões com", 0, ["Ninguém", "Bia"]])
         com.indice = 1
-        // As permissões ficam, a saída falha: a nova tentativa não deixa de novo.
+        // Uma gravação só: a recusa não deixa nada pela metade, a escolha continua, e a nova tentativa manda tudo de novo.
         const aceita = Sistema.nucleo.conta_sair_da_loja
         Sistema.nucleo.conta_sair_da_loja = nao(null, "Outra mudança chegou agora. Tente de novo.")
         escrever("senhaDeQuemSai", "gerente-1")
         clicar("confirmarSaida")
         tryVerify(() => achar("erroDaSaida"), 3000)
         compare(achar("erroDaSaida").text, "Outra mudança chegou agora. Tente de novo.")
-        compare(mandou("vagas_passar").map(m => [m.dados.para, m.dados.quantas, m.dados.senha]), [["cb", 5, "gerente-1"]])
-        verify(le("5 permissões de criar gerentes ficaram com Bia.") && !achar("deixarPermissoesCom"))
-        compare(j.feitoNela, true)
+        compare([achar("deixarPermissoesCom").indice, achar("senhaDeQuemSai").texto, j.feitoNela], [1, "gerente-1", false])
         Sistema.nucleo.conta_sair_da_loja = aceita
         clicar("confirmarSaida")
         tryVerify(() => naTela("TelaEntrar"), 3000)
-        compare([mandou("vagas_passar").length, mandou(cmdSair).length], [1, 2])
-        verify(ordem("vagas_passar", cmdSair))
+        const idas = mandou(cmdSair).map(m => m.dados)
+        compare(idas.map(d => d.deixar), [{para: "cb", quantas: 5}, {para: "cb", quantas: 5}])
+        compare(idas[0].chaveOperacao, idas[1].chaveOperacao, "é a mesma operação")
+        compare(mandou("vagas_passar").length, 0, "nada fora da saída")
+    }
+    // Quem ia ficar com elas, ou quantas são, mudou com a janelinha aberta: a tela lê de novo, e a pessoa confere antes.
+    function test_deixar_as_permissoes_mudou_no_meio_data() {
+        return [{tag: "são menos", campo: "quantas", muda: {permissoesParaDeixar: 2}, fica: 1, rotulo: "Deixar 2 permissões com"},
+                {tag: "a Bia saiu", campo: "para", muda: {permissoesParaDeixar: 5, gerentes: [{conta: "cd", nome: "Davi"}]}, fica: 0, rotulo: "Deixar 5 permissões com"},
+                {tag: "a Bia mudou de lugar", campo: "para", muda: {permissoesParaDeixar: 5, gerentes: [{conta: "cd", nome: "Davi"}, {conta: "cb", nome: "Bia"}]}, fica: 2,
+                 rotulo: "Deixar 5 permissões com"},
+                {tag: "não há mais", campo: "quantas", muda: {permissoesParaDeixar: 0}}]
+    }
+    function test_deixar_as_permissoes_mudou_no_meio(d) {
+        previa = novaPrevia({permissoesParaDeixar: 5})
+        const j = abrirSaida("sair_da_loja")
+        achar("deixarPermissoesCom").indice = 1
+        escrever("senhaDeQuemSai", "gerente-1")
+        Sistema.nucleo.conta_sair_da_loja = nao(d.campo, "Confira as permissões.")
+        previa = novaPrevia(d.muda)
+        clicar("confirmarSaida")
+        tryVerify(() => le("Confira as permissões."), 3000)
+        const com = achar("deixarPermissoesCom")
+        compare(com ? [com.rotulo, com.indice, com.erro] : null, d.rotulo ? [d.rotulo, d.fica, "Confira as permissões."] : null)
+        compare([j.opened, mandou(cmdSair).length, achar("senhaDeQuemSai").texto], [true, 1, "gerente-1"])
     }
     function test_ficar_com_as_permissoes_nao_passa_nada() {
         previa = novaPrevia({permissoesParaDeixar: 1})
@@ -571,7 +679,7 @@ TestCase {
         escrever("senhaDeQuemSai", "gerente-1")
         clicar("confirmarSaida")
         tryVerify(() => naTela("TelaEntrar"), 3000)
-        compare(mandou("vagas_passar").length, 0)
+        compare([mandou("vagas_passar").length, mandou(cmdSair)[0].dados.deixar], [0, undefined])
     }
 
     // ---- Um pedido só, e a espera à vista ----
@@ -633,8 +741,8 @@ TestCase {
         abrirSaida(d.tipo)
         escrever("senhaDeQuemSai", "gerente-1")
         if (d.tag === cmdDeixar) {
-            escrever("senhaDeOperadorNova", "operador-1")
-            escrever("senhaDeOperadorNova2", "operador-1")
+
+
         }
         clicar("confirmarSaida")
         tryVerify(() => !naTela("TelaDeProva"), 3000)
@@ -686,8 +794,8 @@ TestCase {
         escrever("senhaNovaDeQuemCuida2", segredos[1])
         clicar("continuarSaida")
         escrever("senhaDeQuemSai", segredos[2])
-        escrever("senhaDeOperadorNova", segredos[3])
-        escrever("senhaDeOperadorNova2", segredos[3])
+
+
         verify(ondeEsta(segredos[2]).length > 0, "a varredura não acha nem a senha que está no campo")
     }
     function test_as_senhas_somem_data() {
@@ -713,7 +821,8 @@ TestCase {
             compare(mandou(cmdDeixar).length, 1)
             verify(w.trocarPara("TelaInicio"))
             tryVerify(() => !j.opened, 2000)
-            tryVerify(() => le("Conferindo a senha…"), 2000, "o Rustinho continua ocupado, e a espera passa a ser a da janela")
+            // Com o vão aberto, a espera é desenhada na raiz da janela, por cima dele.
+            tryVerify(() => le("Conferindo a senha…") || textos(w.telaPartida.raiz).some(x => x.startsWith("Conferindo a senha…")), 2000, "o Rustinho continua ocupado, e a espera passa a ser a da janela")
             Sistema.soltar()
         }
         tryVerify(() => !j.opened && abertas().length === 0, 3000)
@@ -762,15 +871,17 @@ TestCase {
         entrar({gerente: false, saidaValeu: "Sua saída valeu: a loja já tem outro gerente. Agora você entra como operador."})
         tryVerify(() => le("Sua saída valeu: a loja já tem outro gerente. Agora você entra como operador."), 2000)
         compare(mandou("vagas_ofertas").length, 0, "as permissões são só de gerente")
-        clicar("Entendi")
-        tryVerify(() => abertas().length === 0, 2000)
+        const texto = "Sua saída valeu: a loja já tem outro gerente. Agora você entra como operador."
+        compare(abertas().length, 0, "RECADO_FORA_DO_ABISMO")
+        ficaAteOClique(texto)
+        clicarNaPilula(texto)
     }
     function test_a_saida_esperando_e_depois() {
         previa = novaPrevia({esperando: "deixar_de_ser_gerente", texto: txEsperando, ultimoGerente: true, gerentes: []})
         entrar({saidaEsperando: txEsperando})
         tryVerify(() => le(txEsperando), 2000)
-        clicar("Depois")
-        tryVerify(() => abertas().length === 0, 2000)
+        ficaAteOClique(txEsperando)
+        clicarNaPilula(txEsperando, "Depois")
         passar(200)
         compare([abertas().length, mandou("conta_saida_previa").length], [0, 0])
     }
@@ -778,14 +889,14 @@ TestCase {
         previa = novaPrevia({esperando: "deixar_de_ser_gerente", texto: txEsperando, ultimoGerente: true, gerentes: []})
         entrar({saidaEsperando: txEsperando})
         tryVerify(() => le(txEsperando), 2000)
-        clicar("Escolher agora")
+        clicarNaPilula(txEsperando, "Escolher agora")
         const j = janelinha()
         compare([j.tipo, j.passo], ["deixar_de_ser_gerente", 0])
         escolherCaio(j)
         clicar("continuarSaida")
         escrever("senhaDeQuemSai", "gerente-1")
-        escrever("senhaDeOperadorNova", "operador-1")
-        escrever("senhaDeOperadorNova2", "operador-1")
+
+
         clicar("confirmarSaida")
         tryVerify(() => mandou(cmdDeixar).length === 1 && naTela("TelaInicio") && abertas().length === 0, 3000)
     }
@@ -795,13 +906,12 @@ TestCase {
         tryVerify(() => { j = abertas().find(p => p.objectName === "janelaOfertas"); return !!j && j.opened }, 3000, "as permissões não apareceram")
         return j
     }
-    function test_um_recado_de_cada_vez() {
+    function test_os_recados_e_as_permissoes() {
         Sistema.nucleo.vagas_ofertas = ok(duasOfertas)
-        entrar({saidaEsperando: txEsperando})
-        tryVerify(() => le(txEsperando), 2000)
-        compare([abertas().length, le("quer deixar para você")], [1, false])
-        clicar("Depois")
+        entrar({saidaEsperando: txEsperando, codigoNaoValeu: "O código novo não valeu. Use o de antes."})
+        tryVerify(() => pilula(txEsperando) && pilula("O código novo não valeu. Use o de antes."), 2000)
         ofertas()
+        compare(abertas().length, 1)
         compare(achar("textoDaOferta").text, "Bia quer deixar para você 5 permissões de criar gerentes.")
     }
     function test_agora_nao_nao_gasta_nada_data() { return [{tag: "Agora não"}, {tag: "Esc"}, {tag: "seta"}] }
@@ -860,6 +970,7 @@ TestCase {
         passar(200)
         compare(abertas().length, 0)
         verify(!le("quer deixar para você"))
+        verify(!le(txEsperando), "o recado ficou para a próxima pessoa")
     }
 
     // ---- Usuários ----
@@ -934,6 +1045,9 @@ TestCase {
     function test_o_caixa_antigo_avisa() {
         const t = configuracoes()
         t.escolherSecao("caixas")
+        let abrir = null
+        tryVerify(() => { abrir = todos(t, i => i.text === "Versão dos caixas" && i.clicked !== undefined && aVista(i))[0]; return !!abrir }, 3000, "não há como abrir a versão dos caixas")
+        clicar(abrir)
         tryVerify(() => le("Na mesma versão."), 3000)
         compare(textos(t).filter(x => x === "Este computador está numa versão antiga. Atualize-o para que as saídas de gerente valham nele também.").length, 1, "só no caixa que precisa")
     }
@@ -965,8 +1079,10 @@ TestCase {
         },
         "permissoes para voce": () => { Sistema.nucleo.vagas_ofertas = ok([duasOfertas[0]]); entrar({}); return ofertas() },
         "aceitar permissoes": () => { Sistema.nucleo.vagas_ofertas = ok([duasOfertas[0]]); entrar({}); const j = ofertas(); clicar("aceitarOferta"); return j },
-        "saida esperando": () => { entrar({saidaEsperando: txEsperando}); tryVerify(() => abertas().length === 1, 2000); return abertas()[0] },
+        // Os recados da entrada são pílulas (test_recados_inteiros_na_pilula); a janelinha deles é a reserva.
+        "saida esperando": () => { w.abismoLigado = false; entrar({saidaEsperando: txEsperando}); tryVerify(() => abertas().length === 1, 2000); return abertas()[0] },
         "saida valeu": () => {
+            w.abismoLigado = false
             entrar({gerente: false, saidaValeu: "Sua saída valeu: a loja já tem outro gerente. Agora você entra como operador."})
             tryVerify(() => abertas().length === 1, 2000)
             return abertas()[0]
@@ -1037,6 +1153,27 @@ TestCase {
         assentar(j.contentItem, 80)
         compare(defeitos(j), [], "com a letra maior")
     }
+    // O recado mais comprido, com os dois botões, inteiro na pílula: na janela estreita e na larga, com a letra maior também.
+    function test_recados_inteiros_na_pilula_data() { return [{tag: "340", l: 340, a: 480}, {tag: "1366", l: 1366, a: 768}] }
+    function test_recados_inteiros_na_pilula(d) {
+        tamanho(d.l, d.a)
+        entrar({saidaEsperando: txEsperando})
+        tryVerify(() => pilula(txEsperando) !== null, 2000)
+        passar(700)
+        for (const vezes of [1, 1.4]) {
+            const p = pilula(txEsperando), letras = todos(p, i => typeof i.text === "string" && i.lineCount !== undefined && aVista(i))
+            for (const i of letras)
+                i.font.pixelSize = Math.round(i.font.pixelSize * vezes)
+            assentar(p, 80)
+            verify(letras.some(i => i.text === txEsperando), "FRASE_CORTADA")
+            for (const i of letras)
+                verify(!i.truncated && i.contentWidth <= i.width + 1 && i.contentHeight <= i.height + 1, "CORTADO: " + i.text + " x" + vezes)
+            const x = p.mapToItem(w.contentItem, 0, 0).x
+            verify(x >= 0 && x + p.width <= d.l + 0.5, "FORA_DA_JANELA")
+            for (const nome of ["Escolher agora", "Depois"])
+                verify(todos(p, i => i.text === nome && i.clicked !== undefined && aVista(i)).length === 1, "falta o botão " + nome)
+        }
+    }
     // O bloco e a lista de Usuários, na tela estreita e na larga.
     function test_minha_conta_na_tela_data() { return test_nada_cortado_data().filter(d => d.vista === "sair da loja") }
     function test_minha_conta_na_tela(d) {
@@ -1062,7 +1199,7 @@ TestCase {
     // O Tab passa por tudo o que se usa, em ordem, e o que tem o foco fica à vista. O botão que faz sair nunca nasce com o
     // foco.
     function test_teclado_data() {
-        return [{tag: "deixar", vista: "deixar de ser gerente", passa: ["senhaDeQuemSai", "senhaDeOperadorNova", "senhaDeOperadorNova2", "confirmarSaida"]},
+        return [{tag: "deixar", vista: "deixar de ser gerente", passa: ["senhaDeQuemSai", "confirmarSaida"]},
                 {tag: "sair", vista: "sair, com permissoes", passa: ["deixarPermissoesCom", "senhaDeQuemSai", "confirmarSaida"]},
                 {tag: "quem cuida", vista: "quem vai cuidar", passa: ["quemVaiCuidar", "senhaDeQuemCuida", "senhaNovaDeQuemCuida", "senhaNovaDeQuemCuida2", "continuarSaida"]},
                 {tag: "ofertas", vista: "aceitar permissoes", passa: ["senhaDeQuemAceita", "aceitarOferta", "agoraNao"]}]
@@ -1085,7 +1222,9 @@ TestCase {
                 const i = achar(nome), fundo = todos(w.Overlay.overlay, x => x.objectName === "fundoDaJanelinha" && aVista(x)).pop()
                 assentar(i, 40)
                 const foco = w.activeFocusItem, p = foco.mapToItem(fundo, 0, 0)
-                verify(p.y >= 0 && p.y + foco.height <= fundo.height + 1, "FORA_DA_VISTA: " + nome)
+                // A seta mora no canto do vão, em cima da janelinha (dono, 30/12/2026).
+                verify(foco.objectName === "setaDeRetorno" ? foco.mapToItem(null, 0, 0).y >= 0
+                       : p.y >= 0 && p.y + foco.height <= fundo.height + 1, "FORA_DA_VISTA: " + nome)
             }
             keyClick(Qt.Key_Tab)
             wait(10)
@@ -1104,7 +1243,7 @@ TestCase {
         keyClick(Qt.Key_Tab)
         for (const senha of ["caixa-do-caio", "nova-do-caio", "nova-do-caio"]) { digitar(senha); keyClick(Qt.Key_Return) }
         compare([j.passo, comFoco()], [1, "senhaDeQuemSai"])
-        for (const senha of ["gerente-1", "operador-1", "operador-1"]) { digitar(senha); keyClick(Qt.Key_Return) }
+        digitar("gerente-1"); keyClick(Qt.Key_Return)
         tryVerify(() => mandou(cmdDeixar).length === 1 && naTela("TelaInicio"), 3000)
         compare(mandou(cmdDeixar)[0].dados.quemCuida.senhaNova, "nova-do-caio")
     }

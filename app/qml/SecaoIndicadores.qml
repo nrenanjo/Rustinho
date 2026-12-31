@@ -5,33 +5,68 @@ import rustinho
 
 // Peças e vendedores: rankings separados por quantidade, receita, lucro e
 // margem (maior venda não é maior lucro) e o desempenho de cada vendedor.
-FocusScope {
+VistasPainel {
     id: secao
-    readonly property var janela: ApplicationWindow.window
+    areaDeLeitura: rolagem
+    readonly property var vistas: ["lucro", "vendedores", "semCusto"]
+    readonly property bool porVendedor: vista === "vendedores"
+    readonly property bool lucro: vista === "lucro"
+    readonly property int semCusto: r?.semCusto?.length || 0
+    readonly property var colunas: [
+        {titulo: "Vendedor"}, {titulo: "Vendas", largura: Tema.medida.alvo * 2, direita: true},
+        {titulo: "Receita líquida", largura: Tema.medida.linhaDupla * 2, direita: true},
+        {titulo: "Lucro bruto", largura: Tema.medida.linhaDupla * 2, direita: true},
+        {titulo: "Margem", largura: Tema.medida.campo * 2, direita: true}
+    ]
+    Accessible.name: porVendedor ? "Vendedores" : lucro ? "Lucro e margem por peça" : "Peças"
+    Accessible.role: Accessible.Pane
+    property bool falha: false
     property var filtro: ({ periodo: "mes", de: "", ate: "", vendedorId: "" })
     property var r: null
 
-    onFiltroChanged: carregar()
+    property var buscasDaTela: null
+    function retomarBuscas(memoria) {
+        buscasDaTela = memoria
+        if (memoria.mostrar(busca, "indicadores", filtro.periodo))
+            carregar()
+    }
+    onFiltroChanged: {
+        if (buscasDaTela) {
+            espera.stop()
+            buscasDaTela.mostrar(busca, "indicadores", filtro.periodo)
+        }
+        carregar()
+    }
 
     function carregar() {
         const x = Api.chamar("dre_indicadores", Object.assign({ busca: busca.texto }, filtro))
-        if (x.ok)
-            r = x.dados
-        else
-            janela.avisar(x.erro, "erro")
+        r = x.ok ? x.dados : null
+        falha = !x.ok
+        if (!x.ok)
+            ServicosDaTela.avisar(x.erro, "erro")
     }
-    function linhas(lista, campo, dinheiro) {
-        if (!lista || lista.length === 0)
-            return []
-        const num = t => parseFloat(String(t).replace(/\./g, "").replace(",", ".").replace("%", "")) || 0
-        const maior = Math.max(...lista.map(p => num(p[campo])))
-        return lista.map(p => ({
+    function linhas(lista, campo) {
+        return (lista || []).map(p => ({
             nome: p.nome,
-            detalhe: campo === "quantidade" ? "R$ " + p.receita : campo === "margem" ? "lucro R$ " + p.lucro : p.quantidade + " un.",
-            valor: campo === "quantidade" ? p.quantidade + " un." : p[campo],
-            parte: maior > 0 ? Math.max(0, num(p[campo])) / maior : 0,
+            produtoId: p.produtoId,
+            detalhe: campo === "quantidade" ? "R$ " + p.receita : campo === "margem" ? "lucro R$ " + p.lucro : p.quantidade + " " + (p.unidade || "un."),
+            valor: campo === "quantidade" ? p.quantidade + " " + (p.unidade || "un.") : p[campo],
+            parte: p.parte,
             percentual: ""
         }))
+    }
+
+    function abrirPeca(p) {
+        ServicosDaTela.abrir("TelaPeca", { produtoId: p.produtoId })
+    }
+    function verComissoes() {
+        ServicosDaTela.comGerente("financeiro", () =>
+            ServicosDaTela.abrir("TelaFinanceiro", { secao: "comissoes", comDestino: true }))
+    }
+    component Apoio: Nota {
+        Layout.fillWidth: true
+        font: Tema.letra.apoio
+        wrapMode: Text.Wrap
     }
 
     Timer { id: espera; interval: 250; onTriggered: secao.carregar() }
@@ -39,6 +74,7 @@ FocusScope {
     Flickable {
         ArrastoLista {}
         id: rolagem
+        SeguirFoco { rolagem: secao.areaDeLeitura }
         objectName: "rolagemDosIndicadores"
         anchors.fill: parent
         // T042: a barra de pesquisa fica no alto, à esquerda, da rolagem, e a
@@ -46,7 +82,7 @@ FocusScope {
         // rolagem começa antes, na margem vazia da tela (à esquerda) e no vão
         // até as pílulas (em cima); o corpo fica no mesmo lugar de antes.
         anchors.leftMargin: -Tema.buscaAlcance
-        anchors.topMargin: -12
+        anchors.topMargin: -Tema.e3
         clip: true
         // 016 T011 (revisão 16, caso D): a folga do fim é a de todas as telas (Tema.margem), não 24 fixo.
         contentHeight: corpo.y + corpo.implicitHeight + Tema.margem
@@ -58,12 +94,12 @@ FocusScope {
         ColumnLayout {
             id: corpo
             x: Tema.buscaAlcance
-            y: 12
-            width: rolagem.width - Tema.buscaAlcance - 14
-            spacing: 14
+            y: Tema.e3
+            width: rolagem.width - Tema.buscaAlcance - Tema.medida.entreNumeros
+            spacing: Tema.e3
 
             Linha {
-                spacing: 12
+                visible: !secao.porVendedor
                 Layout.fillWidth: true
                 Campo {
                     id: busca
@@ -74,20 +110,24 @@ FocusScope {
                     onEditado: espera.restart()
                 }
                 Nota {
-                    text: secao.r ? secao.r.periodo.rotulo : ""
-                    font.pixelSize: 14
+                    text: secao.r?.periodo?.rotulo || ""
+                    font: Tema.letra.apoio
                     Layout.alignment: Qt.AlignBottom
                 }
             }
-
+            DevolucoesRanking {
+                visible: !secao.porVendedor && devolucoes.length > 0
+                devolucoes: secao.r?.devolucoesPecas || []
+            }
             GridLayout {
+                visible: !secao.porVendedor && secao.vista !== "semCusto"
                 columns: Tema.fino ? 1 : 2
-                columnSpacing: 14
-                rowSpacing: 14
+                columnSpacing: Tema.medida.entreCartoes
+                rowSpacing: Tema.medida.entreCartoes
                 Layout.fillWidth: true
                 Repeater {
                     model: [
-                        { titulo: "Mais vendidas (quantidade)", lista: "porQuantidade", campo: "quantidade", dinheiro: false },
+                        { titulo: "Mais vendidas por quantidade", lista: "porQuantidade", campo: "quantidade", dinheiro: false },
                         { titulo: "Maior receita líquida", lista: "porReceita", campo: "receita", dinheiro: true },
                         { titulo: "Maior lucro bruto", lista: "porLucro", campo: "lucro", dinheiro: true },
                         { titulo: "Maior margem", lista: "porMargem", campo: "margem", dinheiro: false }
@@ -95,135 +135,160 @@ FocusScope {
                     delegate: Faixa {
                         id: ranking
                         required property var modelData
+                        required property int index
+                        visible: secao.lucro === (index >= 2)
                         titulo: modelData.titulo
-                        espacamento: 10
+                        espacamento: Tema.e2
                         Layout.fillWidth: true
+                        Layout.preferredWidth: 1
                         Layout.alignment: Qt.AlignTop
-                        Repeater {
-                            model: secao.r ? secao.linhas(secao.r[ranking.modelData.lista], ranking.modelData.campo) : []
-                            delegate: LinhaRanking {
-                                required property var modelData
-                                required property int index
-                                item: modelData
-                                posicao: index + 1
-                                indice: index
-                                dinheiro: ranking.modelData.dinheiro
-                                sensivel: ranking.modelData.campo === "margem"
-                            }
+                        RankingPainel {
+                            id: colocacao
+                            objectName: ranking.modelData.lista
+                            model: secao.linhas(secao.r?.[ranking.modelData.lista], ranking.modelData.campo)
+                            pecas: true
+                            numerar: true
+                            dinheiro: ranking.modelData.dinheiro
+                            sensivel: ranking.modelData.campo === "margem"
+                            onAbrir: p => secao.abrirPeca(p)
                         }
-                        Nota {
-                            visible: !!secao.r && secao.r[ranking.modelData.lista].length === 0
+                        Apoio {
+                            visible: !!secao.r && !colocacao.count
                             text: "Nada no período."
-                            font.pixelSize: 14
                         }
                     }
                 }
             }
-
             Faixa {
-                titulo: "Vendedores"
-                subtitulo: secao.r ? secao.r.criterioVendedor : ""
-                espacamento: 6
+                visible: secao.vista === "semCusto"
+                titulo: "Peças vendidas sem custo"
                 Layout.fillWidth: true
-                RowLayout {
-                    spacing: 8
-                    Layout.fillWidth: true
-                    Repeater {
-                        model: ["Vendedor", "Vendas", "Receita", "Ticket", "Descontos", "Lucro", "Margem", "Devolv.", "Cancel."]
-                        delegate: Rotulo {
-                            required property var modelData
-                            required property int index
-                            text: modelData
-                            horizontalAlignment: index === 0 ? Text.AlignLeft : Text.AlignRight
-                            Layout.fillWidth: index === 0
-                            Layout.preferredWidth: index === 0 ? 140 : index === 5 ? 120 : 96
-                        }
-                    }
+                RankingPainel {
+                    model: secao.linhas(secao.r?.semCusto, "quantidade")
+                    pecas: true
+                    dinheiro: false
+                    onAbrir: p => secao.abrirPeca(p)
                 }
-                Repeater {
-                    model: secao.r ? secao.r.vendedores : []
-                    delegate: Rectangle {
+                Apoio { visible: !secao.semCusto; text: "Nada no período." }
+            }
+            Linha {
+                visible: secao.lucro && secao.semCusto > 0
+                Layout.fillWidth: true
+                Apoio {
+                    text: secao.semCusto === 1 ? "1 peça vendida sem custo ficou de fora."
+                        : secao.semCusto + " peças vendidas sem custo ficaram de fora."
+                }
+                Botao {
+                    pequeno: true
+                    text: "Conferir"
+                    onClicked: secao.semCusto === 1 ? secao.abrirPeca(secao.r.semCusto[0]) : secao.mostrar("semCusto")
+                }
+            }
+            Linha {
+                visible: !secao.porVendedor
+                Layout.fillWidth: true
+                LinkAcao {
+                    visible: !secao.vista
+                    text: "Lucro e margem por peça"
+                    onClicked: secao.mostrar("lucro")
+                }
+                Item { Layout.fillWidth: true }
+                LinkAcao { text: "Vendedores"; onClicked: secao.mostrar("vendedores") }
+            }
+            Faixa {
+                visible: secao.porVendedor
+                titulo: "Vendedores"
+                espacamento: Tema.e2
+                Layout.fillWidth: true
+                Apoio { text: secao.r?.criterioVendedor || "" }
+                CabecalhoLista {
+                    visible: !vendedores.estreita
+                    colunasDaLista: secao.colunas
+                    Layout.fillWidth: true
+                }
+                ListaBase {
+                    id: vendedores
+                    objectName: "vendedoresDoPainel"
+                    readonly property bool estreita: Tema.estreito || width < Tema.medida.janelinhaMaxima
+                    model: secao.r?.vendedores || []
+                    footer: null
+                    implicitHeight: Math.min(contentHeight, Tema.medida.linhaDupla * 8)
+                    interactive: contentHeight > height
+                    Layout.fillWidth: true
+                    delegate: LinhaBase {
                         id: v
                         required property var modelData
                         required property int index
-                        Layout.fillWidth: true
+                        ordemDaLinha: index
+                        duasLinhas: true
+                        recebeTrave: !!modelData.id && secao.vendedores.some(u => u.id === modelData.id)
+                        onAbriuLinha: {
+                            secao.mudarFiltro({ vendedorId: modelData.id })
+                            secao.inicio()
+                        }
                         // Sem depender do olho: o modelo não muda ao mostrar/esconder (o Qt 6.4
                         // cai se um Repeater dentro de um layout é refeito no meio da arrumação).
-                        readonly property var colunas: [
-                            String(modelData.vendas),
-                            "R$ " + modelData.receita,
-                            modelData.ticket ? "R$ " + modelData.ticket : "—",
-                            "R$ " + modelData.descontos,
-                            modelData.lucro ? "R$ " + modelData.lucro + (modelData.semCusto ? " *" : "") : "—",
-                            modelData.margem ? modelData.margem : "—",
-                            modelData.devolucoes > 0 ? modelData.devolucoes + " · R$ " + modelData.devolucoesValor : "—",
-                            modelData.canceladas > 0 ? modelData.canceladas + " · R$ " + modelData.canceladasValor : "—"
+                        readonly property var valores: [
+                            String(modelData.vendas), "R$ " + modelData.receita,
+                            modelData.lucro ? "R$ " + modelData.lucro : "—", modelData.margem || "—"
                         ]
-                        // Faixas alternadas (V-6): no roxo, clara e escura com o texto invertido.
-                        readonly property bool par: (index + 1) % 2 === 0
-                        color: Tema.faixa(v.par)
-                        palette.window: Tema.superficie(color)
-                        radius: Tema.raioCampo
-                        implicitHeight: conteudoDaFaixa.implicitHeight + 8
-                        implicitWidth: conteudoDaFaixa.implicitWidth + 16
-                        RowLayout {
-                            id: conteudoDaFaixa
-                            x: 8
-                            y: 4
-                            width: v.width - 16
-                            spacing: 8
-                            Text {
-                                text: v.modelData.nome
-                                textFormat: Text.PlainText
-                                color: Tema.tintaDaFaixa(v.par)
-                                font.family: Tema.texto
-                                font.weight: Font.DemiBold
-                                font.pixelSize: 14
-                                elide: Text.ElideRight
+                        readonly property string detalhes: Tema.sigiloTexto([
+                            modelData.ticket && "média R$ " + modelData.ticket,
+                            modelData.descontos && "descontos R$ " + modelData.descontos,
+                            modelData.devolucoes > 0 && modelData.devolucoes + (modelData.devolucoes === 1 ? " devolução" : " devoluções") + " R$ " + modelData.devolucoesValor,
+                            modelData.canceladas > 0 && modelData.canceladas + (modelData.canceladas === 1 ? " cancelada" : " canceladas") + " R$ " + modelData.canceladasValor
+                        ].filter(Boolean).join(" · "))
+                        readonly property string resumo: [valores[0] + " vendas", "receita " + Tema.sigiloTexto(valores[1]),
+                            "lucro " + Tema.sigiloTexto(valores[2]), modelData.semCusto && "falta custo", "margem " + Tema.pct(valores[3])].filter(Boolean).join(" · ")
+                        nomeDaLinha: [modelData.nome, resumo, detalhes].join(", ")
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: Tema.e1
+                            RowLayout {
                                 Layout.fillWidth: true
-                                Layout.preferredWidth: 140
-                            }
-                            Repeater {
-                                model: v.colunas
-                                delegate: Text {
-                                    required property var modelData
-                                    required property int index
-                                    text: index === 5 && Tema.oculto && modelData !== "—" ? "••" : Tema.sigiloTexto(modelData)
+                                spacing: Tema.medida.vaoLinha
+                                Text {
+                                    text: v.modelData.nome
                                     textFormat: Text.PlainText
-                                    color: Tema.tintaDaFaixa(v.par)
-                                    font.family: Tema.texto
-                                    font.pixelSize: 13
-                                    horizontalAlignment: Text.AlignRight
-                                    elide: Text.ElideLeft
-                                    Layout.preferredWidth: index === 4 ? 120 : 96
+                                    color: v.corDoNome
+                                    font: v.letraDoNome
+                                    wrapMode: Text.Wrap
+                                    Layout.fillWidth: true
+                                }
+                                Repeater {
+                                    model: v.valores
+                                    delegate: Text {
+                                        required property int index
+                                        required property string modelData
+                                        visible: !vendedores.estreita
+                                        text: (index === 3 ? Tema.pct(modelData) : Tema.sigiloTexto(modelData))
+                                              + (index === 2 && v.modelData.semCusto ? "\nfalta custo" : "")
+                                        textFormat: Text.PlainText
+                                        color: v.corDoTexto
+                                        font: Tema.letra.corpo
+                                        horizontalAlignment: Text.AlignRight
+                                        wrapMode: Text.Wrap
+                                        Layout.preferredWidth: secao.colunas[index + 1].largura
+                                    }
                                 }
                             }
+                            Apoio { visible: vendedores.estreita; text: v.resumo; color: v.corDoTexto }
+                            Apoio { visible: !!text; text: v.detalhes; color: v.corDoApoio }
                         }
                     }
                 }
-                Nota {
-                    visible: !!secao.r && secao.r.vendedores.length === 0
-                    text: "Nenhuma venda no período."
-                    font.pixelSize: 14
-                }
-                Nota {
+                Apoio { visible: !!secao.r && !vendedores.count; text: "Nenhuma venda no período." }
+                Apoio {
                     readonly property bool ehAviso: true
                     ProtecaoAviso {}
-                    visible: !!secao.r && secao.r.vendedores.some(v => v.semCusto)
-                    text: "* lucro incompleto: há peça vendida sem custo no cadastro (a venda dela entra no lucro sem o custo)."
-                    font.pixelSize: 13
-                    Layout.fillWidth: true
+                    visible: !!secao.r?.vendedores?.some(v => v.semCusto)
+                    text: "Lucro incompleto. A venda entra no lucro sem o custo da peça. O lucro de verdade é menor."
                 }
+                LinkAcao { text: "Ver comissões"; onClicked: secao.verComissoes(); Layout.alignment: Qt.AlignRight }
             }
-
-            Nota {
-                text: secao.r ? secao.r.nota : ""
-                font.pixelSize: 13
-                Layout.fillWidth: true
-            }
+            Apoio { visible: !secao.porVendedor; text: secao.r?.nota || "" }
         }
     }
 
     Component.onCompleted: carregar()
-    Component.onDestruction: Api.chamar("gerente_encerrar")
 }

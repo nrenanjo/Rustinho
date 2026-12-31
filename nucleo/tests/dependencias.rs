@@ -763,6 +763,10 @@ struct Inclusao {
 
 #[derive(Debug, Default)]
 struct Analise {
+    /// Funções que estariam disponíveis ao compilar o aplicativo sem recursos de teste.
+    funcoes_do_programa: BTreeSet<String>,
+    /// Tipos, variantes e constantes citados fora dos trechos de teste.
+    nomes_com_maiuscula: BTreeSet<String>,
     refs: Vec<Referencia>,
     mods: Vec<Declaracao>,
     inclusoes: Vec<Inclusao>,
@@ -906,6 +910,12 @@ fn analisar_dentro(
         }
         let caminho: Vec<String> = base.iter().cloned().chain(blocos.iter().map(|b| b.0.clone())).collect();
         let teste = i < fim_teste || i < atributo_de_teste;
+        if !teste && t[i].tipo == Tipo::Nome && t[i].texto.starts_with(char::is_uppercase) {
+            a.nomes_com_maiuscula.insert(t[i].texto.clone());
+        }
+        if !teste && nome(&t, i, "fn") && t.get(i + 1).is_some_and(|x| x.tipo == Tipo::Nome) {
+            a.funcoes_do_programa.insert(t[i + 1].texto.clone());
+        }
         if simbolo(&t, i, "#") && (simbolo(&t, i + 1, "[") || (simbolo(&t, i + 1, "!") && simbolo(&t, i + 2, "["))) {
             let interno = simbolo(&t, i + 1, "!");
             let abre = if interno { i + 2 } else { i + 1 };
@@ -2527,6 +2537,124 @@ fn trava_ve_o_ciclo_que_passa_por_um_modulo_de_dentro() {
         assert!(problemas.is_empty(), "{textos:?} → {problemas:?}");
         assert!(em_ciclo.iter().any(|x| x.0 == "faixas"), "{textos:?} → {em_ciclo:?}");
     }
+}
+
+#[test]
+fn mor04_atalhos_exclusivos_de_teste_ficam_fora_do_programa() {
+    let src = raiz().join("nucleo/src");
+    let mut encontrados = Vec::new();
+    for (arquivo,atalhos) in [
+        ("servico/avisos.rs","minimizar"),
+        ("compras/reposicao.rs","lista_compra_html"),
+        ("compras/mod.rs","itens_sem_decisao_efetivos importar_xml"),
+        ("compras/importar.rs","resolver_pendencia contar_pendencias previa importar previa_com"),
+        ("integracoes/fiscal_porta.rs","ligar"),
+        ("catalogo/busca.rs","buscar_pagina"),
+        ("catalogo/faixas.rs","faixas"),
+        ("cadastros/usuarios.rs","criar alterar"),
+        ("cadastros/pessoas.rs","salvar"),
+        ("operacao/caixa.rs","movimentar"),
+        ("integracoes/backup.rs","fazer restaurar"),
+        ("troca/protocolo4.rs","trocar_senha_em"),
+        ("troca/protocolo4/anuncio.rs","montar montar_com"),
+        ("troca/protocolo4/acao.rs","conferir_gerente trocar_senha_e_codigo_para_o_programa aperto"),
+        ("troca/protocolo4/cofre.rs","carregar_ou_criar carregar_existente listar_convites_ativos carregar_existente_no_caminho caminho_identidade_se_existir"),
+        ("troca/protocolo4/contas.rs","calcular_com_novos"),
+        ("troca/protocolo4/guardado.rs","sem_os_recusados"),
+        ("troca/sync/referencias.rs","conferir_referencias"),
+    ] {
+        let fonte=std::fs::read_to_string(src.join(arquivo)).unwrap();
+        let base:Vec<_>=arquivo.trim_end_matches(".rs").split('/').filter(|s|*s!="mod").map(str::to_owned).collect();
+        let a=analisar(&fonte,arquivo,&base,false);
+        assert!(!a.funcoes_do_programa.is_empty(), "não foi possível ler {arquivo}");
+        for atalho in atalhos.split_whitespace() {
+            if a.funcoes_do_programa.contains(atalho) {
+                encontrados.push(format!("{arquivo}::{atalho}"));
+            }
+        }
+    }
+    assert!(encontrados.is_empty(), "atalhos no programa: {encontrados:#?}");
+}
+
+#[test]
+fn mor11_entrada_por_convite_sem_atalhos_de_senha_de_rede() {
+    let src = raiz().join("nucleo/src");
+    let mut sobras = Vec::new();
+    for (arquivo, vigente, antigos) in [
+        ("troca/loja.rs", "juntando", "comecar_juncao esquecer_recusa"),
+        ("troca/protocolo4.rs", "publica_troca", "segredo_comum trocar_senha_em"),
+        ("servico/requisitos.rs", "conferir", "PREFIXO"),
+    ] {
+        let fonte = std::fs::read_to_string(src.join(arquivo)).unwrap();
+        let base: Vec<_> = arquivo.trim_end_matches(".rs").split('/').map(str::to_owned).collect();
+        let a = analisar(&fonte, arquivo, &base, false);
+        assert!(a.funcoes_do_programa.contains(vigente), "faltou {vigente}");
+        for nome in antigos.split_whitespace() {
+            if a.funcoes_do_programa.contains(nome) || a.nomes_com_maiuscula.contains(nome) {
+                sobras.push(nome);
+            }
+        }
+    }
+    assert!(sobras.is_empty(), "sobras no programa: {sobras:?}");
+}
+
+#[test]
+fn dad12_leitores_dos_formatos_um_e_dois_ficam_fora_do_programa() {
+    let arquivo = "integracoes/backup.rs";
+    let fonte = std::fs::read_to_string(raiz().join("nucleo/src").join(arquivo)).unwrap();
+    let a = analisar(&fonte, arquivo, &["integracoes".into(), "backup".into()], false);
+    for vigente in ["desembrulhar", "conferir", "limite_do_banco", "limpar_chave_antiga"] {
+        assert!(a.funcoes_do_programa.contains(vigente), "faltou {vigente}");
+    }
+    let antigos: Vec<_> = ["limite_formato_antigo", "ler_formatos_um_e_dois"]
+        .into_iter()
+        .filter(|nome| a.funcoes_do_programa.contains(*nome))
+        .collect();
+    assert!(antigos.is_empty(), "rotinas antigas no programa: {antigos:?}");
+}
+
+#[test]
+fn tro20_tipos_e_constantes_de_ensaio_ficam_fora_do_programa() {
+    let src = raiz().join("nucleo/src/troca");
+    let mut encontrados = Vec::new();
+    for (arquivo, ensaio, vigente) in [
+        ("protocolo4.rs", "Aprovacao", "Retirada"),
+        ("protocolo4/acao.rs", "ContaGerente", "QualquerGerente"),
+        ("protocolo4/cofre.rs", "ConviteAtivo", "ConviteGerado"),
+        ("protocolo4/contas.rs", "MUDANCAS_RESERVADAS", "MUDANCAS_COMUNS"),
+    ] {
+        let fonte = std::fs::read_to_string(src.join(arquivo)).unwrap();
+        let base: Vec<_> = arquivo.trim_end_matches(".rs").split('/').map(str::to_owned).collect();
+        let a = analisar(&fonte, arquivo, &base, false);
+        assert!(a.nomes_com_maiuscula.contains(vigente), "{arquivo} perdeu {vigente}");
+        if a.nomes_com_maiuscula.contains(ensaio) {
+            encontrados.push(ensaio);
+        }
+    }
+    assert!(encontrados.is_empty(), "itens de ensaio no programa: {encontrados:?}");
+}
+
+/// Autor, computador e instante ficam no histórico da operação. A linha que viaja entre caixas
+/// não recebe esses dados descartáveis e não precisa pedir a hora para definir um código.
+#[test]
+fn pec13_assinaturas_do_catalogo_sem_argumentos_descartados() {
+    let mut divergencias = Vec::new();
+    for (arquivo, funcao, esperados) in [
+        ("produtos.rs", "juntar_cadastro", 3),
+        ("produtos.rs", "escolher_juncao", 3),
+        ("codigos.rs", "definir_codigo_interno", 5),
+    ] {
+        let fonte = std::fs::read_to_string(raiz().join("nucleo/src/catalogo").join(arquivo)).unwrap();
+        let t = tokens(&fonte, arquivo);
+        let par = pares(&t, arquivo);
+        let abre = (0..t.len()).find(|&i| nome(&t, i, "fn") && nome(&t, i + 1, funcao)).unwrap() + 2;
+        assert!(simbolo(&t, abre, "("));
+        let parametros = t[abre + 1..par[abre]].iter().filter(|p| p.texto == ":").count();
+        if parametros != esperados {
+            divergencias.push((funcao, parametros, esperados));
+        }
+    }
+    assert!(divergencias.is_empty(), "{divergencias:?}");
 }
 
 #[test]

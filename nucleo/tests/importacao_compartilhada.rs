@@ -37,7 +37,7 @@ const LOJA_CNPJ: &str = "11444777000161";
 const OUTRO_CNPJ: &str = "12345678000195";
 /// Emitente da nota de exemplo.
 const FORNECEDOR: &str = "11222333000181";
-const EXEMPLO: &str = include_str!("nfe_exemplo.xml");
+const EXEMPLO: &str = include_str!("pki/xml/r13_venda.xml");
 
 fn acervo_compras(arquivo: &str) -> String {
     let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pki/xml/acervo/exportacao/compras").join(arquivo);
@@ -176,6 +176,223 @@ fn r7_previa_so_vence_com_mudanca_de_pecas_pessoas_ou_codigos() {
     assert_eq!(r["ok"], true, "{r}");
 }
 
+#[test]
+fn r13_mesma_chave_valida_e_remessa_nas_duas_ordens() {
+    for remessa_antes in [true, false] {
+        let mut l = loja(&format!("r13-ordem-{remessa_antes}"), LOJA_CNPJ);
+        let arq = |tipo| Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/pki/xml/r13_{tipo}.xml"));
+        let mut arquivos = [arq("venda"), arq("remessa"), arq("remessa")];
+        if remessa_antes {
+            arquivos.reverse();
+        }
+        let p = l.ok("importar_previa", json!({ "arquivos": arquivos }));
+        assert_eq!(p["notasFornecedor"], 1);
+        assert_eq!(p["comprasNovas"], 1);
+        assert_eq!(p["comprasNaoServe"], 0);
+        assert_eq!(p["pecasFornecedorNovas"], 3);
+        assert_eq!(n(&l, "SELECT COUNT(*) FROM pessoa"), 0);
+        let r = l.ok(
+            "importar_cadastros",
+            json!({ "arquivos": arquivos, "fornecedores":true, "pecasFornecedor":true, "compras":true }),
+        );
+        assert_eq!(r["compras"], 1);
+        assert_eq!(r["pecas"], 3);
+        assert_eq!(n(&l, "SELECT COUNT(*) FROM compra_item WHERE cfop='6102'"), 3);
+        nada_no_estoque_nem_no_financeiro(&l);
+    }
+}
+
+#[test]
+fn r13_conserto_em_pacote_nao_altera_pendencia_nem_linha_de_venda() {
+    let mista = include_str!("pki/xml/r13_mista_exata.xml");
+    let remessa = include_str!("pki/xml/r13_remessa.xml");
+    for inversa in [false, true] {
+        let mut l = loja(&format!("r13-pacote-{inversa}"), LOJA_CNPJ);
+        let mut xmls = [mista, remessa];
+        if inversa {
+            xmls.reverse();
+        }
+        let pasta = pasta_com(&l, "lote", &[("a.xml", xmls[0]), ("b.xml", xmls[1])]);
+        let r = l.ok("compra_importar", json!({"caminho":pasta}));
+        assert_eq!(r["compras"].as_array().unwrap().len(), 1);
+        assert_eq!(r["pecasCadastradas"], 2);
+        let id = r["compras"][0]["id"].as_str().unwrap();
+        conferir_autorizacao(&mut l, id, "135260000000001");
+        assert_eq!(l.ok("compras_listar", json!({"texto":"", "filtro":"prontas"}))[0]["id"], id);
+        // O mesmo fornecedor, código e GTIN também aparecem numa peça comprada.
+        // Uma pendência anterior da linha para conserto continua intocada.
+        l.executar("INSERT INTO xml_pendencia_identificacao
+              (id, fornecedor_id, chave_nfe, codigo_fornecedor, codigo_compacto, descricao, descricao_compacta, gtin_comercial, motivo)
+              SELECT 'pendente-teste', c.fornecedor_id, c.chave, i.codigo_fornecedor, 'fag32206', i.descricao,
+                     'oleomotor5w30sintetico1l', i.gtin, 'gtin_ambiguo'
+              FROM compra_item i JOIN compra c ON c.id=i.compra_id WHERE i.cfop='6915'");
+        let original = |l: &Loja| {
+            assert_eq!(n(l, "SELECT COUNT(*) FROM xml_pendencia_identificacao p JOIN compra c ON p.chave_nfe=c.chave
+                    WHERE p.id='pendente-teste' AND p.situacao='pendente' AND p.produto_id IS NULL AND p.fornecedor_id=c.fornecedor_id
+                    AND p.codigo_compacto='fag32206' AND p.gtin_comercial='7891234567895' AND p.motivo='gtin_ambiguo'"), 1);
+            assert_eq!(
+                n(
+                    l,
+                    "SELECT COUNT(*) FROM compra_item WHERE cfop='6915' AND acao='ignorar'
+                    AND produto_id IS NULL AND fator=1000 AND gtin='7891234567895'"
+                ),
+                1
+            );
+        };
+        original(&l);
+        let c = l.ok("compra_abrir", json!({"id":id}));
+        let r = l.ok("compra_lancar", json!({"id":id,"itens":escolhas_atuais(&c),"gerarPagar":true}));
+        assert_eq!(r["resumo"]["itensEstoque"], 2);
+        assert_eq!(n(&l, "SELECT COUNT(*) FROM estoque_movimento"), 2);
+        assert_eq!(n(&l, "SELECT COUNT(*) FROM produto_fornecedor"), 2);
+        original(&l);
+        l.ok("compra_estornar", json!({"id":id, "motivo":"Conferência de teste"}));
+        original(&l);
+        assert_eq!(n(&l, "SELECT COUNT(*) FROM estoque_movimento"), 4);
+        assert_eq!(n(&l, "SELECT COUNT(*) FROM conta_pagar WHERE cancelado_em IS NULL"), 0);
+    }
+}
+
+#[test]
+fn r13_conserto_em_pecas_sem_criar_rascunho() {
+    let mut l = loja("r13-so-pecas", LOJA_CNPJ);
+    let pasta = pasta_com(&l, "lote", &[("mista.xml", include_str!("pki/xml/r13_mista.xml"))]);
+    let r = cadastrar(&mut l, &pasta, false);
+    assert_eq!(r["pecas"], 2);
+    assert_eq!(n(&l, "SELECT COUNT(*) FROM produto_fornecedor"), 2);
+    assert_eq!(n(&l, "SELECT COUNT(*) FROM compra"), 0);
+    assert_eq!(n(&l, "SELECT COUNT(*) FROM xml_pendencia_identificacao"), 0);
+    nada_no_estoque_nem_no_financeiro(&l);
+}
+
+#[test]
+fn r13_conserto_separado_nos_dois_caminhos_e_parcelas_originais_na_divida() {
+    for (caso, por_pecas, divergente) in
+        [("mista", true, true), ("mista", false, true), ("mista_exata", true, false), ("mista_exata", false, false)]
+    {
+        let mut l = loja(&format!("r13-{caso}-{por_pecas}"), LOJA_CNPJ);
+        l.usuario_caixa("Bia", SENHA_BIA);
+        let arq =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/pki/xml/r13_{caso}.xml")).display().to_string();
+        if por_pecas {
+            let p = l.ok("importar_previa", json!({"arquivos": [arq]}));
+            assert_eq!(p["pecasFornecedorNovas"], 2);
+            assert_eq!(p["comprasNovas"], 1);
+            let r = cadastrar(&mut l, &arq, true);
+            assert_eq!(r["pecas"], 2);
+        } else {
+            let r = l.ok("compra_importar", json!({"caminho": arq}));
+            assert_eq!(r["pecasCadastradas"], 2);
+        }
+        nada_no_estoque_nem_no_financeiro(&l);
+        for tabela in ["produto", "produto_fornecedor"] {
+            assert_eq!(n(&l, &format!("SELECT COUNT(*) FROM {tabela}")), 2);
+        }
+        assert_eq!(n(&l, "SELECT COUNT(*) FROM xml_pendencia_identificacao"), 0);
+        let id: String = l.conexao().query_row("SELECT id FROM compra", [], |x| x.get(0)).unwrap();
+        conferir_autorizacao(&mut l, &id, "135260000000001");
+        l.entrar("Bia", SENHA_BIA);
+        let c = l.ok("compra_abrir", json!({"id":id}));
+        assert_eq!(c["itens"].as_array().unwrap().len(), 3);
+        assert_eq!(c["itens"][2]["conserto"], true);
+        assert_eq!(c["itens"][2]["acao"], "ignorar");
+        assert!(c["itens"][2]["peca"].is_null());
+        assert_eq!(c["totalComprado"], "725,50");
+        assert_eq!(c["parcelasDivergentes"], divergente);
+        assert_eq!(c["diferencaParcelas"], if divergente { "370,00" } else { "" });
+        l.ok(
+            "compra_atualizar",
+            json!({"id":id, "itens":escolhas_atuais(&c), "freteExtra":"20,00", "gerarPagar":true}),
+        );
+        let reaberta = l.ok("compra_abrir", json!({"id":id}));
+        assert_eq!(reaberta["itens"][2]["conserto"], true);
+        assert_eq!(reaberta["totalComprado"], c["totalComprado"]);
+        assert_eq!(reaberta["diferencaParcelas"], c["diferencaParcelas"]);
+        assert_eq!(reaberta["freteExtra"], "20,00");
+        let mut adulteradas = escolhas_atuais(&c);
+        adulteradas[2]["acao"] = json!("nova");
+        for cmd in ["compra_atualizar", "compra_lancar"] {
+            assert!(l.erro(cmd, json!({"id":id, "itens":adulteradas})).contains("conserto"));
+        }
+        l.entrar("Ana", SENHA_ANA);
+        adulteradas[2]["acao"] = json!("ligar");
+        adulteradas[2]["produtoId"] = c["itens"][0]["peca"]["id"].clone();
+        for cmd in ["compra_atualizar", "compra_lancar"] {
+            assert!(l.erro(cmd, json!({"id":id, "itens":adulteradas})).contains("conserto"));
+        }
+        l.entrar("Bia", SENHA_BIA);
+        let pedido = json!({"id":id, "itens":escolhas_atuais(&c), "freteExtra":"20,00", "gerarPagar":true, "atualizarPrecos":false});
+        if divergente {
+            let negada = l.chamar("compra_lancar", pedido.clone());
+            assert_eq!(negada["campo"], "gerente", "{negada}");
+            nada_no_estoque_nem_no_financeiro(&l);
+            l.entrar("Ana", SENHA_ANA);
+        }
+        let r = l.ok("compra_lancar", pedido);
+        assert_eq!(r["resumo"]["itensEstoque"], 2);
+        assert_eq!(r["resumo"]["parcelasPagar"], 2);
+        assert_eq!(n(&l, "SELECT COUNT(*) FROM produto"), 2);
+        assert_eq!(n(&l, "SELECT SUM(valor) FROM conta_pagar"), if divergente { 109550 } else { 72550 });
+        for (i, vencimento) in [(1, "2026-11-07"), (2, "2026-12-07")] {
+            assert_eq!(
+                n(&l, &format!("SELECT valor FROM conta_pagar WHERE parcela={i} AND vencimento='{vencimento}'")),
+                if divergente { 54775 } else { 36275 }
+            );
+        }
+        assert_eq!(n(&l, "SELECT COUNT(*) FROM compra_item WHERE cfop='6915' AND produto_id IS NULL"), 1);
+        assert_eq!(l.ok("compra_abrir", json!({"id":id}))["itens"][2]["conserto"], true);
+        if !divergente {
+            l.entrar("Ana", SENHA_ANA);
+        }
+        let painel = l.ok("painel_fornecedores", json!({"dias":30}));
+        assert_eq!(painel["total"], "745,50", "Só a compra mais o frete à parte: {painel}");
+        assert_eq!(painel["itens"][0]["total"], "745,50");
+        assert_eq!(painel["itens"][0]["pecas"], 2);
+    }
+}
+
+#[test]
+fn r13_operacao_de_terceiro_sem_compra_nao_alimenta_cadastros_nem_compras() {
+    let mut l = loja("r13-operacao", LOJA_CNPJ);
+    for (arquivo, motivo) in [
+        ("sem_finalidade", "finalidade"),
+        ("entrada", "entrada"),
+        ("ajuste", "ajuste"),
+        ("sem_natureza", "natureza"),
+        ("remessa", "remessa"),
+        ("duas_naturezas", "repetid"),
+    ] {
+        let arq = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(if arquivo == "sem_finalidade" {
+                "tests/nfe_exemplo.xml".to_owned()
+            } else {
+                format!("tests/pki/xml/r13_{arquivo}.xml")
+            })
+            .display()
+            .to_string();
+        let p = l.ok("importar_previa", json!({ "arquivos": [arq] }));
+        for k in ["fornecedoresNovos", "pecasFornecedorNovas", "comprasNovas"] {
+            assert_eq!(p[k], 0, "{arquivo} {k}");
+        }
+        assert!(p["avisos"].to_string().to_lowercase().contains(motivo), "{arquivo}");
+        let r = cadastrar(&mut l, &arq, true);
+        assert_eq!(r["pecas"], 0);
+        assert_eq!(r["fornecedores"], 0);
+        let r = l.ok("compra_importar", json!({ "caminho": arq, "guardarEspera": true }));
+        assert!(r["compras"].as_array().unwrap().is_empty());
+        assert!(r["erros"].to_string().to_lowercase().contains(motivo), "{arquivo}");
+        for tabela in ["pessoa", "produto", "produto_fornecedor", "xml_pendencia_identificacao", "compra"] {
+            assert_eq!(n(&l, &format!("SELECT COUNT(*) FROM {tabela}")), 0, "{arquivo} {tabela}");
+        }
+        nada_no_estoque_nem_no_financeiro(&l);
+    }
+    // Uma nota válida pode usar a mesma chave das amostras recusadas.
+    let caminho = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pki/xml/r13_venda.xml");
+    let r = l.ok("compra_importar", json!({ "caminho": caminho }));
+    assert_eq!(r["compras"].as_array().unwrap().len(), 1);
+    nada_no_estoque_nem_no_financeiro(&l);
+}
+
 /// A prévia conta a nota de compra que vai para Compras (e a que já está lá), com a categoria do resumo.
 #[test]
 fn a_previa_de_pecas_conta_as_notas_de_compra() {
@@ -278,8 +495,22 @@ fn pecas_nao_leva_para_compras_a_nota_de_outro_cnpj() {
     let cat = p["categorias"].as_array().unwrap().iter().find(|x| x["codigo"] == "compra.nao_serve").cloned();
     assert_eq!(cat.map(|c| c["quantidade"].clone()), Some(json!(1)), "{p}");
     let r = cadastrar(&mut l, &pasta, true);
+    assert_eq!(r, json!({ "clientes": 0, "fornecedores": 0, "pecas": 0, "codigosLigados": 0 }), "{r}");
+    assert_eq!(n(&l, "SELECT COUNT(*) FROM pessoa"), 0);
+    assert_eq!(n(&l, "SELECT COUNT(*) FROM produto"), 0);
+    assert_eq!(n(&l, "SELECT COUNT(*) FROM compra"), 0);
+    // COM-12. Incluir os cadastros dessa nota exige nova prévia e confirmação.
+    let mut pedido = json!({"arquivos":[pasta],"fornecedores":true,"pecasFornecedor":true,
+                            "compras":true,"incluirOutroDestinatario":true});
+    let confirmada = l.ok("importar_previa", pedido.clone());
+    assert_ne!(confirmada["carimbo"], p["carimbo"]);
+    assert_eq!(confirmada["comprasNovas"], 0);
+    assert_eq!(confirmada["pecasFornecedorNovas"], 3);
+    pedido["carimbo"] = confirmada["carimbo"].clone();
+    let r = l.ok("importar_cadastros", pedido);
     assert_eq!(r, json!({ "clientes": 0, "fornecedores": 1, "pecas": 3, "codigosLigados": 0 }), "{r}");
     assert_eq!(n(&l, "SELECT COUNT(*) FROM compra"), 0);
+    nada_no_estoque_nem_no_financeiro(&l);
 }
 
 // ---------------------------------------------------------------------------

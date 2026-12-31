@@ -326,7 +326,7 @@ impl Desfeito {
             )),
             Chegada::ComOGerente => Some(format!(
                 "{fato} em outro computador, e isso ainda não entrou inteiro aqui. O gerente vê o que fazer em \
-                 Configurações › Caixas da loja, nas pendências da troca de dados."
+                 Configurações › Simultaneidade › Caixas, em Pendências da troca de dados."
             )),
             Chegada::NaoEntrou => {
                 Some(format!("{fato} em outro computador, mas isso não pôde entrar aqui. {por_la}"))
@@ -385,8 +385,8 @@ pub const TEXTO_ARQUIVAR_PECA: &str =
     "Arquivar esta pendência deixa de fora tudo o que esta mudança traz da peça, com os preços dela.";
 /// A peça arquivada cujos preços mudaram depois: a pendência que já existe diz onde eles estão.
 pub const TEXTO_PRECOS_COM_A_ARQUIVADA: &str =
-    "Depois disso, os preços desta peça mudaram em outro caixa. Eles ficaram guardados com ela: se o cadastro dela mudar \
-     lá, a peça entra aqui sozinha, com os preços de agora.";
+    "Os preços que mudaram depois ficaram guardados. Se alguém salvar a ficha em outro caixa, mesmo que só mude o \
+     preço, a peça pode voltar aqui. Confira os preços e o estoque quando ela voltar.";
 /// A peça arquivada que voltou, menos um preço dela (o que chegou estragado, por exemplo).
 pub const TEXTO_VOLTOU_SEM_UM_PRECO: &str =
     "Esta peça já voltou, mas um dos preços dela não pôde entrar aqui. Confira os preços na ficha dela, em Peças.";
@@ -415,10 +415,11 @@ pub const TEXTO_SE_O_RESTO_CHEGAR: &str =
 pub(super) enum Traz {
     /// Os preços de uma ou de muitas peças que a loja já tem.
     Precos,
-    /// Uma peça, com os preços dela: a ficha salva ou o cadastro pela nota.
+    /// A ficha de uma peça. Desfazer uma ligação da nota também pode mudar a ficha, sem trazer preços.
     Peca {
         nome: String,
         ja_existe: bool,
+        com_precos: bool,
     },
     /// Os códigos de uma peça que a loja já tem (o do fornecedor e os de barras), sem mexer nos preços.
     Codigos {
@@ -487,7 +488,14 @@ pub(super) fn o_que_traz(conn: &Connection, op: &str, total: i64) -> Resultado<T
     // Com duas peças (uma variação criada a partir de outra), a que importa é a nova.
     let peca = partes.iter().find(|(.., existe)| !existe).or(partes.first());
     if let Some((_, nome, existe)) = peca {
-        return Ok(Traz::Peca { nome: nome.clone(), ja_existe: *existe });
+        let com_precos = !*existe
+            || conn
+                .prepare_cached(
+                    "SELECT 1 FROM sync_pendencia INDEXED BY sync_pendencia_grupo
+                      WHERE operacao_id = ?1 AND grupo_total > 0 AND tabela = 'produto_preco' LIMIT 1",
+                )?
+                .exists([op])?;
+        return Ok(Traz::Peca { nome: nome.clone(), ja_existe: *existe, com_precos });
     }
     codigos_de_uma_peca(conn, op)
 }
@@ -582,9 +590,13 @@ fn nota_de_compra(conn: &Connection, op: &str) -> Resultado<Option<Traz>> {
     }))
 }
 
-/// O que mais dizer da peça que o gerente arquivou (`op`: a mudança em que ela veio, se veio com outras alterações): os
-/// preços dela mudaram depois, ou ela já voltou sem um deles.
-pub(super) fn da_peca_arquivada(conn: &Connection, id: &str, op: Option<&str>) -> Resultado<Option<&'static str>> {
+pub(super) enum AvisoDaPeca {
+    Guardada,
+    Voltou(&'static str),
+}
+
+/// A ficha ainda está guardada ou a peça voltou sem parte do que veio com ela.
+pub(super) fn da_peca_arquivada(conn: &Connection, id: &str, op: Option<&str>) -> Resultado<Option<AvisoDaPeca>> {
     let pecas: Vec<String> = match op {
         Some(op) => conn
             .prepare_cached(
@@ -608,23 +620,53 @@ pub(super) fn da_peca_arquivada(conn: &Connection, id: &str, op: Option<&str>) -
           WHERE NOT EXISTS (SELECT 1 FROM produto WHERE id = json_extract(?1, '$[0]'))
             AND NOT EXISTS (SELECT 1 FROM alteracao WHERE tabela = 'produto' AND chave = ?1) LIMIT 1",
     )?;
-    let mut faltou = conn.prepare_cached(
-        "SELECT 1 FROM sync_pendencia p INDEXED BY sync_pendencia_grupo
+    let mut faltam = conn.prepare_cached(
+        "SELECT COUNT(DISTINCT t.numero) FROM sync_pendencia p INDEXED BY sync_pendencia_grupo
            JOIN tabela_preco t ON p.chave = json_array(json_extract(?1, '$[0]'), t.numero)
           WHERE p.operacao_id = ?2 AND p.grupo_total > 0 AND p.tabela = 'produto_preco'
-            AND EXISTS (SELECT 1 FROM produto WHERE id = json_extract(?1, '$[0]'))
+            AND p.lado = 'recebida' AND p.operacao = 'gravar' AND p.estado = 'arquivada_manual'
             AND NOT EXISTS (SELECT 1 FROM produto_preco x
-                             WHERE x.produto_id = json_extract(?1, '$[0]') AND x.tabela = t.numero) LIMIT 1",
+                             WHERE x.produto_id = json_extract(?1, '$[0]') AND x.tabela = t.numero)",
     )?;
+    // Outro movimento pode até dar o mesmo saldo. Confira a entrada pelo id dela.
+    let mut estoque = conn.prepare_cached(
+        "SELECT 1 FROM sync_pendencia p INDEXED BY sync_pendencia_grupo
+          WHERE p.operacao_id = ?2 AND p.grupo_total > 0 AND p.tabela = 'estoque_movimento'
+            AND p.lado = 'recebida' AND p.operacao = 'gravar' AND p.estado = 'arquivada_manual'
+            AND CASE WHEN json_valid(p.dados) THEN json_extract(p.dados, '$.produto_id') END = json_extract(?1, '$[0]')
+            AND NOT EXISTS (SELECT 1 FROM estoque_movimento m
+                             WHERE m.id = CASE WHEN json_valid(p.chave) THEN json_extract(p.chave, '$[0]') END
+                               AND m.produto_id = json_extract(?1, '$[0]')) LIMIT 1",
+    )?;
+    // A ficha arquivada entrou com a volta. Se era de outra estrutura, procure a versão feita sobre a inclusão.
+    let mut voltou = conn.prepare_cached(
+        "SELECT 1 FROM sync_pendencia p INDEXED BY sync_pendencia_grupo
+          WHERE p.operacao_id = ?2 AND p.grupo_total > 0 AND p.lado = 'recebida' AND p.arquivada_motivo <> ''
+            AND p.tabela = 'produto' AND p.chave = ?1 AND p.operacao = 'gravar'
+            AND EXISTS (SELECT 1 FROM produto WHERE id = json_extract(?1, '$[0]'))
+            AND (p.estado = 'resolvida' OR (p.base IS NULL AND EXISTS (
+                SELECT 1 FROM alteracao a WHERE a.tabela = 'produto' AND a.chave = ?1 AND a.base = p.alteracao_id)))",
+    )?;
+    let mut aviso = None;
     for peca in pecas.iter().filter(|p| serde_json::from_str::<Vec<String>>(p).is_ok()) {
         if mudaram.exists([peca])? {
-            return Ok(Some(TEXTO_PRECOS_COM_A_ARQUIVADA));
+            aviso = Some(AvisoDaPeca::Guardada);
         }
-        if faltou.exists(params![peca, op])? {
-            return Ok(Some(TEXTO_VOLTOU_SEM_UM_PRECO));
+        if op.is_none() || !voltou.exists(params![peca, op])? {
+            continue;
         }
+        let n: i64 = faltam.query_row(params![peca, op], |l| l.get(0))?;
+        let texto = match (n, estoque.exists(params![peca, op])?) {
+            (0, false) => continue,
+            (1, false) => TEXTO_VOLTOU_SEM_UM_PRECO,
+            (_, false) => "Esta peça já voltou, mas faltam preços. Confira os preços na ficha dela, em Peças.",
+            (0, true) => "Esta peça já voltou, mas falta um movimento de estoque. Confira o estoque em Peças.",
+            (1, true) => "Esta peça já voltou, mas faltam um preço e um movimento de estoque. Confira os preços e o estoque em Peças.",
+            (_, true) => "Esta peça já voltou, mas faltam preços e um movimento de estoque. Confira os preços e o estoque em Peças.",
+        };
+        return Ok(Some(AvisoDaPeca::Voltou(texto)));
     }
-    Ok(None)
+    Ok(aviso)
 }
 
 impl Traz {
@@ -632,6 +674,7 @@ impl Traz {
     pub(super) fn nome(&self) -> &'static str {
         match self {
             Traz::Precos => MUDANCA_DE_PRECOS,
+            Traz::Peca { com_precos: false, .. } => "Cadastro de peça",
             Traz::Peca { .. } => PECA_E_PRECOS,
             Traz::Codigos { .. } => CODIGOS_DE_UMA_PECA,
             Traz::Compra { .. } => NOTA_DE_COMPRA,
@@ -656,7 +699,7 @@ impl Traz {
                 }
                 .to_string()
             }
-            Traz::Peca { nome, ja_existe } => {
+            Traz::Peca { nome, ja_existe, com_precos } => {
                 let nome = nome.trim();
                 let peca = if nome.is_empty() { "uma peça".to_string() } else { format!("a peça \"{nome}\"") };
                 let (como_ficou, o_que_fazer) = if *ja_existe {
@@ -670,7 +713,8 @@ impl Traz {
                         "cadastre-a em Peças, se for usar: assim ela não fica cadastrada duas vezes",
                     )
                 };
-                (format!("{peca}, com os preços dela,"), como_ficou, o_que_fazer)
+                let ela = if *com_precos { format!("{peca}, com os preços dela,") } else { peca };
+                (ela, como_ficou, o_que_fazer)
             }
             Traz::Codigos { nome } => {
                 let da_peca = match nome.trim() {

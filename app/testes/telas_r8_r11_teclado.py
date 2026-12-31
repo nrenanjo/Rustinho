@@ -10,8 +10,8 @@ A. Fechar o caixa:
 B. Pergunta de perigo ("Descartar alterações?" na ficha da peça): o Enter não confirma; a pergunta continua aberta.
 A2. Receber da venda: o Enter no valor não conclui; o foco vai ao "Concluir" (as outras formas estão vazias), e o
     Enter seguinte conclui: um Enter a mais por venda (M-N1 e M-N2 da revisão R2).
-C. Botões das linhas pelo teclado (Trocas › feitas): sem o mouse em cima, o Tab chega à linha e os botões dela
-   ("Desfazer") aparecem.
+C. Botões das linhas pelo teclado (Trocas › feitas): sem o mouse em cima, o Tab chega à linha, e o Enter abre
+   o detalhe com "Desfazer".
 A3. Por último: fechar o caixa de verdade pelo teclado (Tab até o botão da pergunta e Enter).
 
 Usa a loja de teste e o jeito de ler a tela de `telas_d09.py`.
@@ -29,6 +29,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from telas_d09 import TELA, Rustinho, conferir, montar_loja, simples, xdo  # noqa: E402
+import telas_d09 as base  # noqa: E402
 import tela_virtual  # noqa: E402
 
 
@@ -183,11 +184,13 @@ def main():
             for _ in range(40):
                 xdo("key", "Tab")
                 time.sleep(0.25)
-                if any(simples(t) == simples("Desfazer") for _, _, t in r.textos()):
-                    apareceu = True
+                if any(t == "TESTE_FOCO:alvoDaLinha" for _, _, t in r.textos()):
+                    xdo("key", "Return")
+                    tx = r.esperar_vao(lambda t: base.no_cartao_do_vao(t, "Desfazer"))
+                    apareceu = base.no_cartao_do_vao(tx, "Desfazer") and base.no_cartao_do_vao(tx, "Imprimir comprovante")
                     break
             foto = r.foto("-2")
-            print(("✔ " if apareceu else "✘ ") + "linhas: o Tab chega à linha e o Desfazer aparece, sem o mouse"
+            print(("✔ " if apareceu else "✘ ") + "linhas: o Tab chega à linha e o Enter mostra Desfazer no detalhe, sem o mouse"
                   + ("" if apareceu else f" (foto: {foto})"))
             tudo_certo &= apareceu
         finally:
@@ -195,7 +198,6 @@ def main():
 
         # ---- C2. Decisão 5 do proprietário (25/11/2026): as linhas de Cheques pelo teclado. Um cheque em carteira,
         # pelo núcleo; sem o mouse, o "Devolvido" da linha está escondido; o Tab chega à linha e ele aparece. ----
-        import telas_d09 as base
         ana = sqlite3.connect(os.path.join(pasta, "rustinho.db")).execute("SELECT id FROM usuario WHERE nome = 'Ana'").fetchone()[0]
         base._aux_nucleo.executar("estavel", "executar_por_fora", {"RUSTINHO_LOJA_TESTE": pasta, "RUSTINHO_SQL": (
             "INSERT INTO cheque (id, emitente, banco, numero, valor, bom_para, situacao, criado_em, criado_por, dispositivo)"
@@ -208,7 +210,14 @@ def main():
             time.sleep(2)
             xdo("mousemove", "1", "1")
             time.sleep(0.5)
-            escondido = not any(simples(t) == simples("Devolvido") for _, _, t in r.textos())
+            # Com espaço, a linha atual já mostra as ações. Na janela compacta elas seguem o foco.
+            visivel = any(t == "Devolvido" for _, _, t in r.textos())
+            print(("✔ " if visivel else "✘ ") + "cheques: a linha atual mostra Devolvido na janela larga")
+            tudo_certo &= visivel
+            xdo("search", "--onlyvisible", "--class", "rustinho", "windowsize", "%1", "800", "600")
+            time.sleep(1)
+            tx = r.textos()
+            escondido = tem(tx, "Emitente R11") and not any(t == "Devolvido" for _, _, t in tx)
             print(("✔ " if escondido else "✘ ") + "cheques: sem o mouse em cima, o Devolvido da linha está escondido"
                   + ("" if escondido else f" (foto: {r.foto('-1')})"))
             tudo_certo &= escondido
@@ -238,39 +247,37 @@ def main():
             r.entrar("Ana")
             time.sleep(2)
             xdo("mousemove", "1", "1")
-            # O Tab passa pela primeira linha e chega à segunda: ela vira a destacada (o Enter e as setas seguem o foco).
-            linhas_vistas = []
+            # Só a linha atual entra no Tab. A trave indica qual compra vai abrir com Enter.
+            def na_compra(t, indice):
+                linhas = sorted(base.geos_de(t, "linhaCompra"), key=lambda ret: ret[1])
+                trave = base.geos_de(t, "traveDaLista")
+                return (any(tx == "TESTE_FOCO:alvoDaLinha" for _, _, tx in t)
+                        and len(linhas) == 2 and len(trave) == 1 and trave[0][1::2] == linhas[indice][1::2])
+
             for _ in range(60):
                 xdo("key", "Tab")
                 time.sleep(0.25)
-                foco = [t.split(":", 1)[1] for _, _, t in r.textos() if t.startswith("TESTE_FOCO_LINHA:")]
-                foco = foco[0] if foco else ""
-                if foco and (not linhas_vistas or linhas_vistas[-1] != foco):
-                    linhas_vistas.append(foco)
-                if len({f.split(":")[0] for f in linhas_vistas}) >= 2:
+                if na_compra(r.textos(), 0):
                     break
-            segunda = [f for f in linhas_vistas if not f.startswith("0:")]
-            acompanha = bool(segunda) and segunda[0].endswith(":atual")
-            print(("✔ " if acompanha else "✘ ") + "compras: o Tab chega à segunda linha e ela vira a destacada"
-                  + ("" if acompanha else f" (vistas: {linhas_vistas}; foto: {r.foto('-b4')})"))
+            primeira = na_compra(r.textos(), 0)
+            xdo("key", "Down")
+            time.sleep(0.4)
+            acompanha = primeira and na_compra(r.textos(), 1)
+            print(("✔ " if acompanha else "✘ ") + "compras: Tab chega à primeira e a seta destaca a segunda"
+                  + ("" if acompanha else f" (foto: {r.foto('-b4')})"))
             tudo_certo &= acompanha
-            # Volta para a primeira linha (Shift+Tab até ela) para o Enter abrir a nota, como antes.
-            na_linha = False
-            for _ in range(20):
-                if any(t == "TESTE_FOCO:linhaCompra" for _, _, t in r.textos()) \
-                        and any(t == "TESTE_FOCO_LINHA:0:atual" for _, _, t in r.textos()):
-                    na_linha = True
-                    break
-                xdo("key", "shift+Tab")
-                time.sleep(0.25)
-            print(("✔ " if na_linha else "✘ ") + "compras: o Tab chega à linha da compra"
+            xdo("key", "Up")
+            time.sleep(0.4)
+            na_linha = na_compra(r.textos(), 0)
+            print(("✔ " if na_linha else "✘ ") + "compras: a seta volta à primeira compra"
                   + ("" if na_linha else f" (foto: {r.foto('-0')})"))
             tudo_certo &= na_linha
-            xdo("key", "Return")
+            if na_linha:
+                xdo("key", "Return")
             time.sleep(1.5)
             tx = r.textos()
             abriu = na_linha and any(t.startswith("TESTE_PILHA:") and t != "TESTE_PILHA:1" for _, _, t in tx) \
-                and any(t.startswith("NF ") and "·" in t and y < 200 for _, y, t in tx)
+                and any(t.startswith("NF 12345 ·") and y < 200 for _, y, t in tx)
             print(("✔ " if abriu else "✘ ") + "compras: o Tab chega à compra e o Enter abre a nota, sem o mouse"
                   + ("" if abriu else f" (foto: {r.foto('-1')})"))
             tudo_certo &= abriu

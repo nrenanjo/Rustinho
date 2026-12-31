@@ -83,11 +83,12 @@ const MAX_MEMBROS: usize = limites::MAX_MEMBROS;
 struct Orcamento {
     bytes: u64,
     membros: usize,
+    avisos: usize,
 }
 
 impl Orcamento {
     fn novo() -> Orcamento {
-        Orcamento { bytes: MAX_TOTAL, membros: MAX_MEMBROS }
+        Orcamento { bytes: MAX_TOTAL, membros: MAX_MEMBROS, avisos: 0 }
     }
     /// Conta mais um item; false = acabou o limite.
     fn membro(&mut self) -> bool {
@@ -197,27 +198,47 @@ fn nome_curto(p: &Path) -> String {
 /// uma pasta só entra até o limite, e o total de itens olhados (pastas,
 /// fotos, qualquer coisa) também tem teto. Devolve false se cortou. `fundo`
 /// fica verdadeiro se alguma subpasta passou de 6 níveis e não foi olhada (T087).
-fn juntar(caminho: &Path, lista: &mut Vec<PathBuf>, profundidade: u32, olhar: &mut usize, fundo: &mut bool) -> bool {
+fn juntar(
+    caminho: &Path,
+    lista: &mut Vec<PathBuf>,
+    profundidade: u32,
+    olhar: &mut usize,
+    fundo: &mut bool,
+    fila: bool,
+) -> Resultado<bool> {
     if lista.len() >= MAX_ARQUIVOS || *olhar == 0 {
-        return false;
+        return Ok(false);
     }
     *olhar -= 1;
     if caminho.is_dir() {
         if profundidade > 6 {
             *fundo = true;
-            return true;
+            return Ok(true);
         }
-        let Ok(dir) = std::fs::read_dir(caminho) else { return true };
+        let dir = match std::fs::read_dir(caminho) {
+            Ok(dir) => dir,
+            Err(_) if fila => return Err(falha_na_leitura(caminho)),
+            Err(_) => return Ok(true),
+        };
         let mut filhos = Vec::new();
         let mut inteiro = true;
-        for e in dir.filter_map(|e| e.ok()) {
+        for item in dir {
+            let e = match item {
+                Ok(e) => e,
+                Err(_) if fila => return Err(falha_na_leitura(caminho)),
+                Err(_) => continue,
+            };
             if *olhar == 0 || filhos.len() >= MAX_ARQUIVOS {
                 inteiro = false;
                 break;
             }
             let p = e.path();
             // Só guarda o que interessa: subpastas e XML/ZIP/RAR.
-            if e.file_type().map(|t| t.is_dir()).unwrap_or(false) || aceito(&nome_curto(&p)) {
+            let tipo = e.file_type();
+            if fila && tipo.is_err() {
+                return Err(falha_na_leitura(&p));
+            }
+            if tipo.is_ok_and(|t| t.is_dir()) || aceito(&nome_curto(&p)) {
                 filhos.push(p);
             } else {
                 *olhar -= 1;
@@ -225,15 +246,19 @@ fn juntar(caminho: &Path, lista: &mut Vec<PathBuf>, profundidade: u32, olhar: &m
         }
         filhos.sort();
         for f in filhos {
-            inteiro &= juntar(&f, lista, profundidade + 1, olhar, fundo);
+            inteiro &= juntar(&f, lista, profundidade + 1, olhar, fundo, fila)?;
         }
-        inteiro
+        Ok(inteiro)
     } else {
         if aceito(&nome_curto(caminho)) {
             lista.push(caminho.to_path_buf());
         }
-        true
+        Ok(true)
     }
+}
+
+fn falha_na_leitura(caminho: &Path) -> Erro {
+    Erro::validacao(format!("Não consegui ler {}. Confira o acesso e tente de novo.", nome_curto(caminho)))
 }
 
 /// Windows-1252 nos bytes 0x80 a 0x9F (fora isso, é o Latin-1). Os cinco
@@ -569,6 +594,8 @@ pub struct Xml {
     pub nome: String,
     pub texto: String,
     pub erro: String,
+    /// A leitura do lote foi parcial. Este aviso não representa um arquivo.
+    pub corte: bool,
     /// 024 T006: o arquivo do disco em que ele está (o pacote, se estiver dentro de um), escrito como o [`xmls`] o lê.
     pub caminho: String,
 }
@@ -577,14 +604,28 @@ fn ruim(nome: String, erro: &str) -> Xml {
     Xml { nome, erro: erro.into(), ..Xml::default() }
 }
 
+impl Orcamento {
+    fn aviso_de_corte(&mut self, nome: String, erro: &str) -> Xml {
+        self.avisos += 1;
+        Xml { corte: true, ..ruim(nome, erro) }
+    }
+}
+
 /// Todos os XMLs dos arquivos e pastas escolhidos, abrindo .zip e .rar
 /// (inclusive .zip dentro de .zip, um nível).
 pub fn xmls(entradas: &[String]) -> Resultado<Vec<Xml>> {
-    xmls_com(entradas, Orcamento::novo(), MAX_MEMBROS)
+    xmls_com(entradas, Orcamento::novo(), MAX_MEMBROS, false)
 }
 
-fn xmls_com(entradas: &[String], mut orc: Orcamento, mut olhar: usize) -> Resultado<Vec<Xml>> {
+/// Uma falha de acesso não conclui a seleção guardada. A pessoa pode repetir
+/// a leitura quando a pasta ou o arquivo voltarem a abrir.
+pub(crate) fn xmls_da_fila(entradas: &[String]) -> Resultado<Vec<Xml>> {
+    xmls_com(entradas, Orcamento::novo(), MAX_MEMBROS, true)
+}
+
+fn xmls_com(entradas: &[String], mut orc: Orcamento, mut olhar: usize, fila: bool) -> Resultado<Vec<Xml>> {
     let mut lista = Vec::new();
+    let mut saida = Vec::new();
     let mut inteiro = true;
     let mut fundo = false;
     for e in entradas {
@@ -593,20 +634,23 @@ fn xmls_com(entradas: &[String], mut orc: Orcamento, mut olhar: usize) -> Result
             return Err(Erro::validacao(format!("Não achei {}.", p.display())));
         }
         if p.is_file() && !aceito(&nome_curto(&p)) {
+            if fila {
+                saida.push(ruim(nome_curto(&p), "não é XML, ZIP nem RAR."));
+                continue;
+            }
             return Err(Erro::validacao(format!("{} não é XML, ZIP nem RAR.", nome_curto(&p))));
         }
-        inteiro &= juntar(&p, &mut lista, 0, &mut olhar, &mut fundo);
+        inteiro &= juntar(&p, &mut lista, 0, &mut olhar, &mut fundo, fila)?;
     }
-    let mut saida = Vec::new();
     // T087 (OPUS-C-10): a subpasta funda demais não some em silêncio.
     if fundo {
-        saida.push(ruim(
+        saida.push(orc.aviso_de_corte(
             "pasta".into(),
             "há subpastas com mais de 6 níveis, e os arquivos delas não foram olhados. Escolha a pasta de dentro",
         ));
     }
     if !inteiro {
-        saida.push(ruim(
+        saida.push(orc.aviso_de_corte(
             "pasta".into(),
             &format!("arquivos demais; só os primeiros {} foram olhados. Escolha menos arquivos", lista.len()),
         ));
@@ -614,7 +658,14 @@ fn xmls_com(entradas: &[String], mut orc: Orcamento, mut olhar: usize) -> Result
     for p in lista {
         let antes = saida.len();
         let nome = nome_curto(&p);
-        let Ok(meta) = std::fs::metadata(&p) else { continue };
+        if limite_de_arquivos(orc.avisos, &mut saida, &nome) {
+            break;
+        }
+        let meta = match std::fs::metadata(&p) {
+            Ok(meta) => meta,
+            Err(_) if fila => return Err(falha_na_leitura(&p)),
+            Err(_) => continue,
+        };
         match extensao(&p).as_str() {
             "xml" => {
                 if meta.len() > MAX_TAMANHO {
@@ -623,7 +674,7 @@ fn xmls_com(entradas: &[String], mut orc: Orcamento, mut olhar: usize) -> Result
                 }
                 // R-03: XML solto também conta no limite total.
                 if !orc.gastar(meta.len()) {
-                    saida.push(ruim(nome, &passou_do_total()));
+                    saida.push(orc.aviso_de_corte(nome, &passou_do_total()));
                     break;
                 }
                 // Lê no máximo o limite (o arquivo pode crescer depois de olhado).
@@ -631,24 +682,45 @@ fn xmls_com(entradas: &[String], mut orc: Orcamento, mut olhar: usize) -> Result
                 match lido {
                     Ok(Some(b)) => saida.push(Xml { nome, texto: texto_do_xml(&b), ..Xml::default() }),
                     Ok(None) => saida.push(ruim(nome, "grande demais para ser uma nota")),
+                    Err(_) if fila => return Err(falha_na_leitura(&p)),
                     Err(e) => saida.push(ruim(nome, &format!("não abriu ({e})"))),
                 }
             }
             "zip" | "rar" if meta.len() > MAX_PACOTE => saida.push(ruim(nome, "pacote grande demais")),
             "zip" => match std::fs::File::open(&p) {
                 Ok(f) => de_zip(&nome, std::io::BufReader::new(f), &mut saida, true, &mut orc),
+                Err(_) if fila => return Err(falha_na_leitura(&p)),
                 Err(e) => saida.push(ruim(nome, &format!("não abriu ({e})"))),
             },
-            "rar" => de_rar(&nome, &p, &mut saida, &mut orc),
+            "rar" => {
+                if fila && std::fs::File::open(&p).is_err() {
+                    return Err(falha_na_leitura(&p));
+                }
+                de_rar(&nome, &p, &mut saida, &mut orc)
+            }
             _ => {}
         }
         let caminho = p.display().to_string().replace('%', "%25");
         saida[antes..].iter_mut().for_each(|x| x.caminho.clone_from(&caminho));
-        if saida.len() >= MAX_ARQUIVOS {
-            break;
-        }
     }
     Ok(saida)
+}
+
+// Só há corte quando ainda falta examinar uma entrada. Um único aviso
+// acompanha a seleção, mesmo ao sair de um pacote dentro de outro.
+fn limite_de_arquivos(avisos: usize, saida: &mut Vec<Xml>, nome: &str) -> bool {
+    // Os avisos de pastas e pacotes não ocupam vagas. O aviso final,
+    // registrado uma única vez, sinaliza o fim inclusive aos pacotes externos.
+    let arquivos = saida.len() - avisos;
+    if arquivos == MAX_ARQUIVOS {
+        saida.push(Xml {
+            nome: nome.into(),
+            erro: format!("limite de {MAX_ARQUIVOS} arquivos atingido. Confira o restante em outro lote."),
+            corte: true,
+            ..Default::default()
+        });
+    }
+    arquivos >= MAX_ARQUIVOS
 }
 
 fn passou_do_total() -> String {
@@ -667,22 +739,34 @@ fn de_zip<R: Read + std::io::Seek>(
         return;
     };
     for i in 0..zip.len() {
-        if saida.len() >= MAX_ARQUIVOS {
+        if limite_de_arquivos(orc.avisos, saida, pacote) {
             return;
         }
         if !orc.membro() {
-            saida.push(ruim(pacote.into(), "arquivos demais dentro dos pacotes"));
+            saida.push(orc.aviso_de_corte(pacote.into(), "arquivos demais dentro dos pacotes"));
             return;
         }
-        let Ok(mut f) = zip.by_index(i) else { continue };
-        if !f.is_file() {
+        let Some(Ok(caminho)) = zip.name_for_index(i) else {
+            saida.push(ruim(format!("{pacote} › arquivo {}", i + 1), "não consegui ler o nome no ZIP"));
             continue;
-        }
-        // zip 9: o nome pode não ser lido (fica de fora, como uma entrada estragada).
-        let Ok(nome_no_zip) = f.name() else { continue };
-        let interno = nome_no_zip.rsplit('/').next().unwrap_or_default().to_string();
-        let baixo = interno.to_lowercase();
+        };
+        let interno = caminho.rsplit(['/', '\\']).next().unwrap_or_default();
         let nome = format!("{pacote} › {interno}");
+        let baixo = interno.to_lowercase();
+        let mut f = match zip.by_index(i) {
+            Ok(f) if f.is_file() => f,
+            Ok(_) => continue,
+            Err(e) => {
+                use zip::result::ZipError;
+                let motivo = if matches!(e, ZipError::UnsupportedArchive(ZipError::PASSWORD_REQUIRED)) {
+                    "o arquivo pede senha. Abra o pacote e selecione o XML separado."
+                } else {
+                    "não consegui abrir este arquivo do ZIP"
+                };
+                saida.push(ruim(nome, motivo));
+                continue;
+            }
+        };
         let limite = if baixo.ends_with(".xml") {
             MAX_TAMANHO
         } else if entrar_em_zip && baixo.ends_with(".zip") {
@@ -699,13 +783,17 @@ fn de_zip<R: Read + std::io::Seek>(
             continue;
         };
         if !orc.gastar(b.len() as u64) {
-            saida.push(ruim(pacote.into(), &passou_do_total()));
+            saida.push(orc.aviso_de_corte(pacote.into(), &passou_do_total()));
             return;
         }
         if baixo.ends_with(".xml") {
             saida.push(Xml { nome, texto: texto_do_xml(&b), ..Xml::default() });
         } else {
+            let antes = saida.len();
             de_zip(&nome, std::io::Cursor::new(b), saida, false, orc);
+            if saida.len() > antes && saida.last().is_some_and(|x| x.corte) {
+                return;
+            }
         }
     }
 }
@@ -724,11 +812,11 @@ fn de_rar(pacote: &str, caminho: &Path, saida: &mut Vec<Xml>, orc: &mut Orcament
         .map(|(i, m)| (i, m.meta.name_lossy(), m.meta.is_directory, m.meta.unpacked_size))
         .collect();
     for (i, nome_interno, pasta, tamanho) in membros {
-        if saida.len() >= MAX_ARQUIVOS {
+        if limite_de_arquivos(orc.avisos, saida, pacote) {
             return;
         }
         if !orc.membro() {
-            saida.push(ruim(pacote.into(), "arquivos demais dentro dos pacotes"));
+            saida.push(orc.aviso_de_corte(pacote.into(), "arquivos demais dentro dos pacotes"));
             return;
         }
         if pasta {
@@ -745,7 +833,7 @@ fn de_rar(pacote: &str, caminho: &Path, saida: &mut Vec<Xml>, orc: &mut Orcament
             continue;
         }
         if !orc.gastar(tamanho) {
-            saida.push(ruim(pacote.into(), &passou_do_total()));
+            saida.push(orc.aviso_de_corte(pacote.into(), &passou_do_total()));
             return;
         }
         let mut opcoes = rars::ArchiveReadOptions::new();
@@ -817,16 +905,75 @@ mod testes {
     }
 
     #[test]
+    fn com10_zip_informa_entrada_com_senha_e_le_a_seguinte() {
+        let mut dados = zip_com(&[("um.xml", b"<um/>"), ("dois.xml", b"<dois/>")]);
+        // Marca a primeira entrada sintética como protegida nos dois cabeçalhos.
+        let central = dados.windows(4).position(|b| b == b"PK\x01\x02").unwrap();
+        dados[6] |= 1;
+        dados[central + 8] |= 1;
+        let mut l = Vec::new();
+        de_zip("pacote.zip", std::io::Cursor::new(dados), &mut l, true, &mut Orcamento::novo());
+        assert_eq!(l.len(), 2, "{l:?}");
+        assert!(l[0].erro.contains("senha") && l[0].nome.contains("um.xml"), "{l:?}");
+        assert_eq!(l[1].texto, "<dois/>");
+    }
+
+    #[test]
+    fn com10_zip_avisa_uma_vez_so_quando_cortar() {
+        for sobram in [false, true] {
+            let dentro = zip_com(&[("um.xml", b"<um/>"), ("dois.xml", b"<dois/>")]);
+            let zip = zip_com(&[("dentro.zip", &dentro), ("tres.xml", b"<tres/>")]);
+            let mut l = vec![Xml::default(); MAX_ARQUIVOS - if sobram { 1 } else { 3 }];
+            de_zip("pacote.zip", std::io::Cursor::new(zip), &mut l, true, &mut Orcamento::novo());
+            assert_eq!(l.iter().filter(|x| x.erro.is_empty()).count(), MAX_ARQUIVOS);
+            assert_eq!(l.iter().filter(|x| x.erro.contains("limite")).count(), usize::from(sobram));
+        }
+    }
+
+    #[test]
+    fn com10_aviso_de_subpasta_nao_ocupa_vaga_no_limite() {
+        let pasta = std::env::temp_dir().join(format!("com10-pasta-{}", crate::tempo::novo_id()));
+        std::fs::create_dir_all(pasta.join("a/b/c/d/e/f/g/h")).unwrap();
+        let mut z = zip::ZipWriter::new(std::fs::File::create(pasta.join("lote.zip")).unwrap());
+        let op = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        for i in 0..MAX_ARQUIVOS {
+            z.start_file(format!("{i}.xml"), op).unwrap();
+        }
+        drop(z.finish().unwrap());
+        let l = xmls(&[pasta.display().to_string()]).unwrap();
+        assert!(l[0].corte && l[0].erro.contains("subpastas"));
+        assert_eq!(l.iter().filter(|x| !x.corte).count(), MAX_ARQUIVOS);
+        assert_eq!(l.iter().filter(|x| x.corte).count(), 1);
+    }
+
+    #[test]
+    fn com10_corte_do_pacote_interno_nao_conta_como_nota() {
+        let dentro = zip_com(&[("um.xml", b"<um/>"), ("dois.xml", b"<dois/>")]);
+        let zip = zip_com(&[("dentro.zip", &dentro), ("tres.xml", b"<tres/>")]);
+        for mut orc in [
+            Orcamento { bytes: 10000, membros: 2, avisos: 0 },
+            Orcamento { bytes: dentro.len() as u64 + 5, membros: 100, avisos: 0 },
+        ] {
+            let mut saida = Vec::new();
+            de_zip("p.zip", std::io::Cursor::new(&zip), &mut saida, true, &mut orc);
+            assert_eq!(saida[0].texto, "<um/>");
+            assert_eq!(saida.iter().filter(|x| !x.corte).count(), 1);
+            assert_eq!(saida.iter().filter(|x| x.corte && !x.erro.is_empty()).count(), 1);
+        }
+    }
+
+    #[test]
     fn limite_total_dos_pacotes() {
         let zip = zip_com(&[("a.xml", b"<a>0123456</a>"), ("b.xml", b"<b>0123456</b>"), ("c.xml", b"<c>0123456</c>")]);
         let mut saida = Vec::new();
-        let mut orc = Orcamento { bytes: 30, membros: 100 };
+        let mut orc = Orcamento { bytes: 30, membros: 100, avisos: 0 };
         de_zip("p.zip", std::io::Cursor::new(zip.clone()), &mut saida, true, &mut orc);
         assert_eq!(saida.iter().filter(|x| x.erro.is_empty()).count(), 2);
         assert!(saida.last().unwrap().erro.contains("512 MB"));
+        assert!(saida.last().unwrap().corte, "não contar o aviso do lote como XML");
         // Itens demais.
         let mut saida = Vec::new();
-        let mut orc = Orcamento { bytes: 1000, membros: 1 };
+        let mut orc = Orcamento { bytes: 1000, membros: 1, avisos: 0 };
         de_zip("p.zip", std::io::Cursor::new(zip), &mut saida, true, &mut orc);
         assert!(saida.iter().any(|x| x.erro.contains("demais")));
         // Ler além do declarado não passa do limite.
@@ -1157,14 +1304,14 @@ mod testes {
         }
         let todos = || vec![pasta.display().to_string()];
         // Sem aperto: os 10.
-        let l = xmls_com(&todos(), Orcamento { bytes: 10_000, membros: 100 }, 1000).unwrap();
+        let l = xmls_com(&todos(), Orcamento { bytes: 10_000, membros: 100, avisos: 0 }, 1000, false).unwrap();
         assert_eq!(l.iter().filter(|x| x.erro.is_empty()).count(), 10);
         // Limite total de bytes: 23 bytes cada; cabem 4 em 100.
-        let l = xmls_com(&todos(), Orcamento { bytes: 100, membros: 100 }, 1000).unwrap();
+        let l = xmls_com(&todos(), Orcamento { bytes: 100, membros: 100, avisos: 0 }, 1000, false).unwrap();
         assert_eq!(l.iter().filter(|x| x.erro.is_empty()).count(), 4);
         assert!(l.last().unwrap().erro.contains("escolha menos"), "{l:?}");
         // Itens olhados: para cedo e avisa, sem ler tudo.
-        let l = xmls_com(&todos(), Orcamento { bytes: 10_000, membros: 100 }, 8).unwrap();
+        let l = xmls_com(&todos(), Orcamento { bytes: 10_000, membros: 100, avisos: 0 }, 8, false).unwrap();
         assert!(l[0].erro.contains("arquivos demais"), "{l:?}");
         assert!(l.iter().filter(|x| x.erro.is_empty()).count() < 10);
         let _ = std::fs::remove_dir_all(&pasta);

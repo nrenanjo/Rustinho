@@ -57,8 +57,8 @@ public:
         // escala: cada linha troca de lugar inteira.
         auto *imagem = static_cast<QImage *>(pincel->device());
         const qreal pontos = imagem->devicePixelRatio();
-        const int comeco = qMax(0, qRound(corte * pontos));
-        const qreal fimExato = (corte + tamanho.height()) * pontos;
+        const int comeco = qMax(0, qRound(inicio * pontos));
+        const qreal fimExato = (inicio + tamanho.height()) * pontos;
         const int fim = qMin(imagem->height(), qRound(fimExato));
         const int alturaDoAbismo = qMin(qRound(vao * pontos), fim - comeco);
         if (alturaDoAbismo <= 0)
@@ -68,6 +68,17 @@ public:
         const int ultima = fimExato - fim > 0.001 ? fim - 2 : fim - 1;
         const qsizetype largura = qsizetype(imagem->width()) * imagem->depth() / 8;
         const auto linha = [imagem](int y) { return const_cast<uchar *>(imagem->constScanLine(y)); };
+        if (noLugar) {
+            // Só a tela anda. Cada parte, na ordem em que nenhuma linha é trocada antes de ser lida.
+            const int abre = comeco + qRound(corte * pontos);
+            const int sobem = qRound(sobe * pontos);
+            for (int y = comeco; sobem > 0 && y < abre; ++y)
+                std::memcpy(linha(y), linha(y + sobem), largura);
+            const int descem = alturaDoAbismo - sobem;
+            for (int y = fim - 1; descem > 0 && y >= abre + alturaDoAbismo; --y)
+                std::memcpy(linha(y), linha(y - descem), largura);
+            return;
+        }
         QByteArray abismo;
         abismo.reserve(largura * alturaDoAbismo);
         for (int y = fim - alturaDoAbismo; y < fim; ++y)
@@ -78,8 +89,11 @@ public:
             std::memcpy(linha(comeco + y), abismo.constData() + y * largura, largura);
     }
 
-    qreal corte = 0;
+    qreal inicio = 0;
     qreal vao = 0;
+    bool noLugar = false;
+    qreal corte = 0;
+    qreal sobe = 0;
     QSizeF tamanho;
 
 private:
@@ -156,7 +170,7 @@ EntradaPartida::Lado EntradaPartida::ladoDe(qreal y) const
 
 qreal EntradaPartida::porDentro(qreal y, Lado lado) const
 {
-    if (m_vao <= 0)
+    if (m_vao <= 0 || m_noLugar)
         return y;
     // Sem prender nas beiradas: quem apertou no abismo e saiu dele está fora dele, e a soltura não conta como clique.
     if (lado == Abismo)
@@ -293,11 +307,16 @@ bool EntradaPartida::eventFilter(QObject *objeto, QEvent *evento)
     case QEvent::Leave:
         m_ponteiroDentro = false;
         return false;
+    // O atalho da tela não chega a ser uma tecla dela: só este aviso passa por aqui.
+    case QEvent::KeyPress:
+    case QEvent::ShortcutOverride:
+        emit teclou();
+        return false;
     case QEvent::DragEnter:
     case QEvent::DragMove:
     case QEvent::Drop: {
         auto *arraste = static_cast<QDropEvent *>(evento);
-        if (m_ligada && m_vao > 0)
+        if (m_ligada && m_vao > 0 && !m_noLugar)
             LugarDoArraste::mudar(arraste, porDentro(arraste->position().y(), ladoDe(arraste->position().y())));
         return false;
     }
@@ -308,7 +327,7 @@ bool EntradaPartida::eventFilter(QObject *objeto, QEvent *evento)
             evento->accept();
             return true;
         }
-        if (!m_ligada || m_vao <= 0)
+        if (!m_ligada || m_vao <= 0 || m_noLugar)
             return false;
         // Do Qt 6.9 em diante, é o próprio Qt que faz o pedido de menu do botão direito, no meio da entrega do clique: ele
         // já vem no lugar de dentro, e trocar de novo o levaria para longe (ou o perderia no abismo). O pedido do sistema
@@ -398,6 +417,7 @@ bool EntradaPartida::ponteiro(QPointerEvent *evento)
             const Lado lado = ladoDe(ponto.position().y());
             const qreal y = m_ligada ? porDentro(ponto.position().y(), lado) : ponto.position().y();
             achado = m_apertos.insert(chave, { lado, QPointF(ponto.position().x(), y), ponto.position().y() });
+            emit apertou(ponto.position().x(), y);
         }
         const bool solta = ponto.state() == QEventPoint::Released;
         trocas.append({ achado->lado, solta, *achado });
@@ -406,8 +426,8 @@ bool EntradaPartida::ponteiro(QPointerEvent *evento)
     }
     if (tipo == QEvent::TouchEnd)
         esquecer(aparelho);
-    // Com o abismo fechado, nada muda em evento nenhum.
-    if (!m_ligada || m_vao <= 0)
+    // Com o abismo fechado, ou com uma janelinha nele, nada muda em evento nenhum.
+    if (!m_ligada || m_vao <= 0 || m_noLugar)
         return false;
     entregar(evento, trocas);
     return true;
@@ -445,6 +465,7 @@ bool EntradaPartida::umPonto(QSinglePointEvent *evento)
             const Lado lado = ladoDe(visto.y());
             const qreal y = m_ligada ? porDentro(visto.y(), lado) : visto.y();
             m_apertos.insert(chave, { lado, QPointF(visto.x(), y), visto.y() });
+            emit apertou(visto.x(), y);
         }
         comecouGesto();
     }
@@ -470,8 +491,8 @@ bool EntradaPartida::umPonto(QSinglePointEvent *evento)
         troca.aperto = *achado;
     if (acabou)
         esquecer(aparelho);
-    // Com o abismo fechado, nada muda em evento nenhum.
-    if (!m_ligada || m_vao <= 0)
+    // Com o abismo fechado, ou com uma janelinha nele, nada muda em evento nenhum.
+    if (!m_ligada || m_vao <= 0 || m_noLugar)
         return false;
     entregar(evento, { troca });
     return true;
@@ -541,6 +562,33 @@ void TelaRemontada::setVao(qreal vao)
     update();
 }
 
+void TelaRemontada::setNoLugar(bool noLugar)
+{
+    if (noLugar == m_noLugar)
+        return;
+    m_noLugar = noLugar;
+    emit lugarMudou();
+    update();
+}
+
+void TelaRemontada::setCorte(qreal corte)
+{
+    if (qFuzzyCompare(1 + corte, 1 + m_corte))
+        return;
+    m_corte = corte;
+    emit lugarMudou();
+    update();
+}
+
+void TelaRemontada::setSobe(qreal sobe)
+{
+    if (qFuzzyCompare(1 + sobe, 1 + m_sobe))
+        return;
+    m_sobe = sobe;
+    emit lugarMudou();
+    update();
+}
+
 void TelaRemontada::geometryChange(const QRectF &nova, const QRectF &antiga)
 {
     QQuickItem::geometryChange(nova, antiga);
@@ -557,8 +605,11 @@ QSGNode *TelaRemontada::updatePaintNode(QSGNode *antigo, UpdatePaintNodeData *)
     auto *no = static_cast<Remontagem *>(antigo);
     if (!no)
         no = new Remontagem(window());
-    no->corte = mapToScene(QPointF()).y();
+    no->inicio = mapToScene(QPointF()).y();
     no->vao = m_vao;
+    no->noLugar = m_noLugar;
+    no->corte = m_corte;
+    no->sobe = m_sobe;
     no->tamanho = size();
     no->markDirty(QSGNode::DirtyMaterial);
     return no;

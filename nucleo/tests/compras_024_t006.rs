@@ -80,6 +80,76 @@ const SEM_CNPJ: &str = "arquivos_sem_cnpj";
 const OUTRO_CNPJ: &str = "notas_outro_cnpj";
 
 #[test]
+fn mor02_recusa_definitiva_nao_trava_a_nota_valida() {
+    let mut l = Loja::nova("mor02-misto");
+    cnpj(&l, DA_LOJA);
+    let p = pasta(&l, "lote", &[("boa.xml", "nf501.xml")]);
+    std::fs::write(p.join("aviso.txt"), "teste").unwrap();
+    let lote = vec![caminho(&p.join("aviso.txt")), caminho(&p.join("boa.xml"))];
+    l.ok("compras_espera_guardar", json!({"caminhos":lote}));
+    let r = importar(&mut l, &lote);
+    assert_eq!(compras(&l), 1, "{r}");
+    l.reabrir();
+    l.entrar("Ana", SENHA_ANA);
+    let e = espera(&mut l);
+    assert!(arquivos(&e).is_empty());
+    assert!(textos(&e["recusados"])[0].contains("aviso.txt"));
+}
+
+#[test]
+#[cfg(unix)]
+fn mor02_pasta_inacessivel_pode_ser_tentada_depois() {
+    acesso_provisorio(true);
+}
+
+#[test]
+#[cfg(unix)]
+fn mor02_arquivo_inacessivel_pode_ser_tentado_depois() {
+    acesso_provisorio(false);
+}
+
+#[cfg(unix)]
+fn acesso_provisorio(pasta_bloqueada: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let mut l = Loja::nova("mor02-permissao");
+    cnpj(&l, DA_LOJA);
+    let p = pasta(&l, "pasta/notas", &[("boa.xml", "nf501.xml")]);
+    let lote = vec![caminho(p.parent().unwrap())];
+    l.ok("compras_espera_guardar", json!({"caminhos":lote}));
+    let alvo = if pasta_bloqueada { p.clone() } else { p.join("boa.xml") };
+    let original = std::fs::metadata(&alvo).unwrap().permissions();
+    std::fs::set_permissions(&alvo, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let bloqueada =
+        if pasta_bloqueada { std::fs::read_dir(&alvo).is_err() } else { std::fs::File::open(&alvo).is_err() };
+    let r = importar(&mut l, &lote);
+    std::fs::set_permissions(&alvo, original).unwrap();
+    assert!(bloqueada, "este ensaio requer um usuário sem privilégios");
+    assert_eq!(os_caminhos(&espera(&mut l)), lote, "{r}");
+    assert_eq!(r["ok"], false);
+    assert_eq!(compras(&l), 0);
+    let r = importar(&mut l, &lote);
+    assert_eq!(compras(&l), 1, "{r}");
+    assert!(arquivos(&espera(&mut l)).is_empty());
+}
+
+#[test]
+fn mor02_pasta_sem_nota_mostra_motivo_sem_repetir() {
+    let mut l = Loja::nova("mor02-sem-nota");
+    cnpj(&l, DA_LOJA);
+    let p = pasta(&l, "eventos", &[]);
+    std::fs::write(p.join("evento.xml"), "<evento/>").unwrap();
+    let lote = vec![caminho(&p)];
+    l.ok("compras_espera_guardar", json!({"caminhos":lote}));
+    importar(&mut l, &lote);
+    l.reabrir();
+    l.entrar("Ana", SENHA_ANA);
+    let e = espera(&mut l);
+    assert!(arquivos(&e).is_empty(), "{e}");
+    assert_eq!(textos(&e["recusados"]).len(), 1);
+    assert_eq!(compras(&l), 0);
+}
+
+#[test]
 fn t006_os_arquivos_sem_cnpj_esperam_e_nada_entra_sozinho() {
     let mut l = Loja::nova("t006-sem-cnpj");
     let p = pasta(&l, "xml", &[("a.xml", "nf501.xml"), ("b.xml", "nf502.xml"), ("c.xml", "nf503.xml")]);
@@ -221,7 +291,9 @@ fn t006_o_nome_do_arquivo_fica_inteiro() {
 
     // As notas de outro CNPJ, com um pacote de mesmo jeito, e o motivo do que não entrou.
     cnpj(&l, OUTRO);
-    let ruim = p.join("RUST4|cortado.xml");
+    // O Windows não aceita "|" em nome de arquivo; lá, o nome tem a forma de um código.
+    let nome_ruim = if cfg!(windows) { "ERRO-2026-0012-3456-7890.xml" } else { "RUST4|cortado.xml" };
+    let ruim = p.join(nome_ruim);
     std::fs::write(&ruim, "<nfeProc><NFe>cortado").unwrap();
     let zip = p.join(format!("{CODIGO}.zip"));
     let mut z = zip::ZipWriter::new(std::fs::File::create(&zip).unwrap());
@@ -235,7 +307,7 @@ fn t006_o_nome_do_arquivo_fica_inteiro() {
     let nomes: Vec<_> = e["notas"].as_array().unwrap().iter().map(|n| textos(&n["arquivos"]).concat()).collect();
     assert_eq!(nomes, [codigo, convite.clone(), format!("{CODIGO}.zip › {convite}")]);
     assert_eq!((e["recusados"].clone(), textos(&e["recusados"]).len()), (r["dados"]["erros"].clone(), 1));
-    assert!(textos(&e["recusados"])[0].starts_with("RUST4|cortado.xml: "), "{e}");
+    assert!(textos(&e["recusados"])[0].starts_with(&format!("{nome_ruim}: ")), "{e}");
     for n in e["notas"].as_array().unwrap() {
         assert_eq!(n["sumiram"], json!([]), "{n}");
         let aberta = l.ok("compras_espera_nota", json!({ "id": n["id"] }));
@@ -305,7 +377,11 @@ fn t006_o_motivo_do_que_nao_entrou_fica_ate_a_proxima_importacao() {
     std::fs::write(p2.join("d.xml"), "<nfeProc><NFe>cortado").unwrap();
     importar(&mut l, &[caminho(&p2)]);
     assert_eq!(espera(&mut l)["recusados"].as_array().unwrap().len(), 1);
-    let e = l.ok("compras_espera_tirar", json!({ "recusados": true }));
+    let agora = espera(&mut l);
+    let antigo = l.chamar("compras_espera_tirar", json!({"recusados":true,"motivosVistos":erros}));
+    assert_eq!(antigo["campo"], "versao", "a tela anterior não pode retirar os motivos novos");
+    assert_eq!(espera(&mut l), agora);
+    let e = l.ok("compras_espera_tirar", json!({ "recusados": true, "motivosVistos":agora["recusados"] }));
     assert_eq!((&e["recusados"], rascunhos(&l)), (&json!([]), 0), "o Fechar do cartão");
 }
 

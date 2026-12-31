@@ -11,6 +11,446 @@ use crate::banco::Banco;
 use crate::troca::protocolo4::{cofre, guardado, hex, ingresso};
 use crate::Servico;
 
+#[test]
+fn tro17_conferir_uma_vez_em_base_com_vinte_mil_pecas() {
+    let ca = temp("tro17-volume");
+    let (a, _) = loja_beta_em_arquivo(&ca, "Caixa 1");
+    super::testes_precos_acabamento::muitas_pecas(&a, 20_000);
+    let mut execucoes = 0;
+    for contato in 1..=4 {
+        let inicio = Instant::now();
+        if let Some(reserva) = conferencia::planejar_local(&a.conn, &ca, false).unwrap() {
+            registrar_referencias(&a.conn).unwrap();
+            verificar_depois(&a.conn).unwrap();
+            reserva.concluir();
+            execucoes += 1;
+        }
+        eprintln!("TRO-17, 20 mil peças, contato {contato}, conferências {execucoes}, duração {:?}", inicio.elapsed());
+        assert_eq!(execucoes, 1);
+    }
+}
+
+#[test]
+fn tro17_concorrencia_com_pendencia_e_chegada_durante_a_conferencia() {
+    let ca = temp("tro17-pendente");
+    let (a, ua) = loja_beta_em_arquivo(&ca, "Caixa 1");
+    a.conn
+        .execute(
+            "INSERT INTO sync_referencia(tabela,chave,pai,falta,estado,desde)
+        VALUES ('produto','[]','grupo','[]','esperando',?1)",
+            [crate::tempo::agora()],
+        )
+        .unwrap();
+    let primeira = conferencia::planejar_local(&a.conn, &ca, false).unwrap().unwrap();
+    let repetiu = thread::scope(|s| {
+        s.spawn(|| {
+            let b = Connection::open(&ca).unwrap();
+            conferencia::planejar_local(&b, &ca, false).unwrap().is_some()
+        })
+        .join()
+        .unwrap()
+    });
+    assert!(!repetiu, "duas puxadas iguais repetiram a varredura da mesma pendência");
+    cliente(&a, &ua, "Mudança posterior");
+    let nova = conferencia::planejar_local(&a.conn, &ca, true).unwrap().expect("a mudança não pode se perder");
+    primeira.concluir();
+    assert!(conferencia::planejar_local(&a.conn, &ca, false).unwrap().is_none());
+    nova.concluir();
+    assert!(conferencia::planejar_local(&a.conn, &ca, false).unwrap().is_some());
+}
+
+#[test]
+fn tro17_reservar_conferencia_para_uma_puxada_e_repetir_se_falhar() {
+    let ca = temp("tro17-concorrente");
+    let (a, _) = loja_beta_em_arquivo(&ca, "Caixa 1");
+    let planejar = || conferencia::planejar_local(&a.conn, &ca, false).unwrap();
+    let primeiro = planejar().unwrap();
+    let repetiu = thread::scope(|s| {
+        s.spawn(|| {
+            let b = Connection::open(&ca).unwrap();
+            conferencia::planejar_local(&b, &ca, false).unwrap().is_some()
+        })
+        .join()
+        .unwrap()
+    });
+    assert!(!repetiu, "uma segunda puxada iniciou a mesma varredura");
+    drop(primeiro);
+    let segunda = planejar().expect("falha permite nova tentativa imediata");
+    segunda.concluir();
+    assert!(planejar().is_none());
+    assert!(conferencia::planejar_local(&a.conn, &ca, true).unwrap().is_some());
+}
+
+#[test]
+fn tro17_relogio_de_outro_banco_nao_expira_a_conferencia_deste() {
+    use super::conferencia::ganchos_de_teste::ADIANTADO;
+    let ca = temp("tro17-relogio-a");
+    let cb = temp("tro17-relogio-b");
+    let (a, _) = loja_beta_em_arquivo(&ca, "Caixa 1");
+    let (b, _) = loja_beta_em_arquivo(&cb, "Caixa 2");
+    conferencia::planejar_local(&a.conn, &ca, true).unwrap().unwrap().concluir();
+    ADIANTADO.set(conferencia::INTERVALO + Duration::from_secs(1));
+    conferencia::planejar_local(&b.conn, &cb, true).unwrap().unwrap().concluir();
+    ADIANTADO.set(Duration::ZERO);
+    assert!(conferencia::planejar_local(&a.conn, &ca, false).unwrap().is_none());
+}
+
+#[test]
+fn tro17_rever_na_chegada_na_pendencia_e_por_tempo_sem_varrer_toda_troca_vazia() {
+    use super::cliente::CONFERENCIAS_DE_TESTE as vezes;
+    use super::conferencia::ganchos_de_teste::ADIANTADO;
+    let (ca, a, ua, cb, b) = loja_e_caixa_2("tro17");
+    let (mut ma, pt_a) = motor(&ca);
+    let receber = || puxar(&cb, &format!("127.0.0.1:{pt_a}"), 0).unwrap().1;
+    vezes.set((0, 0));
+    // O preparo do segundo caixa já sincroniza. Mudar o banco local para
+    // começar a medição com uma conferência realmente necessária.
+    cliente(&b, &ua, "Mudança local de teste");
+    assert_eq!(receber(), 0);
+    assert_eq!(vezes.get(), (1, 1));
+    for _ in 0..3 {
+        assert_eq!(receber(), 0);
+    }
+    assert_eq!(vezes.get(), (1, 1), "repetiu as duas varreduras sem novidade");
+    cliente(&a, &ua, "Chegada de teste");
+    assert!(receber() > 0);
+    assert_eq!(vezes.get(), (2, 2));
+    b.conn
+        .execute(
+            "INSERT INTO sync_referencia(tabela,chave,pai,falta,estado,desde)
+        VALUES ('produto','[]','grupo','[]','esperando',?1)",
+            [crate::tempo::agora()],
+        )
+        .unwrap();
+    assert_eq!(receber(), 0);
+    assert_eq!(vezes.get(), (3, 3), "uma pendência exige conferência imediata");
+    ADIANTADO.set(super::conferencia::INTERVALO + Duration::from_secs(1));
+    assert_eq!(receber(), 0);
+    assert_eq!(vezes.get(), (4, 4));
+    assert_eq!(receber(), 0);
+    assert_eq!(vezes.get(), (4, 4));
+    ADIANTADO.set(Duration::ZERO);
+    assert!(ma.encerrar(PRAZO));
+}
+
+#[test]
+fn tro10_gerente_ve_a_ultima_medicao_sem_perder_o_aviso_do_lote() {
+    let ca = temp("tro10-conhecido");
+    let (a, ua) = loja_beta_em_arquivo(&ca, "Caixa 1");
+    let outro = crate::troca::protocolo4::Identidade::gerar().unwrap();
+    aprovar_de_mentira(&a, &ua, outro.publica(), "disp-o", "Caixa O");
+    let c = &a.conn;
+    let lote = "Troca suspensa. Confira o lote.";
+    c.execute("INSERT INTO sync_par(dispositivo,nome,erro,sincronizado_em,relogio_ms)
+               VALUES ('disp-o','Caixa O',?1,'2026-12-15T12:00:00Z',720000)
+               ON CONFLICT(dispositivo) DO UPDATE SET erro=excluded.erro,sincronizado_em=excluded.sincronizado_em,relogio_ms=excluded.relogio_ms",
+              [lote]).unwrap();
+    let ler = || {
+        let par = pares(c).unwrap().into_iter().find(|p| p.dispositivo == "disp-o").unwrap();
+        let h = historico_da_troca(c, 10).unwrap().caixas.into_iter().find(|p| p.dispositivo == "disp-o").unwrap();
+        assert_eq!(par.erro, h.erro);
+        par.erro
+    };
+    for ms in [720_000_i64, -720_000] {
+        c.execute("UPDATE sync_par SET relogio_ms=?1 WHERE dispositivo='disp-o'", [ms]).unwrap();
+        let aviso = ler();
+        assert!(aviso.starts_with(lote));
+        assert!(
+            aviso.contains("última troca") && aviso.contains("12 min") && aviso.contains("data e a hora"),
+            "{aviso}"
+        );
+        assert!(!aviso.contains("adiantado") && !aviso.contains("atrasado"));
+        let guardado: String =
+            c.query_row("SELECT erro FROM sync_par WHERE dispositivo='disp-o'", [], |l| l.get(0)).unwrap();
+        assert_eq!(guardado, lote);
+    }
+    c.execute("UPDATE sync_par SET relogio_ms=120000 WHERE dispositivo='disp-o'", []).unwrap();
+    assert_eq!(ler(), lote);
+    c.execute("UPDATE sync_par SET relogio_ms=720000,sincronizado_em=NULL WHERE dispositivo='disp-o'", []).unwrap();
+    assert_eq!(ler(), lote);
+}
+
+#[test]
+fn tro10_busca_sem_destino_orienta_conferir_relogios_sem_atribuir_culpa() {
+    let cn = temp("tro10-sem-destino");
+    let mut novo = caixa_novo(&cn);
+    let (tcp, udp) = crate::testes_supervisao::portas_so_deste_teste();
+    let porta = udp.local_addr().unwrap().port();
+    let anteriores = crate::portatil::PORTAS_DE_TESTE.replace(Some((tcp.local_addr().unwrap().port(), porta)));
+    assert_eq!(crate::portatil::portas().1, porta, "a busca precisa de uma porta só deste teste");
+    drop(udp);
+    let inicio = std::time::Instant::now();
+    let r = chamar(
+        &mut novo,
+        "p4_juntar_com_convite",
+        json!({ "convite": "AAAAA-BBBBB-CCCCC-DDDDD-EEEEE-F", "enderecos": "" }),
+    );
+    assert!(inicio.elapsed() >= Duration::from_secs(10), "a busca não chegou a ouvir na porta de teste");
+    assert_eq!(r["ok"], false);
+    let texto = r["erro"].as_str().unwrap();
+    assert!(texto.contains("QR") && texto.contains("endereço"), "{texto}");
+    assert!(texto.contains("data e a hora") && texto.contains("dois computadores"), "{texto}");
+    let digitado = chamar(
+        &mut novo,
+        "p4_juntar_com_convite",
+        json!({ "convite": "AAAAA-BBBBB-CCCCC-DDDDD-EEEEE-F", "enderecos": "caixa_da_frente" }),
+    );
+    assert_eq!(digitado["campo"], "enderecos");
+    assert_ne!(digitado["erro"], r["erro"]);
+    crate::portatil::PORTAS_DE_TESTE.set(anteriores);
+}
+
+#[test]
+fn tro11_busca_respeita_o_mesmo_teto_da_lista_de_ouvidos() {
+    use crate::troca::protocolo4::{anuncio, Identidade};
+    let caminho = temp("tro11-lista");
+    let (b, _) = loja_beta_em_arquivo(&caminho, "Caixa teste");
+    let lr = guardado::raiz(&b.conn).unwrap().unwrap();
+    let outro = Identidade::gerar().unwrap();
+    let ip = std::net::Ipv4Addr::LOCALHOST;
+    let pacotes: Vec<_> = (4200..4234)
+        .map(|porta| anuncio::montar_beta(&outro, &lr.loja_id, &lr.resumo(), porta, agora_ms()).unwrap())
+        .collect();
+    let (_, reserva) = crate::testes_supervisao::portas_so_deste_teste();
+    let porta = reserva.local_addr().unwrap().port();
+    drop(reserva);
+    let envio = thread::spawn(move || {
+        let s = UdpSocket::bind((ip, 0)).unwrap();
+        for _ in 0..3 {
+            thread::sleep(Duration::from_millis(80));
+            for p in &pacotes {
+                s.send_to(p, (ip, porta)).unwrap();
+            }
+        }
+    });
+    let mut lotes = Vec::new();
+    p4::visitar_anuncios_em(&lr.loja_id, Duration::from_millis(1100), (ip, porta), |lote| {
+        lotes.push(lote.to_vec());
+        lote.contains(&SocketAddr::from((ip, 4233)))
+    });
+    envio.join().unwrap();
+    let lista = &lotes[0];
+    assert_eq!(lista.len(), 32);
+    assert_eq!(lista.iter().collect::<std::collections::HashSet<_>>().len(), 32);
+    assert!(lotes.iter().all(|l| !l.is_empty() && l.len() <= 32));
+    assert!(lotes.iter().flatten().any(|e| e.port() == 4233), "não tentou o caixa do segundo lote");
+    for porta in 4200..4234 {
+        assert!(lotes.iter().flatten().any(|e| e.port() == porta));
+    }
+}
+
+#[test]
+fn tro11_continua_ouvindo_apos_um_primeiro_destino_sem_exito() {
+    use crate::troca::protocolo4::{anuncio, Identidade};
+    let caminho = temp("tro11-intervalo");
+    let (b, _) = loja_beta_em_arquivo(&caminho, "Caixa teste");
+    let lr = guardado::raiz(&b.conn).unwrap().unwrap();
+    let ip = std::net::Ipv4Addr::LOCALHOST;
+    let mensagens = [4200, 4201].map(|porta| {
+        anuncio::montar_beta(&Identidade::gerar().unwrap(), &lr.loja_id, &lr.resumo(), porta, agora_ms()).unwrap()
+    });
+    let (_, reserva) = crate::testes_supervisao::portas_so_deste_teste();
+    let porta = reserva.local_addr().unwrap().port();
+    drop(reserva);
+    let envio = thread::spawn(move || {
+        let s = UdpSocket::bind((ip, 0)).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        s.send_to(&mensagens[0], (ip, porta)).unwrap();
+        thread::sleep(Duration::from_millis(3700));
+        s.send_to(&mensagens[1], (ip, porta)).unwrap();
+    });
+    let inicio = std::time::Instant::now();
+    let mut tentativas = Vec::new();
+    p4::visitar_anuncios_em(&lr.loja_id, Duration::from_secs(12), (ip, porta), |lote| {
+        tentativas.extend(lote.iter().map(|e| (e.port(), inicio.elapsed())));
+        lote.iter().any(|e| e.port() == 4201)
+    });
+    envio.join().unwrap();
+    assert_eq!(tentativas.iter().map(|t| t.0).collect::<Vec<_>>(), [4200, 4201]);
+    assert!(tentativas[0].1 < Duration::from_secs(3), "{tentativas:?}");
+    assert!(inicio.elapsed() < Duration::from_secs(8), "{tentativas:?}");
+}
+
+#[test]
+fn tro11_primeira_tentativa_lenta_nao_perde_terceiro_lote_nem_repete_destinos() {
+    use crate::troca::protocolo4::{anuncio, Identidade};
+    let caminho = temp("tro11-lento");
+    let (b, _) = loja_beta_em_arquivo(&caminho, "Caixa teste");
+    let lr = guardado::raiz(&b.conn).unwrap().unwrap();
+    let outro = Identidade::gerar().unwrap();
+    let ip = std::net::Ipv4Addr::LOCALHOST;
+    let pacotes: Vec<_> = (4200..4265)
+        .map(|porta| anuncio::montar_beta(&outro, &lr.loja_id, &lr.resumo(), porta, agora_ms()).unwrap())
+        .collect();
+    let (_, reserva) = crate::testes_supervisao::portas_so_deste_teste();
+    let porta = reserva.local_addr().unwrap().port();
+    drop(reserva);
+    let envio = thread::spawn(move || {
+        let s = UdpSocket::bind((ip, 0)).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        for p in pacotes.iter().chain(&pacotes[..32]) {
+            s.send_to(p, (ip, porta)).unwrap();
+            thread::sleep(Duration::from_millis(2));
+        }
+    });
+    let mut portas = Vec::new();
+    p4::visitar_anuncios_em(&lr.loja_id, Duration::from_secs(2), (ip, porta), |lote| {
+        if portas.is_empty() {
+            thread::sleep(Duration::from_millis(2100));
+        }
+        assert!(lote.len() <= 32);
+        portas.extend(lote.iter().map(SocketAddr::port));
+        false
+    });
+    envio.join().unwrap();
+    assert_eq!(portas, (4200..4265).collect::<Vec<_>>());
+}
+
+#[test]
+fn tro11_entrada_real_apos_falha_e_anuncio_no_quarto_segundo() {
+    use crate::troca::protocolo4::anuncio;
+    let (ca, a, ua, mut ma, pt_a) = loja_beta_servindo("tro11-tardio");
+    let cb = temp("tro11-chegada");
+    let mut sb = caixa_novo(&cb);
+    let pedido = ok(&mut sb, "p4_identidade", json!({}));
+    let texto = convite_da_loja(&ca, &ua, pedido["codigoPedido"].as_str().unwrap());
+    let lr = guardado::raiz(&a.conn).unwrap().unwrap();
+    let id = p4::identidade_deste_caixa(&ca).unwrap();
+    let pacote = |porta| anuncio::montar_beta(&id.identidade, &lr.loja_id, &lr.resumo(), porta, agora_ms()).unwrap();
+    let (tcp, udp) = crate::testes_supervisao::portas_so_deste_teste();
+    let porta = udp.local_addr().unwrap().port();
+    let antiga = tcp.local_addr().unwrap().port();
+    let primeiro = pacote(antiga);
+    let novo = pacote(pt_a);
+    drop(udp);
+    let envio = thread::spawn(move || {
+        let ip = std::net::Ipv4Addr::LOCALHOST;
+        let s = UdpSocket::bind((ip, 0)).unwrap();
+        tcp.set_nonblocking(true).unwrap();
+        let mut tentou = false;
+        for i in 0..45 {
+            thread::sleep(Duration::from_millis(100));
+            if i < 8 {
+                s.send_to(&primeiro, (ip, porta)).unwrap();
+            } else if i >= 37 {
+                s.send_to(&novo, (ip, porta)).unwrap();
+            }
+            // Aceita e encerra só a conexão simulada do primeiro endereço.
+            if tcp.accept().is_ok() {
+                tentou = true;
+            }
+        }
+        tentou
+    });
+    crate::portatil::PORTAS_DE_TESTE.set(Some((antiga, porta)));
+    let r = chamar(&mut sb, "p4_juntar_com_convite", json!({ "convite": texto, "enderecos": "" }));
+    crate::portatil::PORTAS_DE_TESTE.set(None);
+    let tentou = envio.join().unwrap();
+    assert!(ma.encerrar(PRAZO));
+    assert!(tentou, "faltou a primeira tentativa");
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["dados"]["p4"]["aprovado"], true);
+}
+
+#[test]
+fn tro11_convite_sem_endereco_busca_se_o_ultimo_caixa_ouvido_nao_responder() {
+    use crate::troca::protocolo4::anuncio;
+    let (ca, a, ua, mut ma, pt_a) = loja_beta_servindo("tro11-fonte");
+    let cb = temp("tro11-destino");
+    let mut sb = caixa_novo(&cb);
+    let id_b = ok(&mut sb, "p4_identidade", json!({}));
+    let texto = convite_da_loja(&ca, &ua, id_b["codigoPedido"].as_str().unwrap());
+    let ip = std::net::Ipv4Addr::LOCALHOST;
+    let lr = guardado::raiz(&a.conn).unwrap().unwrap();
+    let id = p4::identidade_deste_caixa(&ca).unwrap();
+    let pacote = |porta| anuncio::montar_beta(&id.identidade, &lr.loja_id, &lr.resumo(), porta, agora_ms()).unwrap();
+    let (tcp, udp) = crate::testes_supervisao::portas_so_deste_teste();
+    let porta = udp.local_addr().unwrap().port();
+    let antiga = tcp.local_addr().unwrap().port();
+    p4::guardar_ouvido(&cb, ip.into(), &pacote(antiga));
+    drop((tcp, udp));
+    let novo = pacote(pt_a);
+    let (fim, terminou) = std::sync::mpsc::channel::<()>();
+    let envio = thread::spawn(move || {
+        let s = UdpSocket::bind((ip, 0)).unwrap();
+        // No Windows a recusa da primeira porta pode demorar mais que os antigos 1,2 s
+        // de anúncios. Simule o caixa ligado até a chamada devolver, inclusive na busca.
+        while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = terminou.recv_timeout(Duration::from_millis(100)) {
+            s.send_to(&novo, (ip, porta)).unwrap();
+        }
+    });
+    crate::portatil::PORTAS_DE_TESTE.set(Some((antiga, porta)));
+    let r = chamar(&mut sb, "p4_juntar_com_convite", json!({ "convite": texto, "enderecos": "" }));
+    crate::portatil::PORTAS_DE_TESTE.set(None);
+    drop(fim);
+    envio.join().unwrap();
+    assert!(ma.encerrar(PRAZO));
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["dados"]["p4"]["aprovado"], true);
+}
+
+#[test]
+fn tro10_relogio_na_busca_do_convite_e_nos_enderecos_ouvidos() {
+    use crate::troca::protocolo4::{anuncio, Identidade};
+    let caminho = temp("tro10-escuta");
+    let (b, _) = loja_beta_em_arquivo(&caminho, "Caixa 2");
+    let lr = guardado::raiz(&b.conn).unwrap().unwrap();
+    let nova = Identidade::gerar().unwrap();
+    config::gravar(&b.conn, "p4_chave_publica", &hex(&nova.publica())).unwrap();
+    let outro = Identidade::gerar().unwrap();
+    let ip = std::net::Ipv4Addr::LOCALHOST;
+    assert!(!p4::precisa_de_aprovacao(&b.conn).unwrap());
+    for horas in [-1, 1, 0] {
+        let pacote =
+            anuncio::montar_beta(&outro, &lr.loja_id, &lr.resumo(), 4242, agora_ms() + horas * 3_600_000).unwrap();
+        p4::guardar_ouvido(&caminho, ip.into(), &pacote);
+        assert_eq!(p4::precisa_de_aprovacao(&b.conn).unwrap(), horas == 0);
+        let (_, reserva) = crate::testes_supervisao::portas_so_deste_teste();
+        let porta = reserva.local_addr().unwrap().port();
+        drop(reserva);
+        let envio = thread::spawn(move || {
+            let s = UdpSocket::bind((ip, 0)).unwrap();
+            for _ in 0..10 {
+                thread::sleep(Duration::from_millis(50));
+                s.send_to(&pacote, (ip, porta)).unwrap();
+            }
+        });
+        let inicio = std::time::Instant::now();
+        let lista = p4::procurar_pelos_anuncios_em(&lr.loja_id, Duration::from_millis(900), (ip, porta));
+        envio.join().unwrap();
+        assert!(inicio.elapsed() >= Duration::from_millis(900), "a escuta não completou o prazo");
+        if horas == 0 {
+            assert_eq!(lista, vec![SocketAddr::from((ip, 4242))]);
+        } else {
+            assert!(lista.is_empty(), "um horário deslocado não fornece endereço");
+        }
+    }
+}
+
+#[test]
+fn tro10_horario_fora_da_janela_nao_informa_endereco_e_acerto_permite_encontrar() {
+    use crate::troca::protocolo4::{anuncio, Identidade};
+    let ca = temp("tro10-relogio");
+    let (a, ua) = loja_beta_em_arquivo(&ca, "Caixa 1");
+    let ctx = p4::contexto(&a.conn, &ca).unwrap();
+    let raiz = guardado::raiz(&a.conn).unwrap().unwrap().resumo();
+    let outro = Identidade::gerar().unwrap();
+    aprovar_de_mentira(&a, &ua, outro.publica(), "disp-o", "Caixa O");
+    let mut repeticoes = anuncio::Repeticoes::nova();
+    let antes = serde_json::to_value(pares(&a.conn).unwrap()).unwrap();
+    for horas in [-1, 1] {
+        let pacote = anuncio::montar_beta(&outro, &ctx.loja, &raiz, 4242, agora_ms() + horas * 3_600_000).unwrap();
+        assert!(p4::ler_anuncio(&a.conn, &ctx, &pacote, &mut repeticoes).is_none());
+        assert_eq!(serde_json::to_value(pares(&a.conn).unwrap()).unwrap(), antes);
+    }
+    let certo = anuncio::montar_beta(&outro, &ctx.loja, &raiz, 4242, agora_ms()).unwrap();
+    assert_eq!(
+        p4::ler_anuncio(&a.conn, &ctx, &certo, &mut repeticoes),
+        Some(("disp-o".to_string(), "Caixa O".to_string(), 4242))
+    );
+    assert!(p4::ler_anuncio(&a.conn, &ctx, &certo, &mut repeticoes).is_none());
+}
+
 /// (g) Restaurar um backup de antes de uma retirada não traz o caixa retirado
 /// de volta: a restauração **junta** o registro de caixas (nunca o substitui).
 /// Até a 0.9.19-dev.1 o banco do backup entrava inteiro e a retirada feita
@@ -696,7 +1136,8 @@ fn t022_o_resumo_nao_acusa_quando_o_registro_muda_na_troca() {
         let ac = acao::abrir(&a.conn, "carlos-gerente-1", Quem::SoDoUsuario(&carlos)).unwrap();
         let ponta = guardado::contas(&a.conn, &lr).unwrap().ponta(&ac.conta).unwrap();
         let senha_operador = crate::usuarios::argon2_hash_para_teste("balcao-2026");
-        let corpo = CorpoEvento::DeixarDeSerGerente(DeixarDeSerGerente { vistas: vec![], senha_operador });
+        let corpo =
+            CorpoEvento::DeixarDeSerGerente(DeixarDeSerGerente { outras: vec![], vistas: vec![], senha_operador });
         let saida = Evento::assinar(&ac.par_conta().unwrap(), ac.conta, ponta, corpo, &crate::tempo::agora());
         guardado::aplicar(&a.conn, &lr, &[], &[saida], &[], &[]).unwrap();
         assert!(!linha(&a).0, "o passo único mudou a usuario na loja");
@@ -1016,6 +1457,84 @@ fn beta_identidade_nova_so_quando_a_atual_nao_abre() {
     assert!(feito["detalhes"].to_string().contains(&codigo));
 }
 
+#[test]
+fn tro15_midia_indisponivel_nao_confirma_troca_nem_impede_uso_local() {
+    for indicador in [false, true] {
+        let ca = temp("tro15-midia");
+        let (a, ua) = loja_beta_em_arquivo(&ca, "Caixa 1");
+        let pasta = ca.parent().unwrap();
+        let base = cofre::caminho_identidade(pasta, &p4::modo()).unwrap();
+        let anterior = config::ler(&a.conn, "p4_chave_publica").unwrap();
+        let mut s = Servico::abrir_para_teste(&ca, false).unwrap();
+        entrar(&mut s, &ua);
+        p4::INTERROMPER_APOS_ATIVAR.set(true);
+        let r = chamar(&mut s, "p4_gerar_identidade_nova", json!({ "confirmarRetirado": true }));
+        p4::INTERROMPER_APOS_ATIVAR.set(false);
+        assert_eq!(r["ok"], false);
+        s.cair_para_teste();
+        let ativa = base.with_extension("p4.ativa");
+        let geracao = std::fs::read_to_string(&ativa).unwrap();
+        let nova = base.with_extension(format!("p4.g-{geracao}"));
+        let alvo = if indicador { ativa } else { nova };
+        let reserva = pasta.join("reserva-do-teste");
+        std::fs::rename(&alvo, &reserva).unwrap();
+        if indicador {
+            std::fs::create_dir(&alvo).unwrap();
+        }
+        cofre::esquecer_identidade_do_processo(pasta, &p4::modo());
+        let mut s = Servico::abrir_para_teste(&ca, false).expect("a loja deve abrir sem sincronizar");
+        entrar(&mut s, &ua);
+        assert!(!p4::situacao(&a.conn).unwrap().aprovado);
+        assert_eq!(config::ler(&a.conn, "p4_chave_publica").unwrap(), anterior);
+        assert!(!config::ler(&a.conn, "p4_troca_preparada").unwrap().unwrap().is_empty());
+        s.cair_para_teste();
+        if indicador {
+            std::fs::rename(&alvo, pasta.join("falha-do-teste")).unwrap();
+        }
+        std::fs::rename(&reserva, &alvo).unwrap();
+        let mut s = Servico::abrir_para_teste(&ca, false).unwrap();
+        entrar(&mut s, &ua);
+        assert_ne!(config::ler(&a.conn, "p4_chave_publica").unwrap(), anterior);
+        assert_eq!(config::ler(&a.conn, "p4_troca_preparada").unwrap().as_deref(), Some(""));
+    }
+}
+
+#[test]
+fn tro15_abertura_concilia_troca_interrompida_sem_duplicar_auditoria_ou_identidade() {
+    let ca = temp("tro15-apos");
+    let (a, ua) = loja_beta_em_arquivo(&ca, "Caixa 1");
+    let anterior = p4::identidade_deste_caixa(&ca).unwrap().identidade.publica();
+    let mut s = Servico::abrir_para_teste(&ca, false).unwrap();
+    entrar(&mut s, &ua);
+    assert!(p4::situacao(&a.conn).unwrap().aprovado);
+    p4::INTERROMPER_APOS_ATIVAR.set(true);
+    let r = chamar(&mut s, "p4_gerar_identidade_nova", json!({ "confirmarRetirado": true }));
+    p4::INTERROMPER_APOS_ATIVAR.set(false);
+    assert_eq!(r["ok"], false);
+    s.cair_para_teste();
+    let nova = p4::identidade_deste_caixa(&ca).unwrap().identidade.publica();
+    assert_ne!(nova, anterior);
+    for _ in 0..2 {
+        cofre::esquecer_identidade_do_processo(ca.parent().unwrap(), &p4::modo());
+        let mut s = Servico::abrir_para_teste(&ca, false).unwrap();
+        entrar(&mut s, &ua);
+        let r = ok(&mut s, "sync_ler", json!({}));
+        assert_eq!(r["p4"]["aprovado"], false, "a tela conservou a aprovação anterior");
+        assert_eq!(p4::identidade_deste_caixa(&ca).unwrap().identidade.publica(), nova);
+        assert_eq!(config::ler(&a.conn, "p4_chave_publica").unwrap(), Some(hex(&nova)));
+        let auditoria = ok(&mut s, "auditoria_listar", json!({}));
+        assert_eq!(
+            auditoria
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|x| x["acao"] == "p4_identidade_nova" && x["usuario"] == "Ana")
+                .count(),
+            1
+        );
+    }
+}
+
 /// (de `c2r2_1_gerente_diz_que_o_caixa_foi_retirado`) O gerente diz que o computador foi retirado (ele não tinha como
 /// saber): a identidade nova sai mesmo com a atual abrindo, e a antiga fica arquivada.
 #[test]
@@ -1058,6 +1577,55 @@ fn beta_cancelar_convite_pela_tela() {
         .query_row("SELECT COUNT(*) FROM auditoria WHERE acao = 'p4_convite_cancelado'", [], |l| l.get(0))
         .unwrap();
     assert_eq!(aud, 1);
+}
+
+fn conferir_convites_vencidos(ao_abrir: bool) {
+    let ca = temp("tro18");
+    let (a, ua) = loja_beta_em_arquivo(&ca, "Caixa 1");
+    let mut s = Servico::abrir_para_teste(&ca, false).unwrap();
+    entrar(&mut s, &ua);
+    let mut criar = |nome: &str| {
+        let codigo = crate::troca::protocolo4::Identidade::gerar().unwrap().codigo_de_pedido_beta(nome);
+        ok(&mut s, "p4_gerar_convite", json!({"codigoPedido":codigo, "nome":nome, "senha":"1234"}))["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let antigo = criar("Caixa A");
+    let recente = criar("Caixa B");
+    let vigente = criar("Caixa C");
+    drop(s);
+    for (id, atraso) in [(&antigo, -2 * 86400), (&recente, -1)] {
+        let data = crate::tempo::somar_segundos(&crate::tempo::agora(), atraso).unwrap();
+        a.conn.execute("UPDATE p4_convite SET expira_em = ?1 WHERE id = ?2", params![data, id]).unwrap();
+    }
+    let estado = |id: &str| {
+        a.conn
+            .query_row("SELECT segredo_ativo IS NOT NULL FROM p4_convite WHERE id=?1", [id], |l| l.get::<_, bool>(0))
+            .optional()
+            .unwrap()
+    };
+    assert_eq!(estado(&antigo), Some(true));
+    for _ in 0..2 {
+        if ao_abrir {
+            drop(Servico::abrir_para_teste(&ca, false).unwrap());
+        } else {
+            cofre::purgar_convites_expirados(&a.conn).unwrap();
+        }
+        assert_eq!(estado(&antigo), Some(false), "preservar o histórico sem o código vencido");
+        assert_eq!(estado(&recente), Some(false));
+        assert_eq!(estado(&vigente), Some(true));
+    }
+}
+
+#[test]
+fn tro18_ao_abrir_so_retirar_codigos_vencidos() {
+    conferir_convites_vencidos(true);
+}
+
+#[test]
+fn tro18_limpeza_preserva_o_historico_inclusive_depois_de_um_dia() {
+    conferir_convites_vencidos(false);
 }
 
 /// (de `m5_restaurar_backup_apaga_os_segredos_dos_convites`) Restaurar um backup apaga os segredos dos convites que
@@ -1124,4 +1692,131 @@ fn beta_convite_atendido_enquanto_outra_conexao_grava() {
     let (_, reg) = guardado::registro(&conn, &lr).unwrap();
     assert!(reg.autorizada(&novo.publica()));
     assert_eq!(config::ler(&conn, "t025_outra_conexao").unwrap().as_deref(), Some("gravou"));
+}
+
+#[test]
+fn contas16_convite_de_computador_retirado_pede_identidade_nova() {
+    let (ca, a, ana, mut m, porta) = loja_beta_servindo("contas16-retirado");
+    let cb = temp("contas16-novo");
+    let mut b = caixa_novo(&cb);
+    let codigo = ok(&mut b, "p4_identidade", json!({}));
+    let chave = p4::identidade_deste_caixa(&cb).unwrap().identidade.publica();
+    aprovar_de_mentira(&a, &ana, chave, "retirado", "Outro");
+    retirar_pela_tela(&ca, &ana, "retirado", "");
+    let convite = convite_da_loja(&ca, &ana, codigo["codigoPedido"].as_str().unwrap());
+    let d = json!({"convite":convite,"enderecos":format!("127.0.0.1:{porta}")});
+    let r = chamar(&mut b, "p4_juntar_com_convite", d);
+    assert!(m.encerrar(PRAZO));
+    assert_eq!(r["erro"], ingresso::TEXTO_CHAVE_RETIRADA, "{r}");
+}
+
+#[test]
+fn contas16_convite_do_gerente_que_chegou_a_32_so_explicado_com_prova() {
+    let (ca, a, ana, mut m, porta) = loja_beta_servindo("contas16-teto");
+    let cb = temp("contas16-convidado");
+    let mut b = caixa_novo(&cb);
+    let codigo = ok(&mut b, "p4_identidade", json!({}));
+    let convite = convite_da_loja(&ca, &ana, codigo["codigoPedido"].as_str().unwrap());
+    for n in 1..=31 {
+        aprovar_de_mentira(&a, &ana, [n; 32], &format!("caixa-{n}"), "Outro");
+    }
+    let tentar = |b: &mut Servico, texto: &str| {
+        chamar(b, "p4_juntar_com_convite", json!({"convite":texto,"enderecos":format!("127.0.0.1:{porta}")}))
+    };
+    let sem = tentar(&mut b, "AAAAA-BBBBB-CCCCC-DDDDD-EEEEE-F");
+    assert_eq!(sem["ok"], false);
+    assert!(!sem["erro"].to_string().contains("32 computadores"), "{sem}");
+    let r = tentar(&mut b, &convite);
+    assert!(m.encerrar(PRAZO));
+    assert_eq!(r["erro"], ingresso::TEXTO_TETO_AO_ATENDER, "{r}");
+}
+
+#[test]
+fn contas16_todos_os_tipos_criados_tem_regra() {
+    use std::collections::BTreeSet;
+    use RegraDoAviso::*;
+    let esperados = [
+        ("registro", Cadastro),
+        ("resumo", Resumo),
+        ("contagem_concorrente", Acao("ajustar_estoque")),
+        ("orcamento", Pagamento),
+        ("trabalho_conclusao", Pagamento),
+        ("nota", Pagamento),
+        ("lancamento", Pagamento),
+        ("estorno_repetido", Pagamento),
+        ("desfazer_repetido", Pagamento),
+        ("cancelamento_repetido", Pagamento),
+        ("pago_a_mais", Pagamento),
+        ("vale_a_mais", Pagamento),
+        ("devolvido_a_mais", Pagamento),
+        ("devolucao_de_novo", Pagamento),
+        ("credito_fornecedor_a_mais", Pagamento),
+        ("repasse_sem_cheque", Pagamento),
+        ("deposito_repetido", Pagamento),
+        ("estorno_pagamento_repetido", Pagamento),
+        ("comissao_sobreposta", Pagamento),
+        ("ordem_a_mais", Pagamento),
+    ];
+    // Nos dois INSERTs com tipo variável, a origem são as listas dos detectores.
+    let mut criados: BTreeSet<String> =
+        CONTAS_A_MAIS.iter().map(|x| x.1.to_owned()).chain(FEITAS_DE_NOVO.iter().map(|x| x.2.to_owned())).collect();
+    let mut variaveis = 0;
+    let pasta = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/troca/sync");
+    for arquivo in std::fs::read_dir(pasta).unwrap() {
+        let caminho = arquivo.unwrap().path();
+        if !caminho.extension().is_some_and(|x| x == "rs")
+            || caminho.file_stem().unwrap().to_string_lossy().starts_with("testes")
+        {
+            continue;
+        }
+        let fonte = std::fs::read_to_string(&caminho).unwrap();
+        for sql in fonte.split("INSERT INTO sync_conflito").skip(1) {
+            let (colunas, valores) = sql.split_once(')').unwrap();
+            let indice =
+                colunas.trim_start().trim_start_matches('(').split(',').position(|c| c.trim() == "tipo").unwrap();
+            let tipo =
+                valores.split(',').nth(indice).unwrap().trim().split([' ', '\n', ')', '"', '\\']).next().unwrap();
+            if tipo == "?5" {
+                variaveis += 1;
+            } else {
+                assert!(tipo.starts_with('\''), "Confira o tipo em {caminho:?}: {tipo}");
+                criados.insert(tipo.trim_matches('\'').to_owned());
+            }
+        }
+    }
+    assert_eq!(variaveis, 2, "Confira a origem dos tipos variáveis");
+    assert_eq!(criados, esperados.iter().map(|x| x.0.to_owned()).collect());
+    for (tipo, regra) in esperados {
+        assert_eq!(regra_do_aviso("produto", tipo), regra, "{tipo}");
+    }
+    // Toda tabela que viaja: o que não é cadastro do caixa pede o gerente, também a que for criada depois.
+    let do_caixa =
+        "produto produto_aplicacao produto_equivalente produto_fornecedor produto_codigo_antigo produto_gtin \
+                    faixa_codigo unidade pessoa pessoa_veiculo vocabulario_uso vocabulario_esquecido \
+                    usuario_preferencia trabalho trabalho_linhagem";
+    let do_caixa: BTreeSet<&str> = do_caixa.split_whitespace().collect();
+    // Estas têm a permissão delas: o `registro` confere campo por campo, e o `resumo`, a da tela onde se mudam.
+    let com_permissao = [
+        ("produto_preco", "precos"),
+        ("tabela_preco", "precos"),
+        ("categoria", "financeiro"),
+        ("conta_loja", "financeiro"),
+        ("regra_st", "configuracoes"),
+        ("config", "configuracoes"),
+    ];
+    for tabela in TABELAS.iter().copied().chain(["tabela_nova"]) {
+        let (registro, resumo) = match com_permissao.iter().find(|(t, _)| *t == tabela) {
+            Some((_, acao)) => (Cadastro, Acao(acao)),
+            None if do_caixa.contains(tabela) => (Cadastro, Resumo),
+            None if tabela == "meta" => (Acao("resultados"), Acao("resultados")),
+            None => (Pagamento, Pagamento),
+        };
+        assert_eq!(regra_do_aviso(tabela, "registro"), registro, "{tabela}");
+        assert_eq!(regra_do_aviso(tabela, "resumo"), resumo, "{tabela}");
+    }
+    assert_eq!(regra_do_aviso("meta", "trabalho_conclusao"), Acao("resultados"));
+    for tipo in ["registro", "resumo"] {
+        assert_eq!(regra_do_aviso("pagamento", tipo), Pagamento);
+    }
+    assert_eq!(regra_do_aviso("pessoa", "novo"), Desconhecido);
 }

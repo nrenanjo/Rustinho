@@ -298,10 +298,10 @@ pub fn usar(
     if !valido {
         return Err(crate::erro::Erro::validacao("Valor inválido para este dado."));
     }
+    // COM-14. A descoberta guarda a sugestão e o piso. A primeira emissão reserva a série.
     if matches!(campo, "serieNfce" | "serieNfe") {
-        // C-M4 da R1: a série passa a ser deste computador (recusa a de outro).
         let modelo = if campo == "serieNfce" { 65 } else { 55 };
-        crate::nota_fiscal::reservar_serie(tx, dispositivo, modelo, valor.parse().unwrap_or(0))?;
+        crate::nota_fiscal::conferir_estacao(tx, dispositivo, modelo, valor.parse().unwrap_or(0))?;
     }
     crate::config::gravar(tx, chave, &valor)?;
     let mut detalhes = vec![format!("Dado fiscal confirmado a partir das notas da loja: {campo} = {valor}")];
@@ -313,6 +313,7 @@ pub fn usar(
         let serie: i64 = valor.parse().unwrap_or(0);
         let piso = crate::nota_fiscal::chave_do_piso(ambiente, modelo, serie);
         let antes: i64 = crate::config::ler(tx, &piso)?.and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+        crate::nota_fiscal::confirmar_piso(tx, ambiente, modelo, serie, antes.max(numero))?;
         if numero > antes {
             crate::config::gravar(tx, &piso, &numero.to_string())?;
             detalhes.push(format!("A próxima nota desta série sai depois da {numero}"));
@@ -703,6 +704,7 @@ mod testes {
         let u = crate::usuarios::criar(&b.conn, &b.dispositivo, "Ana", "senha-da-ana-1", true).unwrap().id;
         usar(&b.conn, &b.dispositivo, &u, "serieNfce", "1", Some((1, 3452))).unwrap();
         let piso = crate::nota_fiscal::chave_do_piso(1, 65, 1);
+        assert_eq!(crate::nota_fiscal::estacao_da_serie(&b.conn, 65, 1).unwrap(), None);
         assert_eq!(crate::config::ler(&b.conn, &piso).unwrap().as_deref(), Some("3452"));
         usar(&b.conn, &b.dispositivo, &u, "serieNfce", "1", Some((1, 100))).unwrap();
         assert_eq!(crate::config::ler(&b.conn, &piso).unwrap().as_deref(), Some("3452"), "só sobe");
