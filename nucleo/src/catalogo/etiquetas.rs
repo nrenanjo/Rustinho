@@ -82,6 +82,14 @@ pub fn modelo(id: &str) -> &'static Modelo {
 pub struct Item {
     pub produto_id: String,
     pub quantidade: i64,
+    pub preco_normal: Option<String>,
+    pub oferta: Option<Oferta>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Oferta {
+    pub preco: String,
+    pub validade: String,
 }
 
 #[derive(Debug, Default, Clone, Deserialize)]
@@ -118,6 +126,7 @@ pub struct Etiqueta {
     pub produto_id: String,
     pub nome: String,
     pub preco: String,
+    pub oferta: Option<Oferta>,
     pub codigo: String,
     /// Barras e espaços: "1" barra, "0" espaço, uma letra por módulo.
     pub barras: String,
@@ -130,33 +139,42 @@ pub struct Etiqueta {
 }
 
 pub fn etiqueta(conn: &Connection, produto_id: &str) -> Resultado<Etiqueta> {
-    let (nome, codigo, barras, preco): (String, String, String, Option<i64>) = conn
+    let (nome, codigo, barras, preco, oferta) = conn
         .query_row(
-            "SELECT p.nome, p.codigo, p.codigo_barras, (SELECT preco FROM produto_preco WHERE produto_id = p.id AND tabela = 1)
-               FROM produto p WHERE p.id = ?1",
+            &format!("SELECT p.nome, p.codigo, p.codigo_barras, (SELECT preco FROM produto_preco WHERE produto_id = p.id AND tabela = 1),
+                             CASE WHEN {} THEN p.oferta_preco END,p.oferta_ate
+                        FROM produto p WHERE p.id = ?1", crate::produtos::SQL_EM_OFERTA),
             [produto_id],
-            |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?)),
+            |l| {
+                let ate: String = l.get(5)?;
+                let oferta = l.get::<_,Option<i64>>(4)?.map(|valor| Oferta {
+                    preco:numeros::escrever_dinheiro(valor),
+                    validade:if ate.is_empty() { "Sem data final".into() } else { format!("Até {}", crate::fiscal::data_br(&ate)) },
+                });
+                Ok((l.get::<_,String>(0)?,l.get::<_,String>(1)?,l.get::<_,String>(2)?,l.get::<_,Option<i64>>(3)?,oferta))
+            },
         )
         .optional()?
         .ok_or_else(|| Erro::NaoEncontrado("Peça".into()))?;
     // T087 (revisão de 10/12): o código não-GTIN que o Code 128 não desenha (mais de 40 caracteres, acento) não deixa
     // a etiqueta sem barras: ela sai com o código interno, como a peça sem código de barras.
-    let barras_128 = if barras.is_empty() { None } else { code128(&barras) };
     let (modulos, texto) = if barras.len() == 13 && gtin::gtin_valido(&barras) {
         (ean13(&barras).unwrap_or_default(), barras.clone())
-    } else if let Some(m) = barras_128 {
+    } else if let Some(m) = code128(&barras) {
         (m, barras.clone())
     } else {
-        (code128(&codigo).unwrap_or_default(), codigo.clone())
+        let lido = codigo_interno_para_leitura(conn, produto_id, &codigo)?;
+        (code128(&lido).unwrap_or_default(), codigo.clone())
     };
     // Etiqueta com um código que leva a outra peça faria o leitor pegar a
-    // peça errada: não sai até o gerente resolver.
+    // peça errada: não sai até resolver a duplicata.
     let bloqueio = match crate::faixas::problema_da_peca(conn, produto_id)? {
         Some(p) if codigo.is_empty() => format!("{p} Até lá, não sai etiqueta."),
+        Some(p) if p.contains("Duplicatas no assistente de XML") => p,
         // Caso 4 (C8, 0.9.18): a parte certa (a pílula Gerente não tem mais os
-        // códigos: eles ficam em Simultaneidade › Duplicatas desde a 0.9.15).
+        // códigos: eles ficam em Assistente de XML › Duplicatas).
         Some(p) => {
-            format!("{p} Resolva em Configurações › Simultaneidade › Duplicatas (Códigos das peças) antes de imprimir.")
+            format!("{p} Resolva em Assistente de XML › Duplicatas (Códigos das peças) antes de imprimir.")
         }
         None => String::new(),
     };
@@ -165,11 +183,35 @@ pub fn etiqueta(conn: &Connection, produto_id: &str) -> Resultado<Etiqueta> {
         produto_id: produto_id.to_string(),
         nome,
         preco: preco.map(numeros::escrever_dinheiro).unwrap_or_default(),
+        oferta,
         sem_preco: preco.unwrap_or(0) <= 0,
         codigo,
         barras: modulos,
         texto_barras: texto,
     })
+}
+
+// Só o código interno no formato automático de faixas::proximo_automatico.
+// O fabricante e o texto impresso conservam a grafia da ficha.
+fn codigo_interno_para_leitura(conn: &Connection, produto_id: &str, codigo: &str) -> Resultado<String> {
+    let b = codigo.as_bytes();
+    if b.len() == 18
+        && b[0] == b'C'
+        && b[1..13].iter().all(|c| b"0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(c))
+        && b[13] == b'-'
+        && b[14..].iter().all(u8::is_ascii_digit)
+    {
+        let curto = codigo.replace('-', "");
+        // A busca põe os exatos primeiro. Inclui inativas como em Peças
+        // e confere também originais, similares, fornecedores e antigos.
+        let opcoes = crate::busca::buscar(conn, &curto, true, 2)?;
+        if opcoes.first().is_some_and(|p| p.ativo && p.codigo_exato && p.id == produto_id)
+            && !opcoes.get(1).is_some_and(|p| p.codigo_exato)
+        {
+            return Ok(curto);
+        }
+    }
+    Ok(codigo.to_owned())
 }
 
 /// Monta as folhas: a resposta vai para a janela, que desenha o PDF.
@@ -186,13 +228,22 @@ pub fn montar(conn: &Connection, p: &Pedido) -> Resultado<Value> {
         return Err(Erro::validacao("Use no máximo 5.000 etiquetas de uma vez."));
     }
     let inicio = p.inicio.clamp(1, por_folha);
-    // Guarda as escolhas para a próxima vez.
-    config::gravar(conn, "etiqueta_modelo", m.id)?;
-    config::gravar(conn, "etiqueta_barras", if p.barras { "1" } else { "0" })?;
-    config::gravar(conn, "etiqueta_loja", if p.loja { "1" } else { "0" })?;
-    config::gravar(conn, "etiqueta_ajuste_x", &p.ajuste_x.clamp(-100, 100).to_string())?;
-    config::gravar(conn, "etiqueta_ajuste_y", &p.ajuste_y.clamp(-100, 100).to_string())?;
-
+    // Só as posições usadas na folha podem limitar o ajuste da impressora.
+    // As margens internas são as mesmas do desenho no PDF.
+    let dx = p.ajuste_x.clamp(-100, 100) as f64 / 10.0;
+    let dy = p.ajuste_y.clamp(-100, 100) as f64 / 10.0;
+    for n in 0..total.min(por_folha) {
+        let pos = (inicio - 1 + n) % por_folha;
+        let x = m.esquerda + dx + (pos % m.colunas) as f64 * (m.largura + m.espaco_h);
+        let y = m.topo + dy + (pos / m.colunas) as f64 * (m.altura + m.espaco_v);
+        let margem = if p.barras { 0.0 } else { 1.6 };
+        if x + margem < 0.0 || x + m.largura - margem > 210.0 {
+            return Err(Erro::campo("ajusteX", "O ajuste para o lado corta uma etiqueta. Aproxime o valor de zero."));
+        }
+        if y + 1.44 < 0.0 || y + m.altura - 1.28 > 297.0 {
+            return Err(Erro::campo("ajusteY", "O ajuste de altura corta uma etiqueta. Aproxime o valor de zero."));
+        }
+    }
     let loja = if p.loja { config::nome_loja(conn)? } else { String::new() };
     let mut lista = Vec::new();
     for it in &p.itens {
@@ -203,9 +254,27 @@ pub fn montar(conn: &Connection, p: &Pedido) -> Resultado<Value> {
         if !e.bloqueio.is_empty() {
             return Err(Erro::validacao(format!("{}: {}", e.nome, e.bloqueio)));
         }
+        // A opção só confirma o que estava na prévia. O preço vem da ficha.
+        let (preco, validade) = match (&it.oferta, &e.oferta) {
+            (Some(pedida), Some(atual)) if pedida == atual => (format!("R$ {}", atual.preco), atual.validade.as_str()),
+            (Some(_), _) => {
+                return Err(Erro::campo(
+                    "oferta",
+                    format!("A oferta de {} mudou ou terminou. Confira o preço antes de imprimir.", e.nome),
+                ))
+            }
+            (None, _) if it.preco_normal.as_ref().is_some_and(|preco| preco != &e.preco) => {
+                return Err(Erro::campo(
+                    "precoNormal",
+                    format!("O preço de {} mudou. Confira antes de imprimir.", e.nome),
+                ))
+            }
+            (None, _) => (if e.sem_preco { String::new() } else { format!("R$ {}", e.preco) }, ""),
+        };
         let v = json!({
             "nome": e.nome,
-            "preco": if e.sem_preco { String::new() } else { format!("R$ {}", e.preco) },
+            "preco": preco,
+            "validade": validade,
             "codigo": format!("cód. {}", e.codigo),
             "barras": if p.barras { e.barras } else { String::new() },
             "textoBarras": if p.barras { e.texto_barras } else { String::new() },
@@ -284,27 +353,40 @@ fn larguras(simbolo: usize, saida: &mut String) {
     }
 }
 
-/// Code 128 em módulos. Só números (quantidade par): conjunto C, mais
-/// compacto; o resto: conjunto B (letras, números e símbolos comuns).
+/// Code 128 em módulos. Em B cada símbolo leva um caractere. Em C leva dois dígitos.
 pub fn code128(texto: &str) -> Option<String> {
-    if texto.is_empty() || texto.len() > 40 {
+    let b = texto.as_bytes();
+    if b.is_empty() || b.len() > 40 || !b.iter().all(|v| (32..=126).contains(v)) {
         return None;
     }
-    let mut valores: Vec<usize> = Vec::new();
-    if texto.len().is_multiple_of(2) && texto.chars().all(|c| c.is_ascii_digit()) {
-        valores.push(START_C);
-        let b = texto.as_bytes();
-        for par in b.chunks(2) {
-            valores.push(((par[0] - b'0') * 10 + (par[1] - b'0')) as usize);
+    // Menor custo do trecho restante a partir de cada conjunto. Uma
+    // troca custa um símbolo. Em caso de empate, fique no conjunto atual.
+    let mut custo = [[0; 2]; 41];
+    let mut usar_par = [[false; 2]; 40];
+    for i in (0..b.len()).rev() {
+        let letra = 1 + custo[i + 1][0];
+        let par = if i + 1 < b.len() && b[i].is_ascii_digit() && b[i + 1].is_ascii_digit() {
+            1 + custo[i + 2][1]
+        } else {
+            b.len() + 2
+        };
+        custo[i] = [letra.min(1 + par), par.min(1 + letra)];
+        usar_par[i] = [1 + par < letra, par <= 1 + letra];
+    }
+    let mut pares = custo[0][1] < custo[0][0];
+    let mut valores = vec![if pares { START_C } else { START_B }];
+    let mut i = 0;
+    while i < b.len() {
+        if usar_par[i][pares as usize] != pares {
+            pares = !pares;
+            valores.push(if pares { 99 } else { 100 });
         }
-    } else {
-        valores.push(START_B);
-        for c in texto.chars() {
-            let v = c as u32;
-            if !(32..=126).contains(&v) {
-                return None;
-            }
-            valores.push((v - 32) as usize);
+        if pares {
+            valores.push(((b[i] - b'0') * 10 + (b[i + 1] - b'0')) as usize);
+            i += 2;
+        } else {
+            valores.push((b[i] - 32) as usize);
+            i += 1;
         }
     }
     let soma: usize = valores[0] + valores.iter().enumerate().skip(1).map(|(i, v)| i * v).sum::<usize>();
@@ -332,12 +414,28 @@ mod comandos {
 
     pub const COMANDOS: &[Comando] = &[
         Comando { nome: "etiquetas_opcoes", classe: Classe::Leitura, funcao: etiquetas_opcoes },
+        Comando { nome: "etiquetas_guardar_opcoes", classe: Classe::Caixa, funcao: guardar_opcoes },
         Comando { nome: "etiqueta_previa", classe: Classe::Leitura, funcao: etiqueta_previa },
         Comando { nome: "etiquetas_da_compra", classe: Classe::Leitura, funcao: etiquetas_da_compra },
     ];
 
     fn etiquetas_opcoes(p: &mut Pedido, _dados: Value) -> Resultado<Value> {
         etiquetas::opcoes(p.conn)
+    }
+
+    // A impressão é uma consulta. Só a preferência de folha é gravada
+    // em separado. Uma promoção nunca fica marcada para o próximo pedido.
+    fn guardar_opcoes(p: &mut Pedido, dados: Value) -> Resultado<Value> {
+        use crate::config;
+        let d: etiquetas::Pedido = ler(dados)?;
+        let tx = p.conn.transaction()?;
+        config::gravar(&tx, "etiqueta_modelo", etiquetas::modelo(&d.modelo).id)?;
+        config::gravar(&tx, "etiqueta_barras", if d.barras { "1" } else { "0" })?;
+        config::gravar(&tx, "etiqueta_loja", if d.loja { "1" } else { "0" })?;
+        config::gravar(&tx, "etiqueta_ajuste_x", &d.ajuste_x.clamp(-100, 100).to_string())?;
+        config::gravar(&tx, "etiqueta_ajuste_y", &d.ajuste_y.clamp(-100, 100).to_string())?;
+        tx.commit()?;
+        Ok(json!(true))
     }
 
     fn etiqueta_previa(p: &mut Pedido, dados: Value) -> Resultado<Value> {
@@ -367,11 +465,98 @@ mod comandos {
 mod testes {
     use super::*;
 
+    fn ler_code128(modulos: &str) -> String {
+        let dados = modulos.strip_suffix("1100011101011").expect("fim do Code 128");
+        let mut simbolos = Vec::new();
+        for bloco in dados.as_bytes().chunks(11) {
+            assert_eq!(bloco[0], b'1');
+            let larguras: String = bloco.chunk_by(|a, b| a == b).map(|s| (b'0' + s.len() as u8) as char).collect();
+            simbolos.push(CODE128.iter().position(|&s| s == larguras).expect("símbolo válido"));
+        }
+        let verificador = simbolos.pop().unwrap();
+        let mut soma = simbolos[0];
+        assert!(matches!(soma, 104 | 105));
+        let mut pares = soma == 105;
+        let mut texto = String::new();
+        for (i, &v) in simbolos.iter().enumerate().skip(1) {
+            soma += i * v;
+            match (pares, v) {
+                (true, 100) => pares = false,
+                (false, 99) => pares = true,
+                (true, 0..=99) => texto.push_str(&format!("{v:02}")),
+                (false, 0..=94) => texto.push((v as u8 + 32) as char),
+                _ => panic!("símbolo inesperado {v}"),
+            }
+        }
+        assert_eq!(verificador, soma % 103);
+        texto
+    }
+
+    #[test]
+    fn etiqueta16_code128_menor_com_o_mesmo_texto() {
+        // Conta os símbolos de dados e trocas, sem início, verificador e fim.
+        for (texto, minimo) in [
+            ("CABCDEFGHJKMN-0001", 17),
+            ("0099999", 5),
+            ("12345AB", 6),
+            ("AB12345", 6),
+            ("Aa1234567Z", 9),
+            ("1234a123456B0099", 13),
+            ("ABCD ~", 6),
+        ] {
+            let barras = code128(texto).unwrap();
+            assert_eq!(ler_code128(&barras), texto);
+            assert_eq!(barras.len(), 35 + 11 * minimo, "{texto}");
+        }
+        for n in 1..=40 {
+            for inicio in 0..=n {
+                for fim in inicio..=n {
+                    let t = format!("{}{}{}", "A".repeat(inicio), "9".repeat(fim - inicio), "z".repeat(n - fim));
+                    let barras = code128(&t).unwrap();
+                    assert_eq!(ler_code128(&barras), t);
+                    let pares = (fim - inicio) / 2;
+                    let trocas = if fim - inicio == n { n % 2 } else { usize::from(inicio > 0) + usize::from(fim < n) };
+                    assert_eq!(barras.len(), 35 + 11 * (n - pares.saturating_sub(trocas)), "{t}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn etiqueta16_automatico_so_tira_hifen_das_barras() {
+        let (b, u) = crate::faixas::para_testes::loja("Balcão");
+        let id = crate::faixas::para_testes::peca(&b, &u, "Filtro de ar");
+        let e = etiqueta(&b.conn, &id).unwrap();
+        assert_eq!(e.texto_barras, e.codigo);
+        assert!(e.codigo.ends_with("-0001"));
+        assert_eq!(ler_code128(&e.barras), e.codigo.replace('-', ""));
+    }
+
+    #[test]
+    fn etiqueta16_fabricante_e_ean_mantem_o_texto() {
+        let (b, u) = crate::faixas::para_testes::loja("Balcão");
+        for barras in ["7891234567895", "C7MK9Q2AXB3TR-0001", "FAB-00123456-A"] {
+            let mut f = crate::produtos::ficha_nova(&b.conn).unwrap();
+            f.nome = format!("Correia {barras}");
+            f.codigo_barras = barras.into();
+            f.custo = "10".into();
+            let id = crate::produtos::salvar(&b.conn, &b.dispositivo, &u, &f).unwrap();
+            let e = etiqueta(&b.conn, &id).unwrap();
+            assert_eq!(e.texto_barras, barras);
+            if barras.len() == 13 {
+                assert_eq!(e.barras, ean13(barras).unwrap());
+            } else {
+                assert_eq!(ler_code128(&e.barras), barras);
+                assert!(e.barras.len() <= 35 + 11 * barras.len());
+            }
+        }
+    }
+
     /// R-10: quantidade absurda vinda da tela não estoura a soma.
     #[test]
     fn quantidade_enorme_nao_estoura() {
         let b = crate::banco::Banco::em_memoria().unwrap();
-        let it = Item { produto_id: "x".into(), quantidade: i64::MAX };
+        let it = Item { produto_id: "x".into(), quantidade: i64::MAX, ..Default::default() };
         let p = Pedido { itens: vec![it.clone(), it], modelo: "a4".into(), inicio: 1, ..Default::default() };
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| montar(&b.conn, &p)))
             .expect("não pode dar pânico");

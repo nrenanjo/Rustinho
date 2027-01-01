@@ -6,7 +6,7 @@ o disparo (o evento certo leva ao lugar certo), a conclusão, a desistência
 sem perder o que já estava feito, que não há ciclo (nenhuma tela empilhada a
 mais) e, quando há dinheiro ou dados, que nada é gravado sem um clique.
 
-  8. modo seguro: a faixa leva a Configurações › Backup (restaurar). Pede a
+  8. modo seguro: o aviso leva a Configurações › Backup (restaurar). Pede a
      senha do gerente ao caixa; desistir volta; restaurar continua pedindo a
      confirmação e a senha; nenhum backup é apagado; depois de restaurar, vai
      para a entrada (não retoma a operação de antes).
@@ -31,12 +31,12 @@ mais) e, quando há dinheiro ou dados, que nada é gravado sem um clique.
      desistir (Esc) volta ao Receber com a janelinha reaberta e o valor de
      antes; aceitar como está (decisão do gerente, com motivo) volta só quando
      o núcleo confirma, e o recebimento só acontece com o clique.
-  9b. Duplicatas → "Ver no histórico" filtra pelo registro do conflito; a pílula volta.
+  9b. Duplicatas → "Ver no histórico" filtra pelo registro do conflito; o Esc volta.
   9e. Início → a notificação Fiscal leva à Loja pela guia; desistir volta.
   10b. Comissões: o fechamento pago → "Ver no A pagar" → volta; nada muda.
-  9. conferência (9a, 9c, 9d, já feitos na 0.9.17): do Início, "Ver
-     duplicatas", "Ver caixas" e "Ver backup" levam à parte certa da
-     Simultaneidade, e o "voltar" (Esc) devolve ao Início; o caixa que
+  9. conferência (9a, 9c, 9d, já feitos na 0.9.17): do Início, o "Ver" das
+     pílulas da diferença entre caixas, do caixa de outra loja e da cópia
+     que falta leva à parte certa, e o Esc devolve ao Início; o caixa que
      desiste da senha volta ao Início, sem o recado espúrio do
      Backup por trás do pedido da senha.
 
@@ -61,7 +61,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _aux_nucleo  # noqa: E402
 import telas_d09 as base  # noqa: E402
 import telas_modo_seguro as seguro  # noqa: E402
-from telas_d09 import PROGRAMA, RAIZ, simples  # noqa: E402
+from telas_d09 import (PROGRAMA, RAIZ, dentro_do_vao, janelinha_no_vao, pilula_com, pilulas_do_vao,  # noqa: E402
+                       setas_da_tela, simples, vao_da_tela)
 import tela_virtual  # noqa: E402
 
 base.TELA = os.environ.get("RUSTINHO_TELA", ":88")
@@ -254,10 +255,10 @@ class Rustinho(base.Rustinho):
         """A seta da tela é só o desenho, sem texto ao lado (D-V1, correção definitiva do dono, 07/11/2026):
         a área de toque fica quadrada. No celular (T047, pedido do dono de 18/11/2026), a tela NÃO tem a seta (o
         "voltar" do Android faz o mesmo): confere que não há seta nenhuma (sem janelinha aberta)."""
-        s = self.setas()
         if CELULAR:
-            return not s
-        return bool(s) and s[0][2] == s[0][3]
+            return not self.setas()
+        s = setas_da_tela(self.textos())[0]
+        return s is not None and s[2] == s[3]
 
     def clicar_seta_de_cima(self):
         """A seta de cima (a da janelinha aberta, ou a da tela). No celular, nem a tela (T047) nem a janelinha
@@ -404,9 +405,16 @@ class Rustinho(base.Rustinho):
         if not CELULAR:
             pilulas = [m["retangulo"] for m in medidas
                        if m["tipo"] == "tap" and m["componente"] == "Pilulas" and m["nome"] in nomes_pilulas]
-            if not pilulas:
+            if pilulas:
+                topo = max(topo, *(y + h for _, y, _, h in pilulas))
+            elif texto == "Restaurar" and _lista_de_copias(tx):
+                # A lista de restauração tem cabeçalho próprio, sem abas.
+                vao = vao_da_tela(tx)
+                if not vao or not vao["parado"] or not vao["altura"]:
+                    return None
+                wh = min(wh, vao["corte"] - wy)
+            else:
                 return None
-            topo = max(topo, *(y + h for _, y, _, h in pilulas))
         direita, base = wx + ww, wy + wh
         acoes = [m["retangulo"] for m in medidas
                  if m["tipo"] == "botao" and m["nome"] == texto and m["ativo"]]
@@ -638,9 +646,37 @@ class Placar:
 BOTAO_8 = "Restaurar um backup"
 
 
+def pilula_do_modo_seguro(r):
+    """A pílula do modo seguro, à vista e inteira: a última do vão (0.9.20; dono, 29 e 30/12/2026). Pelo lugar, e não pela
+    frase. None, se ela não está lá."""
+    tx = r.esperar_vao(lambda t: bool(pilulas_do_vao(t)))
+    todas = pilulas_do_vao(tx)
+    return todas[-1] if todas and todas[-1]["frase"] and not todas[-1]["cortada"] \
+        and dentro_do_vao(todas[-1]["ret"], vao_da_tela(tx)) else None
+
+
+def tem_o_botao(p):
+    return p is not None and p["botao"] is not None and p["botao"][2] == BOTAO_8
+
+
 def lista_backups(pasta):
     b = os.path.join(pasta, "backups")
     return sorted(n for n in os.listdir(b) if not n.startswith(".")) if os.path.isdir(b) else []
+
+
+def _lista_de_copias(tx):
+    return {"Restaurar uma cópia", "Cópias disponíveis", "Data da cópia", "Abrir outro arquivo…", "Restaurar"} <= {
+        texto for _, _, texto in tx}
+
+
+def _guia_encerrada(r):
+    textos = {t for _, _, t in r.textos()}
+    return "TESTE_GUIA:" in textos and "TESTE_DESTAQUE_ATIVO:0" in textos and not any(
+        "ainda não foi concluída" in t or t.startswith("Pronto.") for t in textos)
+
+
+def _senha_do_gerente(tx):
+    return any(t == "Senha do gerente" and (x, y, "TESTE_ROTULO_COM_FOCO") in tx for x, y, t in tx)
 
 
 def caso8(placar, fotos):
@@ -662,37 +698,42 @@ def caso8(placar, fotos):
         antes = sha(db)
         backups_antes = lista_backups(pasta)
 
-        # 8a. Na entrada, a faixa aparece sem o botão (ninguém dentro).
+        # 8a. Na entrada, o aviso (no abismo) aparece sem o botão (ninguém dentro).
         r = placar.abrir(pasta, "TelaVender", {}, fotos, "8a-caixa")
         try:
-            ok("8a: na entrada, a faixa do modo seguro aparece",
-               r.esperar(lambda: r.tem("Modo seguro"), 30), r.foto("-0"))
-            ok("8a: na entrada, sem o botão (ninguém dentro)", not r.tem_igual(BOTAO_8), r.foto("-0"))
+            r.esperar(lambda: pilula_do_modo_seguro(r) is not None, 30)
+            fixa = pilula_do_modo_seguro(r)
+            ok("8a: na entrada, o aviso do modo seguro aparece", fixa is not None, r.foto("-0"))
+            ok("8a: na entrada, sem o botão (ninguém dentro)", not tem_o_botao(fixa) and not r.tem_igual(BOTAO_8), r.foto("-0"))
             r.entrar("Bia")
             f = r.foto("-1")
             vender = r.pilha()
-            ok("8a: dentro (caixa), a faixa tem o botão " + BOTAO_8, r.tem_igual(BOTAO_8), f)
+            ok("8a: dentro (caixa), o aviso tem o botão " + BOTAO_8, tem_o_botao(pilula_do_modo_seguro(r)), f)
             r.clicar(BOTAO_8)
             f = r.foto("-2")
             ok("8a: o caixa: pede a senha do gerente", r.esperar(lambda: r.tem(PEDIDO) or r.tem("Liberar")), f)
-            ok("8a: Configurações por cima da tela de antes (uma só)", r.pilha() == vender + 1, f)
+            ok("8a: antes da senha, Configurações não entra na pilha",
+               r.pilha() == vender and not r.tem("Fazer backup agora") and not r.tem("Cópias disponíveis"), f)
             xdo("key", "Escape")
             f = r.foto("-3")
             ok("8a: desistir da senha (Esc) volta à tela de antes", r.esperar(lambda: r.pilha() == vender), f)
-            ok("8a: a faixa continua lá", r.tem("Modo seguro") and r.tem_igual(BOTAO_8), f)
+            ok("8a: o aviso continua lá", tem_o_botao(pilula_do_modo_seguro(r)), f)
             r.clicar(BOTAO_8)
-            r.esperar(lambda: r.tem("Liberar"))
-            time.sleep(0.5)
-            r.digitar(SENHA["Ana"])
-            xdo("key", "Return")
+            if not pedir_consulta(r, ok, "8a", "Simultaneidade"):
+                raise AssertionError("faltou a autorização de consulta")
+            abriu = r.esperar(lambda: _lista_de_copias(r.textos()) and not r.tem(PEDIDO))
             f = r.foto("-4")
-            ok("8a: com a senha, abre Simultaneidade › Backup",
-               r.esperar(lambda: r.tem("Fazer backup agora") and r.tem("Restaurar")), f)
+            ok("8a: com a senha, abre a lista de restauração em Simultaneidade › Backup", abriu, f)
             ok("8a: uma Configurações só", r.pilha() == vender + 1, f)
-            r.clicar(BOTAO_8)
+            # O atalho da pílula dá lugar à instrução. Tocar nela não pode empilhar outra tela.
+            instrucao = "Modo seguro. Confira a cópia mais nova e toque em Restaurar."
+            ok("8a: a guia mostra a instrução no lugar do atalho", r.esperar(lambda: r.tem_igual(instrucao))
+               and not r.tem_igual(BOTAO_8), f)
+            tocou = r.clicar(instrucao)
             time.sleep(1.5)
             f = r.foto("-5")
-            ok("8a: o botão de novo, já no Backup, não empilha outra (sem ciclo)", r.pilha() == vender + 1, f)
+            ok("8a: tocar de novo no aviso não empilha outra (sem ciclo)",
+               tocou and r.pilha() == vender + 1 and _lista_de_copias(r.textos()), f)
             xdo("key", "Escape")
             f = r.foto("-6")
             ok("8a: Esc volta à tela de antes", r.esperar(lambda: r.pilha() == vender), f)
@@ -702,21 +743,28 @@ def caso8(placar, fotos):
         ok("8a: o banco não mudou (nada gravado)", sha(db) == antes)
         ok("8a: os backups continuam os mesmos", lista_backups(pasta) == backups_antes)
 
-        # 8b. Gerente, pelo Início: o aviso diz "Ver backup"; o botão da faixa
-        # leva ao Backup; restaurar pede confirmação e a senha; nada apagado.
-        r = placar.abrir(pasta, "TelaInicio", {}, fotos, "8b-gerente")
+        # 8b. Gerente, pelo Início: há um aviso só, e o botão dele leva ao
+        # Backup; restaurar pede confirmação e a senha; nada apagado.
+        r = placar.abrir(pasta, "TelaInicio", {}, fotos, "8b-gerente", medir_toque=True)
         try:
             r.entrar("Ana")
             f = r.foto("-0")
             inicio = r.pilha()
-            ok("8b: o aviso do modo seguro no Início leva ao Backup (\"Ver backup\")", r.tem_igual("Ver backup"), f)
+            fixa = pilula_do_modo_seguro(r)
+            ok("8b: no Início, um aviso só, com o botão " + BOTAO_8, tem_o_botao(fixa)
+               and sum(1 for p in pilulas_do_vao(r.textos()) if tem_o_botao(p) or p["frase"] == fixa["frase"]) == 1, f)
             r.clicar(BOTAO_8)
             f = r.foto("-1")
             ok("8b: o gerente vai direto ao Backup (sem pedir senha)",
-               r.esperar(lambda: r.tem("Fazer backup agora")) and not r.tem(PEDIDO), f)
+               r.esperar(lambda: _lista_de_copias(r.textos())) and not r.tem(PEDIDO), f)
             ok("8b: a seta é só o desenho e a tela está por cima do Início", r.seta_so_desenho() and r.pilha() == inicio + 1, f)
-            ok("8b: o backup bom está na lista", r.rolar_ate("Restaurar") and len(r.onde("Restaurar")) >= 2, r.foto("-2"))
-            r.clicar_ultimo("Restaurar")
+            visivel = r.rolar_ate_clicavel("Restaurar")
+            # O texto e a ação do único botão aparecem no mesmo ponto.
+            restaurar = r.onde("Restaurar")
+            ok("8b: o backup bom está na lista", visivel and len(restaurar) >= 2 and len(set(restaurar)) == 1
+               and any(y == by and x < bx for x, y in r.onde("Trancado") for bx, by in restaurar), r.foto("-2"))
+            if not visivel or not r.clicar_botao_seguro("Restaurar"):
+                raise AssertionError("o botão Restaurar não está à vista")
             f = r.foto("-3")
             ok("8b: restaurar pede confirmação antes", r.esperar(lambda: r.tem("Restaurar o backup de")), f)
             ok("8b: ainda nada restaurado", sha(db) == antes, f)
@@ -726,13 +774,16 @@ def caso8(placar, fotos):
             time.sleep(1)
             f = r.foto("-4")
             ok("8b: desistir da confirmação (seta) não restaura", not r.tem("Restaurar o backup de") and sha(db) == antes, f)
-            r.rolar_ate("Restaurar")
-            r.clicar_ultimo("Restaurar")
-            r.esperar(lambda: r.tem("Restaurar o backup de"))
+            if not r.rolar_ate_clicavel("Restaurar") or not r.clicar_botao_seguro("Restaurar"):
+                raise AssertionError("o botão Restaurar saiu da área à vista")
+            if not r.esperar(lambda: r.tem("Restaurar o backup de")):
+                raise AssertionError("não abriu a confirmação de restauração")
             r.clicar("Continuar")
             f = r.foto("-5")
-            ok("8b: depois da confirmação, pede a senha de um gerente",
-               r.esperar(lambda: r.tem("Senha de um gerente (backup de antes")), f)
+            pediu = r.esperar(lambda: r.tem("Senha de um gerente ou código de recuperação"))
+            ok("8b: depois da confirmação, pede a senha de um gerente", pediu, f)
+            if not pediu:
+                raise AssertionError("faltou o pedido de senha na restauração")
             ok("8b: ainda nada restaurado sem a senha", sha(db) == antes, f)
             time.sleep(0.5)
             if CELULAR:
@@ -743,7 +794,9 @@ def caso8(placar, fotos):
             f = r.foto("-6")
             ok("8b: restaurado, vai para a entrada (não retoma a operação de antes)",
                r.esperar(lambda: r.pilha() == 1 and r.tem("Ana") and not r.tem("Fazer backup agora"), 60), f)
-            ok("8b: avisa que restaurou", r.tem("restaurado"), f)
+            entrada = r.textos()
+            ok("8b: avisa que restaurou sem recusar a consulta da sessão que acabou",
+               _tem(entrada, "restaurado") and not _tem(entrada, "Só o gerente pode abrir as configurações"), f)
             ok("8b: a pilha recomeçou (entrada)", inicio is not None and r.pilha() == 1, f)
         finally:
             r.fechar()
@@ -804,8 +857,12 @@ def caso5(placar, fotos):
             # Desistir do cadastro (Esc): volta à transferência como estava.
             r.clicar("Cadastrar conta")
             f = r.foto("-3")
-            ok("5: abre o cadastro da conta nova por cima da transferência",
-               r.esperar(lambda: r.tem("Nova conta da loja")) and r.tem("Transferir de Caixa geral"), f)
+            # O abismo (dono, 30/12/2026): o cadastro toma o lugar da transferência no mesmo vão, e ela espera sem aparecer.
+            # Que ela continua por baixo, com o que foi digitado, quem prova é o Esc logo a seguir.
+            abriu = r.esperar(lambda: r.tem("Nova conta da loja"))
+            errado = janelinha_no_vao(r.esperar_vao(lambda t: janelinha_no_vao(t) == ""))
+            ok("5: abre o cadastro da conta nova no lugar da transferência, no vão",
+               abriu and not errado and not r.tem("Transferir de Caixa geral"), f"{f} {errado}")
             xdo("key", "Escape")
             time.sleep(1)
             f = r.foto("-4")
@@ -877,7 +934,8 @@ def caso4(placar, fotos):
             etiquetas = r.pilha()
             ok("4: a peça bloqueada fica à parte (Não saem agora), com o nome", r.tem("Não saem agora") and r.tem(travada), f)
             ok("4: com a causa (o código leva a outra peça)", r.tem("também é da peça") and r.tem("Filtro de óleo"), f)
-            ok("4: e a parte certa (Simultaneidade › Duplicatas)", r.tem("Simultaneidade › Duplicatas"), f)
+            # 0.9.20-dev.4: os cadastros repetidos têm lugar próprio, em Duplicatas, no assistente de XML.
+            ok("4: e a parte certa (Assistente de XML › Duplicatas)", r.tem("Assistente de XML › Duplicatas"), f)
             ok("4: as opções Ver duplicatas e Abrir a peça", r.tem_igual("Ver duplicatas") and r.tem_igual("Abrir a peça"), f)
             outras = [n for _, n in itens[1:]]
             ok("4: as outras peças da compra estão na lista", all(r.tem(n) for n in outras), f)
@@ -885,9 +943,9 @@ def caso4(placar, fotos):
             # Ver duplicatas e voltar sem resolver: continua bloqueada.
             r.clicar("Ver duplicatas")
             f = r.foto("-2")
-            ok("4: Ver duplicatas abre Simultaneidade › Duplicatas (códigos das peças)",
+            ok("4: Ver duplicatas abre Duplicatas (códigos das peças)",
                r.esperar(lambda: r.tem("Códigos das peças") and r.tem_igual("Dar código novo")), f)
-            ok("4: Configurações por cima das Etiquetas (uma só)", r.pilha() == etiquetas + 1, f)
+            ok("4: Duplicatas por cima das Etiquetas (uma só)", r.pilha() == etiquetas + 1, f)
             ok("4: a seta é só o desenho", r.seta_so_desenho(), f)
             xdo("key", "Escape")
             f = r.foto("-3")
@@ -923,7 +981,7 @@ def caso4(placar, fotos):
             f = r.foto("-7")
             ok("4: de volta às Etiquetas", r.esperar(lambda: r.pilha() == etiquetas), f)
             ok("4: resolvida, sai das bloqueadas e volta para a lista",
-               r.esperar(lambda: not r.tem("Não saem agora") and r.tem(travada)), f)
+               r.esperar(lambda: not r.tem_igual("Não saem agora") and r.tem_igual(travada)), f)
             # Desde a T051 o aviso novo espera na fila o anterior sair (4 s): o "ganhou um código novo" vem antes.
             ok("4: avisa que já pode sair", r.esperar(lambda: r.tem("já pode sair"), 12), r.foto("-8"))
             ok("4: as outras continuam na lista", all(r.tem(n) for n in outras), f)
@@ -937,7 +995,7 @@ def caso4(placar, fotos):
 # ---------------------------------------------------------------------------
 # Caso 6: rascunho de OS bloqueado por um caixa desatualizado.
 # ---------------------------------------------------------------------------
-TITULO_6 = "Rascunho de OS bloqueado por um caixa desatualizado"
+TITULO_6 = "Atualize o Rustinho para guardar o rascunho da ordem de serviço"
 
 
 # A placa do caso 6. Antes era "ABC1D23", o mesmo texto da dica do campo vazio: "com a placa digitada" passava mesmo
@@ -961,7 +1019,7 @@ def caso6(placar, fotos):
             time.sleep(0.5)
             xdo("key", "Escape")
             r.esperar(lambda: r.tem("Sair da OS?"))
-            r.clicar("Salvar rascunho")
+            r.clicar_ultimo("Salvar rascunho")
             return r.esperar(lambda: r.tem("Rascunho novo está bloqueado"))
 
         # 6b. Caixa (Bia): Ver caixas pede a senha; desistir volta à OS.
@@ -978,7 +1036,7 @@ def caso6(placar, fotos):
             f = r.foto("-3")
             ok("6b: desistir da senha volta à OS", r.esperar(lambda: r.pilha() == os_pilha and r.tem("Nova OS")), f)
             ok("6b: com a placa digitada", r.tem(PLACA), f)
-            ok("6b: avisa que a operação não foi concluída", r.tem("ainda não foi concluída"), f)
+            ok("6b: desistir apaga a frase e a luz da guia", r.esperar(lambda: _guia_encerrada(r)), f)
             ok("6b: nenhum rascunho salvo", rascunhos() == 0)
         finally:
             r.fechar()
@@ -1003,7 +1061,7 @@ def caso6(placar, fotos):
                not r.tem("Sair da OS?") and r.tem(PLACA) and r.pilha() == os_pilha, f)
             xdo("key", "Escape")
             r.esperar(lambda: r.tem("Sair da OS?"))
-            r.clicar("Salvar rascunho")
+            r.clicar_ultimo("Salvar rascunho")
             r.esperar(lambda: r.tem_igual("Ver caixas"))
             r.clicar("Ver caixas")
             f = r.foto("-3")
@@ -1015,12 +1073,12 @@ def caso6(placar, fotos):
             xdo("key", "Escape")
             f = r.foto("-4")
             ok("6a: desistir (Esc) volta à OS", r.esperar(lambda: r.pilha() == os_pilha and r.tem(PLACA)), f)
-            ok("6a: avisa que a operação não foi concluída", r.tem("ainda não foi concluída"), f)
+            ok("6a: desistir apaga a frase e a luz da guia", r.esperar(lambda: _guia_encerrada(r)), f)
             ok("6a: nenhum rascunho salvo", rascunhos() == 0)
             # Resolver: o gerente retira o caixa da loja (com motivo).
             xdo("key", "Escape")
             r.esperar(lambda: r.tem("Sair da OS?"))
-            r.clicar("Salvar rascunho")
+            r.clicar_ultimo("Salvar rascunho")
             r.esperar(lambda: r.tem_igual("Ver caixas"))
             r.clicar("Ver caixas")
             r.esperar(lambda: r.tem(TITULO_6))
@@ -1036,19 +1094,20 @@ def caso6(placar, fotos):
             xdo("key", "Return")
             # 010 (T006a; verificado na T019): na loja da Beta, a retirada é assinada pela conta do gerente: o
             # Rustinho pede a senha dele para concluir (e a confere no cadeado, fora da linha da tela).
-            ok("6a: a retirada pede a senha do gerente", r.esperar(lambda: r.tem("Confirme com a senha do gerente"), 8),
-               r.foto("-5b"))
+            if not ok("6a: a retirada pede a senha do gerente", r.esperar(lambda: r.tem("Confirme com a senha do gerente")
+                      and _senha_do_gerente(r.textos()), 8), r.foto("-5b")):
+                return
             time.sleep(0.3)
             r.digitar(SENHA["Ana"])
             xdo("key", "Return")
             f = r.foto("-6")
             ok("6a: resolvido, volta à OS (o núcleo confirmou)",
                r.esperar(lambda: r.pilha() == os_pilha and r.tem("Sair da OS?"), 12), f)
-            ok("6a: avisa \"Requisito satisfeito — conclua a operação.\"", r.tem("Requisito satisfeito"), f)
+            ok("6a: a guia confirma que já pode continuar", r.esperar(lambda: r.tem("TESTE_GUIA:Pronto. Pode continuar.")), f)
             ok("6a: a saída abre de novo com Salvar rascunho", r.tem_igual("Salvar rascunho") and not r.tem_igual("Ver caixas"), f)
             ok("6a: o rascunho NÃO foi salvo sozinho", rascunhos() == 0)
             ok("6a: o caixa foi retirado", ler(pasta, "SELECT COUNT(*) FROM caixa_retirada_chave WHERE chave = ?", chave) == [(1,)])
-            r.clicar("Salvar rascunho")
+            r.clicar_ultimo("Salvar rascunho")
             f = r.foto("-7")
             ok("6a: com o clique, o rascunho é salvo (com a placa)",
                r.esperar(lambda: rascunhos() == 1) and ler(pasta, "SELECT placa FROM ordem_servico WHERE situacao = 'rascunho'") == [(PLACA,)], f)
@@ -1074,26 +1133,25 @@ def caso9(placar, fotos):
             r.entrar("Ana")
             inicio = r.pilha()
             f = r.foto("-0")
-            ok("9: Início com as notificações (Ver duplicatas, Ver caixas)",
-               r.tem_igual("Ver duplicatas") and r.tem_igual("Ver caixas"), f)
-            for botao, parte, texto in [("Ver duplicatas", "9a", "Diferenças entre caixas"),
-                                        ("Ver caixas", "9c", "Caixas da loja")]:
-                r.clicar(botao)
+            # 0.9.20: cada notificação é uma pílula do vão, com a frase (avisos.rs) e o botão que leva ao lugar dela.
+            conflito, outra_loja, sem_copia = "diferença entre caixas", "é de outra loja", "não guardou nenhuma cópia"
+            tx = r.esperar_vao(lambda t: pilula_com(t, sem_copia) is not None)
+            ok("9: Início com as notificações (a diferença entre caixas, o caixa de outra loja e a cópia)",
+               all(pilula_com(tx, frase) for frase in (conflito, outra_loja, sem_copia)), f)
+            for frase, parte, texto in [(conflito, "9a", "Diferenças entre caixas"),
+                                        (outra_loja, "9c", "Segurança dos caixas")]:
+                clicou = r.clicar_na_pilula(frase)
+                ok(f"{parte}: a notificação vem à vista com o botão Ver", clicou == "Ver", f"{r.foto('-' + parte + 'p')} {clicou}")
                 f = r.foto("-" + parte)
-                ok(f"{parte}: {botao} abre a parte certa ({texto})",
+                ok(f"{parte}: o botão abre a parte certa ({texto})",
                    r.esperar(lambda: r.tem(texto) and r.pilha() == inicio + 1), f)
                 ok(f"{parte}: a seta é só o desenho", r.seta_so_desenho(), f)
                 xdo("key", "Escape")
                 ok(f"{parte}: Esc volta ao Início", r.esperar(lambda: r.pilha() == inicio), r.foto("-" + parte + "v"))
-            # A marca "aberta/minimizada" é deste computador: só abre o
-            # quadrado se a faixa ainda não estiver aberta.
-            if not r.tem_igual("Ver backup"):
-                r.clicar("Atenção: Backup")
-            r.esperar(lambda: r.tem_igual("Ver backup"))
-            time.sleep(1.2)  # a faixa termina de abrir (animação) antes do clique
-            r.clicar("Ver backup")
+            clicou = r.clicar_na_pilula(sem_copia, "outro")
             f = r.foto("-9d")
-            ok("9d: Ver backup abre a parte Backup",
+            ok("9d: a cópia que falta tem dois botões: Fazer agora e Ver", clicou == "Ver", f"{f} {clicou}")
+            ok("9d: Ver abre a parte Backup",
                r.esperar(lambda: r.tem("Fazer backup agora") and r.pilha() == inicio + 1), f)
             xdo("key", "Escape")
             ok("9d: Esc volta ao Início", r.esperar(lambda: r.pilha() == inicio), r.foto("-9dv"))
@@ -1103,15 +1161,11 @@ def caso9(placar, fotos):
         try:
             r.entrar("Bia")
             inicio = r.pilha()
-            # A marca "aberta/minimizada" é deste computador: só abre o
-            # quadrado se a faixa ainda não estiver aberta.
-            if not r.tem_igual("Ver backup"):
-                r.clicar("Atenção: Backup")
-            r.esperar(lambda: r.tem_igual("Ver backup"))
-            time.sleep(1.2)  # a faixa termina de abrir (animação) antes do clique
-            r.clicar("Ver backup")
+            clicou = r.clicar_na_pilula(sem_copia, "outro")
             f = r.foto("-1")
-            ok("9d (caixa): pede a senha do gerente", r.esperar(lambda: r.tem(PEDIDO)), f)
+            ok("9d (caixa): pede a senha do gerente", clicou == "Ver" and r.esperar(lambda: r.tem(PEDIDO)), f)
+            errado = janelinha_no_vao(r.esperar_vao(lambda t: janelinha_no_vao(t) == ""))
+            ok("9d (caixa): a senha é pedida no vão", not errado, f"{f} {errado}")
             ok("9d (caixa): sem o recado do backup por trás da senha",
                not r.tem("Só o gerente pode: backup") and not r.tem("Autorize: "), f)
             xdo("key", "Escape")
@@ -1125,7 +1179,33 @@ def caso9(placar, fotos):
 # ---------------------------------------------------------------------------
 # Caso 7 (dev3.3): operação com dinheiro de um registro inconsistente.
 # ---------------------------------------------------------------------------
-TITULO_7 = "Registro inconsistente: o dinheiro dele está bloqueado"
+TITULO_7 = "Este registro não confere entre os caixas"
+
+
+def pedir_consulta(r, ok, caso, parte, cancelar=False):
+    pedido = f"{parte}: {PEDIDO}"
+    abriu = r.esperar(lambda: r.tem(pedido) and r.tem_igual("Liberar"))
+    if not ok(f"{caso}: {parte} pede autorização antes de mostrar o registro",
+              abriu and not r.tem_igual("Aceitar como está") and not r.tem("Cópias disponíveis"), r.foto(f"-{caso}-{parte.split()[0]}")):
+        return False
+    if cancelar:
+        xdo("key", "Escape")
+    else:
+        if not CELULAR and not r.esperar(lambda: _senha_do_gerente(r.textos())):
+            return False
+        r.digitar(SENHA["Ana"])
+        xdo("key", "Return")
+    return True
+
+
+def autorizar_registro_na_guia(r, ok, caso):
+    """A consulta de Simultaneidade já inclui a abertura de Configurações."""
+    if not pedir_consulta(r, ok, caso, "Simultaneidade"):
+        return False
+    # A orientação pode estar visível atrás do pedido de senha.
+    return ok(f"{caso}: as consultas liberam a guia sem aceitar o registro",
+              r.esperar(lambda: not r.tem(PEDIDO) and r.tem(TITULO_7) and r.tem_igual("Aceitar como está")),
+              r.foto("-consulta-liberada"))
 
 
 def caso7(placar, fotos):
@@ -1173,8 +1253,11 @@ def caso7(placar, fotos):
             f = r.foto("-1")
             ok("7: receber o registro inconsistente mostra o motivo e Ver o registro", receber(r), f)
             f = r.foto("-2")
-            ok("7: o motivo diz o lugar (Caixas da loja) e que a operação não foi feita",
-               r.tem("Caixas da loja") and r.tem("não foi feita"), f)
+            ok("7: o motivo diz o lugar (Simultaneidade › Caixas) e que a operação não foi feita",
+               r.tem("Simultaneidade › Caixas") and r.tem("não foi feita"), f)
+            errado = janelinha_no_vao(r.esperar_vao(lambda t: janelinha_no_vao(t) == ""))
+            ok("7: o motivo abre no vão, no lugar da janelinha do recebimento", not errado and not r.tem("Receber de"),
+               f"{f} {errado}")
             ok("7: nada mudou de tela sozinho", r.pilha() == base_pilha, f)
             ok("7: nada recebido", recebimentos() == 0)
             r.clicar("Ver o registro")
@@ -1191,7 +1274,7 @@ def caso7(placar, fotos):
                r.esperar(lambda: r.pilha() == base_pilha and r.tem("Receber de")), f)
             ok("7: com os valores de antes", bool(valores["antes"]) and dinheiro(r) == valores["antes"],
                f"{f} antes={valores['antes']} depois={dinheiro(r)}")
-            ok("7: avisa que a operação não foi concluída", r.tem("ainda não foi concluída"), f)
+            ok("7: desistir apaga a frase e a luz da guia", r.esperar(lambda: _guia_encerrada(r)), f)
             ok("7: nada recebido", recebimentos() == 0)
             # Resolver: o gerente aceita como está (com motivo).
             confirmar(r, "Receber")
@@ -1228,7 +1311,7 @@ def caso7(placar, fotos):
             f = r.foto("-6")
             ok("7: resolvido, volta ao Receber (o núcleo confirmou), com a janelinha",
                r.esperar(lambda: r.pilha() == base_pilha and r.tem("Receber de"), 12), f)
-            ok("7: avisa \"Requisito satisfeito — conclua a operação.\"", r.tem("Requisito satisfeito"), f)
+            ok("7: a guia confirma que já pode continuar", r.esperar(lambda: r.tem("TESTE_GUIA:Pronto. Pode continuar.")), f)
             ok("7: o recebimento NÃO foi feito sozinho", recebimentos() == 0)
             ok("7: o registro ficou aceito pelo gerente",
                ler(pasta, "SELECT estado FROM sync_referencia WHERE chave = '[\"cr-nav7\"]'") == [("aceito",)])
@@ -1249,8 +1332,8 @@ DISPOSITIVO = "(SELECT valor FROM config WHERE chave = 'dispositivo_id')"
 
 
 def caso9b(placar, fotos):
-    """Duplicatas → "Ver no histórico" filtra pelo registro do conflito (ligação inequívoca); "Ver tudo"; a pílula
-    Duplicatas volta (sem botão de texto que só volta); nada é gravado e nenhuma tela é empilhada."""
+    """Duplicatas → "Ver no histórico" filtra pelo registro do conflito (ligação inequívoca); "Ver tudo"; a seta e o
+    Esc voltam (sem botão de texto que só volta); nada é gravado e só o Histórico fica por cima."""
     ok = placar.ok
     pasta = tempfile.mkdtemp(prefix="rustinho-loja-nav9b-")
     try:
@@ -1260,7 +1343,8 @@ def caso9b(placar, fotos):
                         "ORDER BY criado_em LIMIT 1")
         conflitos = lambda: ler(pasta, "SELECT COUNT(*) FROM sync_conflito WHERE resolvido_em IS NULL")[0][0]  # noqa: E731
         antes = conflitos()
-        r = placar.abrir(pasta, "TelaConfiguracoes", {"secao": "duplicatas"}, fotos, "9b-gerente")
+        # 0.9.20-dev.4: Duplicatas saiu das Configurações e tem tela própria.
+        r = placar.abrir(pasta, "TelaDuplicatas", {}, fotos, "9b-gerente")
         try:
             r.entrar("Ana")
             ok("9b: Duplicatas mostra o conflito com Ver no histórico",
@@ -1271,14 +1355,13 @@ def caso9b(placar, fotos):
             ok("9b: o Histórico mostra só o registro do conflito",
                r.esperar(lambda: r.tem("Só o que aconteceu com este registro")), f)
             ok("9b: com o evento do cadastro da peça", r.tem("cadastrou a peça"), f)
-            ok("9b: a mesma tela (sem empilhar)", r.pilha() == base_pilha, f)
-            ok("9b: sem botão de texto que só volta (a seta e as pílulas fazem isso)", not r.tem("Voltar às"), f)
-            if CELULAR:  # lacuna 14: volta ao alto da página, onde as pílulas ficam à vista
-                for _ in range(4):
-                    r.arrastar(para_cima=False)
-            r.clicar("Duplicatas")
+            # 0.9.20-dev.4: o Histórico continua nas Configurações, e Duplicatas é uma tela à parte: uma por cima da outra.
+            ok("9b: uma tela por cima das Duplicatas (sem ciclo)", r.pilha() == base_pilha + 1, f)
+            ok("9b: sem botão de texto que só volta (a seta faz isso)", not r.tem("Voltar às") and r.seta_so_desenho(), f)
+            xdo("key", "Escape")
             f = r.foto("-3")
-            ok("9b: a pílula Duplicatas volta à lista", r.esperar(lambda: r.tem_igual("Ver no histórico")), f)
+            ok("9b: o Esc volta à lista das Duplicatas",
+               r.esperar(lambda: r.pilha() == base_pilha and r.tem_igual("Ver no histórico")), f)
             r.rolar_ate("Ver no histórico")
             r.clicar("Ver no histórico")
             r.esperar(lambda: r.tem_igual("Ver tudo"))
@@ -1318,19 +1401,134 @@ def caso9e(placar, fotos):
             r.clicar("Informar UF e CNPJ")
             f = r.foto("-2")
             ok("9e: leva à Loja com a orientação da guia",
-               r.esperar(lambda: r.tem("Para continuar, informe a UF e o CNPJ da loja")), f)
+               r.esperar(lambda: r.tem("Passo 1 de 2. Escolha o estado da loja.") and r.tem_igual("CNPJ da loja")), f)
             ok("9e: uma tela por cima do Início (sem ciclo)", r.pilha() == inicio + 1, f)
             xdo("key", "Escape")
             f = r.foto("-3")
             ok("9e: desistir (Esc) volta ao Início", r.esperar(lambda: r.pilha() == inicio), f)
-            # O aviso vem depois que a troca de tela termina (Main.depoisDaTroca): espera por ele, em vez de olhar uma
-            # vez só logo depois da volta (com a máquina carregada, a troca demora e o aviso chega depois da leitura).
-            ok("9e: avisa que não foi concluída", r.esperar(lambda: r.tem("ainda não foi concluída"), 8), f)
+            ok("9e: desistir apaga a frase e a luz da guia", r.esperar(lambda: _guia_encerrada(r)), f)
             ok("9e: nada gravado", cnpj() == "")
         finally:
             r.fechar()
     finally:
         shutil.rmtree(pasta, ignore_errors=True)
+
+
+def comissao_paga(pasta):
+    por_fora(pasta, f"""
+        INSERT INTO conta_pagar (id, categoria_id, descricao, valor, vencimento, criado_em, dispositivo, competencia)
+          VALUES ('cp-nav10b', 'cat-comissoes', 'Comissão de Ana · teste', 1000, date('now'), {AGORA}, {DISPOSITIVO},
+                  strftime('%Y-%m', 'now'));
+        INSERT INTO pagamento (id, conta_pagar_id, data, valor, forma, criado_em, dispositivo)
+          VALUES ('pg-nav10b', 'cp-nav10b', date('now'), 1000, 'dinheiro', {AGORA}, {DISPOSITIVO});
+        INSERT INTO comissao_fechamento (id, usuario_id, de, ate, vendas, total_vendido, valor, conta_pagar_id,
+                                         criado_em, dispositivo)
+          SELECT 'cf-nav10b', id, date('now', 'start of month'), date('now'), 1, 10000, 1000, 'cp-nav10b',
+                 {AGORA}, {DISPOSITIVO} FROM usuario WHERE nome = 'Ana';""")
+
+
+def caso10c(placar, fotos):
+    """Financeiro restrito. Consultar e gravar exigem autorizações distintas com o caixa conectado."""
+    for operacao in ("fechar", "estornar"):
+        with tempfile.TemporaryDirectory(prefix="rustinho-loja-nav10c-") as pasta:
+            conferir_comissao_restrita(placar, fotos, pasta, operacao)
+
+
+def conferir_comissao_restrita(placar, fotos, pasta, operacao):
+    montar_loja(pasta)
+    bia = ler(pasta, "SELECT id FROM usuario WHERE nome='Bia'")[0][0]
+    if operacao == "fechar":
+        # Venda sem devolução. A taxa do item é a combinada na venda.
+        por_fora(pasta, """
+            UPDATE venda SET criado_em=strftime('%Y-%m-%dT%H:%M:%SZ','now','-1 day')
+             WHERE id=(SELECT id FROM venda WHERE situacao='concluida' AND tipo='venda'
+                       AND vendedor_id=(SELECT id FROM usuario WHERE nome='Ana')
+                       AND NOT EXISTS (SELECT 1 FROM devolucao WHERE venda_id=venda.id) ORDER BY rowid LIMIT 1);
+            UPDATE venda_item SET comissao=1000 WHERE venda_id IN
+                (SELECT id FROM venda WHERE date(criado_em,'localtime')=date('now','localtime','-1 day'));
+        """)
+    else:
+        comissao_paga(pasta)
+
+    r = placar.abrir(pasta, "TelaFinanceiro", {"secao":"comissoes"}, fotos, "10c-" + operacao)
+    try:
+        def clicar(texto):
+            if not r.esperar(lambda: r.tem_igual(texto)) or not r.clicar(texto):
+                raise RuntimeError("Faltou " + texto)
+        def autorizar(acao, sem_efeito=None):
+            if not r.esperar(lambda: r.tem_igual("Liberar")):
+                raise RuntimeError("Faltou autorização para " + acao)
+            if sem_efeito:
+                r.digitar("incorreta")
+                clicar("Liberar")
+                if not r.esperar(lambda: r.tem("Senha do gerente errada")):
+                    raise RuntimeError("Faltou recusa para " + acao)
+                if not placar.ok("10c: senha recusada preserva os dados ao " + acao, sem_efeito(), r.foto("-recusa-" + acao)):
+                    raise RuntimeError("Alteração antes da autorização")
+            r.digitar(SENHA["Ana"])
+            clicar("Liberar")
+            if not r.esperar(lambda: not r.tem_igual("Liberar")):
+                raise RuntimeError("Autorização recusada ao " + acao)
+
+        r.entrar("Bia")
+        autorizar("consultar o Financeiro")
+        if operacao == "fechar":
+            clicar("Ver até ontem")
+        botao = "Fechar" if operacao == "fechar" else "Ver no A pagar"
+        placar.ok("10c: antes de liberar equipe não vê ação da comissão alheia",
+                  not r.tem_igual(botao) and not r.tem_igual("Ana"), r.foto("-propria"))
+        clicar("Ver outras comissões")
+        autorizar("consultar a equipe")
+        if not r.esperar(lambda: r.rolar_ate(botao)):
+            raise RuntimeError("Faltou " + botao + " da equipe")
+        clicar(botao)
+        if operacao == "fechar":
+            def fechamentos():
+                return ler(pasta, """SELECT f.criado_por, f.valor, c.valor, f.cancelado_em IS NOT NULL,
+                                    c.cancelado_em IS NOT NULL, c.cancelado_por FROM comissao_fechamento f
+                                    JOIN conta_pagar c ON c.id=f.conta_pagar_id
+                                    JOIN usuario u ON u.id=f.usuario_id WHERE u.nome='Ana'""")
+            def registros():
+                # Verificar cada lado também sem vínculo, para detectar lançamentos incompletos.
+                return (ler(pasta, "SELECT * FROM comissao_fechamento ORDER BY id"),
+                        ler(pasta, "SELECT * FROM conta_pagar ORDER BY id"))
+            antes_de_fechar = registros()
+            clicar("Fechar e lançar")
+            autorizar("fechar", lambda: registros() == antes_de_fechar)
+            if not r.esperar(lambda: bool(fechamentos())):
+                raise RuntimeError("Faltou o lançamento")
+            antes = fechamentos()
+            valor = antes[0][1]
+            depois_de_fechar = registros()
+            placar.ok("10c: foi acrescentado só um registro em cada tabela",
+                      all(len(depois) == len(inicial) + 1 for inicial, depois in zip(antes_de_fechar, depois_de_fechar)))
+            placar.ok("10c: fechamento único pelo caixa, com conta de mesmo valor",
+                      valor > 0 and antes == [(bia, valor, valor, 0, 0, None)], r.foto("-fechou"))
+            clicar("Desfazer")
+            if not r.esperar(lambda: r.tem("Desfazer o fechamento?")):
+                raise RuntimeError("Faltou confirmação para desfazer")
+            confirmar(r, "Desfazer")
+            autorizar("desfazer", lambda: registros() == depois_de_fechar)
+            placar.ok("10c: caixa desfez o fechamento e a conta juntos",
+                      r.esperar(lambda: fechamentos() == [(bia, valor, valor, 1, 1, bia)]), r.foto("-desfez"))
+        else:
+            def pagamentos():
+                return ler(pasta, """SELECT p.estornado_por, p.valor, f.cancelado_em, c.cancelado_em
+                                    FROM pagamento p JOIN conta_pagar c ON c.id=p.conta_pagar_id
+                                    JOIN comissao_fechamento f ON f.conta_pagar_id=c.id WHERE p.id='pg-nav10b'""")
+            clicar("Estornar")
+            if not r.esperar(lambda: r.tem("Estornar o pagamento?")):
+                raise RuntimeError("Faltou o motivo do estorno")
+            r.digitar("conferencia")
+            confirmar(r, "Estornar")
+            autorizar("estornar", lambda: pagamentos()==[(None, 1000, None, None)])
+            placar.ok("10c: caixa estornou só o pagamento e manteve conta e fechamento",
+                      r.esperar(lambda: pagamentos()==[(bia, 1000, None, None)]), r.foto("-estornou"))
+    except Exception:
+        r.foto("-falha")
+        raise
+    finally:
+        r.fechar()
 
 
 def caso10b(placar, fotos):
@@ -1340,22 +1538,26 @@ def caso10b(placar, fotos):
     pasta = tempfile.mkdtemp(prefix="rustinho-loja-nav10b-")
     try:
         montar_loja(pasta)
-        por_fora(pasta, f"""
-            INSERT INTO conta_pagar (id, categoria_id, descricao, valor, vencimento, criado_em, dispositivo, competencia)
-              VALUES ('cp-nav10b', 'cat-comissoes', 'Comissão de Ana · teste', 1000, date('now'), {AGORA}, {DISPOSITIVO},
-                      strftime('%Y-%m', 'now'));
-            INSERT INTO pagamento (id, conta_pagar_id, data, valor, forma, criado_em, dispositivo)
-              VALUES ('pg-nav10b', 'cp-nav10b', date('now'), 1000, 'dinheiro', {AGORA}, {DISPOSITIVO});
-            INSERT INTO comissao_fechamento (id, usuario_id, de, ate, vendas, total_vendido, valor, conta_pagar_id,
-                                             criado_em, dispositivo)
-              SELECT 'cf-nav10b', id, date('now', 'start of month'), date('now'), 1, 10000, 1000, 'cp-nav10b',
-                     {AGORA}, {DISPOSITIVO} FROM usuario WHERE nome = 'Ana';""")
+        comissao_paga(pasta)
+        # Deixar o fechamento dentro da consulta até ontem, mesmo no primeiro dia do mês.
+        por_fora(pasta, """UPDATE comissao_fechamento SET de=date('now','localtime','-2 days'),
+                       ate=date('now','localtime','-1 day') WHERE id='cf-nav10b'""")
         intacto = lambda: ler(pasta, "SELECT (SELECT estornado_em FROM pagamento WHERE id = 'pg-nav10b'), "  # noqa: E731
                                      "(SELECT cancelado_em FROM comissao_fechamento WHERE id = 'cf-nav10b'), "
                                      "(SELECT valor FROM conta_pagar WHERE id = 'cp-nav10b')") == [(None, None, 1000)]
         r = placar.abrir(pasta, "TelaFinanceiro", {"secao": "comissoes"}, fotos, "10b-gerente")
         try:
             r.entrar("Ana")
+            inicio, fim, de, ate = ler(pasta, """SELECT strftime('%d/%m/%Y','now','localtime','start of month'),
+                    strftime('%d/%m/%Y','now','localtime'), strftime('%d/%m/%Y','now','localtime','start of month','-3 days'),
+                    strftime('%d/%m/%Y','now','localtime','-1 day')""")[0]
+            for atual, novo in ((inicio, de), (fim, ate)):
+                if not r.esperar(lambda: r.tem_igual(atual)) or not r.clicar(atual):
+                    raise RuntimeError("Não apareceu a data " + atual)
+                xdo("key", "ctrl+a")
+                r.digitar(novo)
+            confirmar(r, "Ver")
+            ok("10b: período personalizado", r.esperar(lambda: r.tem_igual(de) and r.tem_igual(ate)))
             f = r.foto("-1")
             ok("10b: o fechamento pago oferece Ver no A pagar (e não Desfazer)",
                r.esperar(lambda: r.rolar_ate("Ver no A pagar")) and not r.tem_igual("Desfazer"), f)
@@ -1369,6 +1571,7 @@ def caso10b(placar, fotos):
             ok("10b: fechar a ficha volta a Comissões", r.esperar(lambda: r.tem_igual("Ver no A pagar")), f)
             time.sleep(1.0)
             r.foto("-d")  # a volta, com o fechamento destacado (conferência visual)
+            ok("10b: o início e o fim personalizados foram preservados", r.tem_igual(de) and r.tem_igual(ate))
             ok("10b: nada mudou de valor", intacto())
         finally:
             r.fechar()
@@ -1390,8 +1593,7 @@ def caso_destaque(placar, fotos):
         encomenda = ler(pasta, "SELECT id FROM encomenda WHERE situacao = 'aberta' LIMIT 1")[0][0]
         antes = ler(pasta, "SELECT (SELECT COUNT(*) FROM sync_conflito WHERE resolvido_em IS NULL), "
                            "(SELECT COUNT(*) FROM encomenda WHERE situacao = 'aberta')")
-        r = placar.abrir(pasta, "TelaConfiguracoes", {"secao": "duplicatas", "alvo": f"conflito:{conflito}"}, fotos,
-                         "destaque-9a")
+        r = placar.abrir(pasta, "TelaDuplicatas", {"alvo": f"conflito:{conflito}"}, fotos, "destaque-9a")
         try:
             r.entrar("Ana")
             ok("9a: Duplicatas abre com o conflito à vista", r.esperar(lambda: r.tem_igual("Ver no histórico")), r.foto("-1"))
@@ -1428,11 +1630,10 @@ def caso10a(placar, fotos):
         try:
             r.entrar("Ana")
             inicio = r.pilha()
-            if not r.tem_igual("Ver encomendas"):
-                r.clicar("Encomendas")
-            ok("10a: a notificação oferece Ver encomendas", r.esperar(lambda: r.tem_igual("Ver encomendas")), r.foto("-1"))
-            time.sleep(1.2)
-            r.clicar("Ver encomendas")
+            pilula = r.trazer_pilula("encomenda para pedir")
+            ok("10a: a notificação oferece Ver encomendas", pilula is not None and pilula["botao"] is not None
+               and pilula["botao"][2] == "Ver encomendas", f"{r.foto('-1')} {pilula}")
+            r.clicar_na_pilula("encomenda para pedir")
             f = r.foto("-2")
             ok("10a: leva a Estoque › Encomendas com a encomenda à vista",
                r.esperar(lambda: r.tem("Pastilha dianteira") and r.pilha() == inicio + 1), f)
@@ -1449,7 +1650,7 @@ def caso10a(placar, fotos):
 
 def caso10a_repetido(placar, fotos):
     """I1 (decisão do proprietário, 15/11/2026; 0915-M): o mesmo número de encomenda em dois caixas. O Início avisa
-    ("Mesmo número em caixas diferentes"), e "Ver encomendas" leva à encomenda do OUTRO caixa, à vista e com as ações
+    ("Duas encomendas têm o número N"), e "Ver encomendas" leva à encomenda do OUTRO caixa, à vista e com as ações
     dela; o Esc volta ao Início sem empilhar; nenhuma encomenda muda."""
     ok = placar.ok
     pasta = tempfile.mkdtemp(prefix="rustinho-loja-nav10a2-")
@@ -1465,14 +1666,12 @@ def caso10a_repetido(placar, fotos):
         try:
             r.entrar("Ana")
             inicio = r.pilha()
-            aviso = "Mesmo número em caixas diferentes"
-            if not r.tem(aviso):
-                r.clicar("Atenção: Número de encomenda repetido")  # minimizada: o quadrado com o nome
-            ok("10a (I1): o Início avisa o número repetido em caixas diferentes", r.esperar(lambda: r.tem(aviso)),
-               r.foto("-1"))
-            time.sleep(1.2)
-            # O botão da notificação aberta (a das encomendas pendentes fica minimizada: uma aberta por vez).
-            r.clicar("Ver encomendas")
+            numero = ler(pasta, "SELECT numero FROM encomenda WHERE id = 'enc-caixa-2'")[0][0]
+            aviso = f"Duas encomendas têm o número {numero}. Confira de quem é cada uma."
+            pilula = r.trazer_pilula(aviso)
+            ok("10a (I1): o Início avisa o número repetido em caixas diferentes", pilula is not None
+               and pilula["frase"] == aviso, f"{r.foto('-1')} {pilula}")
+            r.clicar_na_pilula(aviso)
             f = r.foto("-2")
             ok("10a (I1): leva a Estoque › Encomendas com a encomenda do outro caixa à vista",
                r.esperar(lambda: r.tem("Correia dentada") and r.pilha() == inicio + 1), f)
@@ -1591,7 +1790,7 @@ def _loja_7j(pasta, sufixo):
 
 
 # INT9-R3 (revisão da integ9, 18/11/2026): o que não pode sobrar na tela de entrada nos casos 7i, 7j e 7k.
-SOBRAS_DA_GUIA = ("Receber de", "Registro inconsistente", "conclua a operação", "ainda não foi concluída")
+SOBRAS_DA_GUIA = (TITULO_7, "Pronto. Pode continuar.", "ficou inconsistente", "Receber de", "Registro inconsistente", "conclua a operação", "ainda não foi concluída")
 
 
 def _tem(tx, pedaco):
@@ -1624,7 +1823,7 @@ def _mais_uma_leitura(r, desde):
 
 def _entrada_sem_sobras(ok, rotulo, tx, decorrido, f, seguinte=(None, None)):
     """INT9-R3: a entrada e as sobras são conferidas NA MESMA leitura, e essa leitura tem de ter vindo antes de 8 s
-    (a faixa "ainda não foi concluída" some sozinha em 9 s; numa CI lenta, de 2,5 a 3,5 s por leitura, leituras
+    (a faixa temporária podia sumir sozinha em 9 s; numa CI lenta, de 2,5 a 3,5 s por leitura, leituras
     separadas depois da foto podiam chegar quando ela já tinha sumido).
     INT9-R10: a faixa da mutação B vem por um `Qt.callLater` DEPOIS da troca para a entrada; uma leitura que caísse
     entre os dois veria a entrada limpa. Por isso a leitura SEGUINTE (`seguinte` = (leitura, segundos)) também é
@@ -1645,9 +1844,7 @@ def _entrada_sem_sobras(ok, rotulo, tx, decorrido, f, seguinte=(None, None)):
 
 
 def _desistir_com_faixa(r, rotulo):
-    """No Receber: tenta receber (recusa do registro inconsistente), "Ver o registro", desiste da senha do gerente
-    (Esc) ainda ativo; volta ao Receber com a janelinha e a faixa "A operação ainda não foi concluída" (9 s).
-    Devolve a hora em que a faixa foi vista."""
+    """Cancela a consulta com a guia ativa. A janelinha volta com o motivo da recusa, sem aviso de desistência."""
     r.esperar(lambda: r.tem("Receber tudo"))
     r.clicar("Receber tudo")
     r.esperar(lambda: r.tem("Receber de"))
@@ -1655,18 +1852,17 @@ def _desistir_com_faixa(r, rotulo):
     confirmar(r, "Receber")
     r.esperar(lambda: r.tem_igual("Ver o registro"))
     r.clicar("Ver o registro")
-    r.esperar(lambda: r.tem(PEDIDO) or r.tem("Liberar"))
-    xdo("key", "Escape")  # desiste da senha, ainda ativo: volta ao Receber com a janelinha e a faixa
+    if not r.esperar(lambda: r.tem(PEDIDO) and r.tem(TITULO_7)):
+        raise AssertionError(f"{rotulo}: faltou a guia com o pedido de senha")
+    xdo("key", "Escape")
     inicio = time.time()
-    placar_ok = r.esperar(lambda: r.tem("Receber de") and r.tem("ainda não foi concluída"))
-    return inicio, placar_ok
+    voltou = r.esperar(lambda: r.tem("Receber de") and r.tem("ficou inconsistente") and _guia_encerrada(r))
+    return inicio, voltou
 
 
 def caso7j(placar, fotos):
-    """Lacuna 14 (18/11/2026), a outra ordem do 7i: o caixa (Bia) desiste da senha do gerente ainda ativo, volta ao
-    Receber com a janelinha e a faixa "A operação ainda não foi concluída" (que some sozinha em 9 s); é desativado em
-    outro caixa e, ao tentar concluir, a sessão cai. A faixa que estava à vista NÃO vai junto para a entrada (a tela de
-    origem foi descartada; BUG-20261118-SJ7F)."""
+    """O caixa desiste da senha antes de ser desativado. A pergunta, a recusa e a guia não podem ir para a
+    entrada ao tentar concluir (BUG-20261118-SJ7F)."""
     ok = placar.ok
     pasta = tempfile.mkdtemp(prefix="rustinho-loja-nav7j-")
     try:
@@ -1676,7 +1872,7 @@ def caso7j(placar, fotos):
         try:
             r.entrar("Bia")
             inicio, viu = _desistir_com_faixa(r, "7j")
-            ok("7j: desistir volta ao Receber com a janelinha e a faixa \"ainda não foi concluída\"", viu, r.foto("-1"))
+            ok("7j: desistir reabre o recebimento com o motivo da recusa e apaga a guia", viu, r.foto("-1"))
             desativar(pasta, "Bia")
             time.sleep(0.6)
             confirmar(r, "Receber")  # tenta concluir: a sessão cai
@@ -1686,6 +1882,11 @@ def caso7j(placar, fotos):
             f = r.foto("-2")
             ok("7j: a sessão encerrada volta à tela de entrada", tx is not None, f)
             _entrada_sem_sobras(ok, "7j", tx, decorrido, f, seguinte)
+            ok("7j: o foco já está na senha na primeira leitura da entrada", tx and any(
+                (x, y, "TESTE_ROTULO_COM_FOCO") in tx for x, y, texto in tx if texto.startswith("Senha de ")), f)
+            ok("7j: a entrada explica a desativação sem aviso de busca", all(
+                leitura and _tem(leitura, "Seu usuário foi desativado") and not _tem(leitura, "Não deu para limpar a busca")
+                for leitura in (tx, seguinte[0])), f)
             ok("7j: nada foi recebido", ler(pasta, "SELECT COUNT(*) FROM recebimento")[0][0] == ja_havia)
         finally:
             r.fechar()
@@ -1737,7 +1938,7 @@ def caso7k(placar, fotos):
 
 
 CASOS = {"8": caso8, "5": caso5, "4": caso4, "6": caso6, "7": caso7, "7i": caso7i, "7j": caso7j, "7k": caso7k,
-         "9": caso9, "9b": caso9b, "9e": caso9e, "10a": caso10a, "10a2": caso10a_repetido, "10b": caso10b,
+         "9": caso9, "9b": caso9b, "9e": caso9e, "10a": caso10a, "10a2": caso10a_repetido, "10b": caso10b, "10c": caso10c,
          "destaque": caso_destaque}
 
 
@@ -1750,9 +1951,9 @@ def main():
     # Só telas virtuais conhecidas (0.9.18: também :91 a :93, as das frentes
     # do visual, e :60 a :74, as reservadas às frentes de trabalho); nunca a
     # área de trabalho de verdade.
-    aceitas = [":88", ":89", ":91", ":92", ":93"] + [f":{n}" for n in range(60, 75)]
+    aceitas = [":76", ":77", ":88", ":89", ":91", ":92", ":93"] + [f":{n}" for n in range(60, 75)]
     if TELA not in aceitas:
-        sys.exit(f"use RUSTINHO_TELA=:88, :89, :91 a :93 ou :60 a :74 (pedida: {TELA})")
+        sys.exit(f"use RUSTINHO_TELA=:76, :77, :88, :89, :91 a :93 ou :60 a :74 (pedida: {TELA})")
     args = [a for a in sys.argv[1:]]
     escolhidos = list(CASOS)
     if "--casos" in args:
@@ -1765,6 +1966,8 @@ def main():
         sys.exit(f"a tela virtual {TELA} já está em uso")
     xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, "1440x1000x24"), stderr=subprocess.DEVNULL)
     time.sleep(1)
+    if xvfb.poll() is not None:
+        sys.exit(f"a tela virtual {TELA} não abriu")
     placar = Placar()
     try:
         for c in escolhidos:

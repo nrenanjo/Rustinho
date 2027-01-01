@@ -8,6 +8,32 @@ use crate::erro::{Erro, Resultado};
 use crate::tempo::{ler_iso, mais_meses, parcelar};
 use crate::{auditoria, fiscal, numeros, tempo, texto};
 
+pub(crate) fn ligar_devolucao(conn: &Connection, conta: &str, id: &str) -> Resultado<()> {
+    conn.execute("UPDATE conta_receber SET devolucao_id=?1 WHERE id=?2", params![id, conta])?;
+    Ok(())
+}
+
+pub(crate) fn desfazer_diferenca(
+    conn: &Connection,
+    conta: &str,
+    usuario_id: &str,
+    motivo: &str,
+    agora: &str,
+) -> Resultado<()> {
+    crate::sync::exigir_filhos_prontos(conn, "recebimento_parcela", "conta_id", conta)?;
+    if conn.execute(
+        "UPDATE conta_receber SET cancelado_em=?2, cancelado_por=?3, motivo_cancelamento=?4
+        WHERE id=?1 AND cancelado_em IS NULL AND NOT EXISTS (
+            SELECT 1 FROM recebimento_parcela p JOIN recebimento r ON r.id=p.recebimento_id
+             WHERE p.conta_id=?1 AND r.estornado_em IS NULL)",
+        params![conta, agora, usuario_id, motivo],
+    )? != 1
+    {
+        return Err(Erro::validacao("A dívida da diferença já mudou. Confira os recebimentos antes de desfazer."));
+    }
+    Ok(())
+}
+
 /// Máximo de parcelas numa venda ou lançamento.
 pub const MAX_PARCELAS: i64 = 24;
 
@@ -42,6 +68,12 @@ pub fn previa(
     }
     if valor <= 0 {
         return Ok(vec![]);
+    }
+    if valor < n {
+        return Err(Erro::campo(
+            "parcelas",
+            "Diminua o número de parcelas. Cada uma precisa ter pelo menos um centavo.",
+        ));
     }
     let hoje = ler_iso(&fiscal::hoje(conn)?)?;
     let dia_convenio: Option<i64> = if cliente_id.is_empty() {
@@ -86,8 +118,15 @@ pub fn previa(
         .collect())
 }
 
+pub(super) fn conferir_vencimentos(antes: Option<&[String]>, parcelas: &[ParcelaPrevia]) -> Resultado<()> {
+    if antes.is_some_and(|datas| datas.iter().ne(parcelas.iter().map(|p| &p.vencimento))) {
+        return Err(Erro::campo("vencimentosConferidos", "Os vencimentos mudaram. Confira as parcelas."));
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
-fn gravar_parcelas(
+pub(super) fn gravar_parcelas(
     conn: &Connection,
     dispositivo: &str,
     usuario_id: &str,
@@ -129,35 +168,25 @@ fn gravar_parcelas(
     Ok(ids)
 }
 
-/// Parcelas de uma venda no crediário (chamado ao concluir a venda).
-#[allow(clippy::too_many_arguments)]
-pub fn criar_da_venda(
-    conn: &Connection,
-    dispositivo: &str,
-    usuario_id: &str,
-    venda_id: &str,
-    descricao: &str,
-    cliente_id: &str,
-    valor: i64,
-    parcelas: i64,
-    primeiro: &str,
-) -> Resultado<()> {
-    let lista = previa(conn, cliente_id, valor, parcelas, primeiro)?;
-    gravar_parcelas(conn, dispositivo, usuario_id, cliente_id, Some(venda_id), descricao, &lista, None)?;
-    Ok(())
+pub(super) fn venda_com_recebimento(conn: &Connection, venda_id: &str) -> Resultado<bool> {
+    // R2 liga o pagamento só de encargos à parcela com abatimento zero.
+    let recebido: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM conta_receber c
+           JOIN recebimento_parcela p ON p.conta_id = c.id
+           JOIN recebimento r ON r.id = p.recebimento_id
+          WHERE c.venda_id = ?1 AND c.cancelado_em IS NULL AND r.estornado_em IS NULL)",
+        [venda_id],
+        |l| l.get(0),
+    )?;
+    Ok(recebido)
 }
 
 /// Cancela as parcelas de uma venda que está sendo cancelada. Não deixa se
 /// alguma já foi paga (estorne o recebimento antes).
 pub fn cancelar_da_venda(conn: &Connection, usuario_id: &str, venda_id: &str, motivo: &str) -> Resultado<()> {
-    let pago: i64 = conn.query_row(
-        "SELECT COALESCE(SUM(pago), 0) FROM conta_receber_saldo WHERE venda_id = ?1 AND cancelado_em IS NULL",
-        [venda_id],
-        |l| l.get(0),
-    )?;
-    if pago > 0 {
+    if venda_com_recebimento(conn, venda_id)? {
         return Err(Erro::validacao(
-            "Esta venda tem parcelas do crediário já pagas. Estorne os recebimentos em Receber antes de cancelar.",
+            "Esta venda tem parcelas ou encargos já pagos. Estorne os recebimentos em Receber antes de cancelar.",
         ));
     }
     conn.execute(
@@ -219,19 +248,32 @@ pub fn situacao(conn: &Connection, cliente_id: &str) -> Resultado<Situacao> {
     })
 }
 
-/// Avisos ao vender no crediário (não impedem a venda).
+/// Avisos ao vender no crediário.
 pub fn avisos_venda(conn: &Connection, cliente_id: &str, valor: i64) -> Resultado<Vec<String>> {
+    Ok(conferir_venda(conn, cliente_id, valor)?.0)
+}
+
+pub(super) fn conferir_venda(
+    conn: &Connection,
+    cliente_id: &str,
+    valor: i64,
+) -> Resultado<(Vec<String>, bool, Situacao)> {
     let s = situacao(conn, cliente_id)?;
     let mut avisos = Vec::new();
     if s.v_vencido > 0 {
         avisos.push(format!("Tem R$ {} vencido desde {}.", s.vencido, s.vencido_desde));
     }
-    if let Some(limite) = s.v_limite {
-        if numeros::soma([s.v_em_aberto, valor])? > limite {
-            avisos.push(format!("Passa do limite de crédito (limite R$ {}, já deve R$ {}).", s.limite, s.em_aberto));
-        }
+    let excede = match s.v_limite {
+        Some(limite) => numeros::soma([s.v_em_aberto, valor])? > limite,
+        None => false,
+    };
+    if excede {
+        avisos.push(format!(
+            "Passa do limite de crédito (limite R$ {}, já deve R$ {}). Precisa da autorização de um gerente.",
+            s.limite, s.em_aberto
+        ));
     }
-    Ok(avisos)
+    Ok((avisos, excede, s))
 }
 
 // ---------------------------------------------------------------------------
@@ -261,6 +303,17 @@ pub fn lancar_com_id(
     e: &LancamentoEntrada,
     id_fixo: Option<&str>,
 ) -> Resultado<Vec<String>> {
+    lancar_conferido(conn, dispositivo, usuario_id, e, id_fixo, None)
+}
+
+pub(super) fn lancar_conferido(
+    conn: &Connection,
+    dispositivo: &str,
+    usuario_id: &str,
+    e: &LancamentoEntrada,
+    id_fixo: Option<&str>,
+    vencimentos: Option<&[String]>,
+) -> Resultado<Vec<String>> {
     situacao(conn, &e.cliente_id)?;
     let descricao = texto::limpar(&e.descricao);
     if descricao.is_empty() {
@@ -274,6 +327,7 @@ pub fn lancar_com_id(
         .filter(|v| *v > 0)
         .ok_or_else(|| Erro::campo("valor", "Digite o valor."))?;
     let lista = previa(conn, &e.cliente_id, valor, e.parcelas, &e.primeiro_vencimento)?;
+    conferir_vencimentos(vencimentos, &lista)?;
     let ids = gravar_parcelas(conn, dispositivo, usuario_id, &e.cliente_id, None, &descricao, &lista, id_fixo)?;
     auditoria::registrar(
         conn,
@@ -304,7 +358,19 @@ pub fn cancelar_conta(conn: &Connection, dispositivo: &str, usuario_id: &str, id
     if venda_id.is_some() {
         return Err(Erro::validacao("Parcela de venda: para tirar, cancele a venda."));
     }
-    if pago > 0 {
+    let diferenca: bool =
+        conn.query_row("SELECT devolucao_id IS NOT NULL FROM conta_receber WHERE id = ?1", [id], |r| r.get(0))?;
+    if diferenca {
+        return Err(Erro::validacao("Esta parcela é a diferença de um cheque. Desfaça a devolução das peças."));
+    }
+    // Um recebimento só de juros ou multa mantém o vínculo, com abatimento zero.
+    let recebimento_vigente: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM recebimento_parcela p JOIN recebimento r ON r.id=p.recebimento_id
+                        WHERE p.conta_id=?1 AND r.estornado_em IS NULL)",
+        [id],
+        |r| r.get(0),
+    )?;
+    if pago > 0 || recebimento_vigente {
         return Err(Erro::validacao("Esta parcela já tem pagamento. Estorne o recebimento antes."));
     }
     let motivo = texto::limpar(motivo);

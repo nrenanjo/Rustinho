@@ -7,13 +7,14 @@ pedidos com a senha do gerente.
   1. A tecla Delete no cartão em foco abre a confirmação daquela unidade (pergunta o uso ao núcleo). No cartão da UN
      (sem lixeira), não faz nada.
   2. O erro do núcleo ao perguntar o uso vira aviso de erro, e a confirmação não abre.
-  3. Apagar passa SEMPRE pelo pedido com a senha do gerente (`janela.chamarGerente`), nunca direto no Api: é assim
+  3. Apagar passa SEMPRE pelo pedido com a senha do gerente (`ServicosDaTela.chamarGerente`), nunca direto no Api: é assim
      que quem não é gerente recebe o pedido da senha. A peça aberta que usava a unidade apagada passa para a que
      ficou no lugar (o ramo `escolher.atual === sigla`), com o aviso de quantas peças passaram.
   4. Apagar outra unidade não mexe na unidade da peça aberta.
   5. O erro do núcleo ao apagar vira aviso de erro; a confirmação fica aberta e nada muda na tela.
   6. (C5) A lixeira meio escondida pela rolagem fica desligada e sem ícone: o clique na parte à vista não apaga.
      O 6b repete com o corte embaixo (revisão 14).
+     O 6c: no cartão cortado, o teclado (Enter e Espaço) só mostra a unidade; o toque seguinte escolhe.
   7. (C5) A lixeira fica fora do Tab, e a dica ensina o Delete no cartão.
   8. (C5) A sigla de 6 letras não passa por baixo da lixeira.
   R35 a3. A confirmação abriu sem peças e o núcleo recusou porque achou uma: a tela relê o uso e mostra as unidades
@@ -28,6 +29,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 RAIZ = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), "..", ".."))
 
@@ -40,12 +42,12 @@ QtObject {
     signal gravou()
     property var respostas: ({})
     property var chamadas: []
-    property int chaves: 0
+    property var chaves: ({proxima: 0})
     function chamar(comando, dados) {
         chamadas = chamadas.concat([{ comando: comando, dados: dados }])
         return respostas[comando] || { ok: false, erro: "o dublê não tem resposta para " + comando }
     }
-    function novaChave() { chaves += 1; return "chave" + chaves }
+    function novaChave() { return "chave" + (++chaves.proxima) }
     function comChave(dados, chave) { return dados }
     function cancelarAperto(pedido) {}
 }
@@ -74,6 +76,20 @@ Item {
     TestCase {
         name: "T074C4"
         when: windowShown
+
+        function initTestCase() { verify(ServicosDaTela.registrar(janela)) }
+        function cleanupTestCase() { ServicosDaTela.desregistrar(janela) }
+        function test_sem_atendente_nao_pede_nem_grava() {
+            abrir("PC")
+            ServicosDaTela.desregistrar(janela)
+            try {
+                esc.apagar("CXX", "PC")
+                compare(janela.pedidosDoGerente.length, 0)
+                compare(chamadasDe("unidade_apagar").length, 0)
+            } finally {
+                verify(ServicosDaTela.registrar(janela))
+            }
+        }
 
         function lista(siglas) {
             return siglas.map(s => ({ sigla: s, descricao: "Unidade " + s, fracionada: false, produtos: 0,
@@ -111,6 +127,10 @@ Item {
             const cartao = findChild(esc.contentItem, "unidade_CXX")
             cartao.forceActiveFocus()
             verify(cartao.activeFocus, "o cartão da CXX está em foco")
+            // 019 R5 (29/12/2026): o Delete só vale com a lixeira inteira à vista, e a janelinha só sabe a altura que tem
+            // no quadro seguinte ao de abrir.
+            const lixeira = findChild(cartao, "apagarUnidade_CXX")
+            tryVerify(() => lixeira.enabled, 1000, "com três unidades, a lixeira da CXX aparece inteira")
             keyClick(Qt.Key_Delete)
             compare(chamadasDe("unidade_uso").length, 1, "Delete perguntou o uso ao núcleo")
             compare(chamadasDe("unidade_uso")[0].dados.sigla, "CXX")
@@ -307,6 +327,26 @@ Item {
             compare(espia.count, 1, "o clique no cartão escolheu a unidade")
             compare(espia.signalArguments[0][0], "U59")
         }
+        // 019 R5 (rodadas 238 e 241): o teclado não escolhe a unidade que não aparece inteira; o primeiro toque só a mostra.
+        function test_6c_teclado_no_cartao_cortado_so_mostra_data() {
+            return [{ tag: "Enter", tecla: Qt.Key_Return }, { tag: "Espaço", tecla: Qt.Key_Space }]
+        }
+        function test_6c_teclado_no_cartao_cortado_so_mostra(d) {
+            abrir("PC", muitas())
+            const rol = findChild(esc.contentItem, "unidadesGrupos")
+            const cartao = findChild(esc.contentItem, "unidade_U20")
+            tryVerify(() => rol.contentHeight > rol.height + 200, 3000, "INSTRUMENTAÇÃO: a lista não rola")
+            cartao.forceActiveFocus(Qt.TabFocusReason)
+            rol.contentY = cartao.mapToItem(rol.contentItem, 0, 0).y + 10
+            wait(50)
+            verify(cartao.activeFocus && cartao.mapToItem(rol, 0, 0).y < 0, "INSTRUMENTAÇÃO: a U20 não ficou cortada")
+            keyClick(d.tecla)
+            compare(espia.count, 0, "o primeiro toque escolheu a unidade cortada")
+            verify(esc.opened && cartao.mapToItem(rol, 0, 0).y >= 0, "o primeiro toque não mostrou a unidade inteira")
+            keyClick(d.tecla)
+            compare(espia.count, 1, "com ela inteira à vista, o toque escolhe")
+            compare(espia.signalArguments[0][0], "U20")
+        }
         function test_7_a_lixeira_diz_que_o_delete_faz_o_mesmo() {
             // A lixeira não recebe o foco do teclado (o Tab anda de cartão em cartão); quem usa o teclado apaga com o
             // Delete no cartão, e a dica da lixeira conta isso.
@@ -354,17 +394,25 @@ def main():
     try:
         mod = os.path.join(pasta, "rustinho")
         os.makedirs(mod)
+        app = Path(RAIZ) / "app"
+
+        def copiar_qml(origem):
+            codigo = origem.read_text(encoding="utf-8").replace("qrc:/qt/qml/rustinho/", app.as_uri() + "/")
+            (Path(mod) / origem.name).write_text(codigo, encoding="utf-8")
+
         tipos = []
         for f in sorted(os.listdir(os.path.join(RAIZ, "app", "qml"))):
             if f.endswith(".qml") and f != "Main.qml":
-                shutil.copy(os.path.join(RAIZ, "app", "qml", f), os.path.join(mod, f))
+                copiar_qml(app / "qml" / f)
                 tipos.append(f[:-4])
-        shutil.copy(os.path.join(RAIZ, "app", "base", "Tema.qml"), os.path.join(mod, "Tema.qml"))
+        copiar_qml(app / "base" / "Tema.qml")
         shutil.copy(os.path.join(RAIZ, "app", "base", "Paleta019.qml"), os.path.join(mod, "Paleta019.qml"))
+        shutil.copy(os.path.join(RAIZ, "app", "base", "ServicosDaTela.qml"), mod)
         with open(os.path.join(mod, "Api.qml"), "w", encoding="utf-8") as f:
             f.write(API)
         with open(os.path.join(mod, "qmldir"), "w", encoding="utf-8") as f:
             f.write("module rustinho\nsingleton Tema 1.0 Tema.qml\nPaleta019 1.0 Paleta019.qml\nsingleton Api 1.0 Api.qml\n")
+            f.write("singleton ServicosDaTela 1.0 ServicosDaTela.qml\n")
             for t in tipos:
                 f.write(f"{t} 1.0 {t}.qml\n")
         arquivo = os.path.join(pasta, "tst_t074.qml")
@@ -374,8 +422,10 @@ def main():
                            env=dict(os.environ, QT_QPA_PLATFORM="offscreen"),
                            capture_output=True, text=True, errors="replace", timeout=180)
         print(r.stdout + r.stderr)
-        passou = r.returncode == 0 and "Totals:" in r.stdout and " 0 failed" in r.stdout and " 0 skipped" in r.stdout
-        print("RESULTADO:", "T074 C4/C5 e revisão 35 a3/a4 provados (11 casos)" if passou else "REPROVOU")
+        passou = (r.returncode == 0 and "Totals:" in r.stdout and " 0 failed" in r.stdout and " 0 skipped" in r.stdout
+                  and not any(erro in r.stdout + r.stderr for erro in ("ReferenceError:", "TypeError:", "Binding loop",
+                                                                      "Cannot load font", "Cannot open", "Unable to assign")))
+        print("RESULTADO:", "T074 C4/C5, revisão 35 a3/a4 e T101 C8 provados" if passou else "REPROVOU")
         return 0 if passou else 1
     finally:
         shutil.rmtree(pasta, ignore_errors=True)

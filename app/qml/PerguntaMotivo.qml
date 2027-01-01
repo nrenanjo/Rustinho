@@ -17,7 +17,23 @@ Painel {
     signal feito()
     width: Math.min(500, Tema.largura - 24)
 
-    function perguntar(titulo, mensagem, textoBotao, acao, rotulo, tipoBotao) {
+    readonly property var guardaDoPainel: guarda.comando ? guarda : null
+    property var registro: null
+    RascunhoDaTela {
+        id: guarda
+        janelinhaVinculada: motivo
+        permissaoDaArea: motivo.registro?.area || ""
+        comando: motivo.registro?.comando || ""
+        ondeDescarta: motivo.registro?.nome || ""
+        camposDoPainel: () => Object.assign({motivo: campo.texto}, motivo.registro.campos)
+        temOQueGuardar: () => campo.texto.trim() !== ""
+    }
+    voltarUmPasso: guardaDoPainel ? () => guarda.sairDoPainel() : null
+    onAboutToHide: if (guardaDoPainel && !ServicosDaTela.fechandoParaGuia) guarda.pararCampos()
+    function perguntar(titulo, mensagem, textoBotao, acao, rotulo, tipoBotao, registro, aberto) {
+        motivo.registro = registro || null
+        if (registro && !guarda.prepararOperacao(aberto))
+            return
         motivo.titulo = titulo
         motivo.mensagem = mensagem
         motivo.textoBotao = textoBotao
@@ -26,14 +42,24 @@ Painel {
         motivo.tipoBotao = tipoBotao || "perigo"
         motivo.erro = ""
         campo.erro = ""
-        campo.texto = ""
+        campo.texto = aberto?.estado.motivo || ""
+        if (registro)
+            guarda.iniciarCampos()
         open()
         campo.focar()
     }
     // A ação devolve a resposta, ou (gravação do gerente, D-09) chama
     // `pronto(r)` depois de pedir a senha e devolve nada.
     function confirmar() {
-        const r = acao(campo.texto, resposta => motivo.terminar(resposta))
+        const dados = registro ? guarda.pedido({id: registro.campos.id, motivo: campo.texto}) : null
+        if (registro && !dados)
+            return
+        const pronto = resposta => motivo.terminar(resposta)
+        if (!acao) {
+            ServicosDaTela.chamarGerente(registro.comando, dados, pronto)
+            return
+        }
+        const r = acao(campo.texto, pronto, dados)
         if (r !== undefined)
             terminar(r)
     }
@@ -49,22 +75,31 @@ Painel {
             ServicosDaTela.oferecerReferencia(r, motivo)
             return
         }
+        if (guardaDoPainel)
+            guarda.operacaoFeita()
         close()
         feito()
     }
 
     contentItem: ColumnLayout {
+        enabled: !motivo.guardaDoPainel || !guarda.desativadoId
+        visible: !guarda.acessoEncerrado
         spacing: 14
-        Nota { text: motivo.mensagem; visible: text !== ""; font.pixelSize: 15; Layout.fillWidth: true }
-        Campo {
-            id: campo
-            corretor: "*"
-            valorEnviado: d => d.motivo
-            rotulo: motivo.rotulo
-            maximo: 200
-            Layout.fillWidth: true
-            onConfirmado: motivo.confirmar()
+        // Faltando altura (janela baixa, o vão dos avisos aberto), só o miolo rola: o botão fica sempre à vista.
+        MioloDaJanelinha {
+            campoAVista: true
+            Nota { text: motivo.mensagem; visible: text !== ""; font.pixelSize: 15; Layout.fillWidth: true }
+            Campo {
+                id: campo
+                corretor: "*"
+                valorEnviado: d => d.motivo
+                rotulo: motivo.rotulo
+                maximo: 200
+                Layout.fillWidth: true
+                onConfirmado: motivo.confirmar()
+            }
         }
+        TextoErro { text: guarda.falhou ? motivo.erro : "" }
         RowLayout {
             Layout.alignment: Qt.AlignRight
             spacing: 10

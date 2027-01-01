@@ -68,8 +68,6 @@ use crate::erro::{Erro, Resultado};
 
 /// Validade padrão de um convite de entrada de caixa novo: 10 minutos (A6).
 pub const VALIDADE_CONVITE_SEG: i64 = 10 * 60;
-/// Retenção máxima para purgar convites expirados antigos (24 h).
-const RETENCAO_CONVITE_EXPIRADO_SEG: i64 = 24 * 60 * 60;
 /// Alfabeto Base32 sem letras ambíguas (`I`, `O`, `0`, `1`), idêntico ao código de pedido.
 const ALFABETO_CONVITE: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
@@ -328,6 +326,7 @@ pub fn caminho_identidade(pasta_banco: &Path, modo: &Modo) -> Resultado<PathBuf>
 
 /// Como [`caminho_identidade`], mas sem criar nada (F-16): `None` se a pasta do
 /// banco ainda não existe.
+#[cfg(test)]
 fn caminho_identidade_se_existir(pasta_banco: &Path, modo: &Modo) -> Resultado<Option<PathBuf>> {
     let Ok(canon) = std::fs::canonicalize(pasta_banco) else {
         return Ok(None);
@@ -392,6 +391,8 @@ fn pasta_config_de(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, windows: bo
 /// dela ([`caminho_geracao`]): o segredo novo nunca vai por cima do antigo.
 #[cfg(target_os = "linux")]
 fn conta_cofre(caminho: &Path) -> String {
+    let ativa = caminho_ativo(caminho).ok();
+    let caminho = ativa.as_deref().unwrap_or(caminho);
     let mut h = Sha256::new();
     h.update(b"rustinho/p4/cofre-conta\0");
     h.update(caminho.to_string_lossy().as_bytes());
@@ -414,6 +415,24 @@ fn caminho_geracao(caminho_id: &Path) -> PathBuf {
     PathBuf::from(os)
 }
 
+fn com_sufixo(base: &Path, sufixo: &str) -> PathBuf {
+    let mut nome = base.as_os_str().to_owned();
+    nome.push(sufixo);
+    PathBuf::from(nome)
+}
+
+// A trava e a chave do cache ficam no caminho estável, inclusive na recuperação.
+// O indicador nunca contém um caminho fornecido por outro computador.
+fn caminho_ativo(base: &Path) -> Resultado<PathBuf> {
+    match std::fs::read(com_sufixo(base, ".ativa")) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(base.to_owned()),
+        Ok(bytes) if bytes.len() == 32 && bytes.iter().all(u8::is_ascii_hexdigit) => {
+            Ok(com_sufixo(base, &format!(".g-{}", String::from_utf8_lossy(&bytes))))
+        }
+        _ => Err(Erro::validacao("Não foi possível confirmar a identidade ativa deste caixa.")),
+    }
+}
+
 fn caminho_reserva(caminho_id: &Path) -> PathBuf {
     let mut os = caminho_id.as_os_str().to_os_string();
     os.push(".segredo");
@@ -431,6 +450,7 @@ fn caminho_dpapi(caminho_id: &Path) -> PathBuf {
 /// Nunca substitui uma identidade já gravada e é seguro contra corrida entre
 /// threads e processos (A2). Se a identidade existe e não abre, devolve erro
 /// (falha fechada): quem chama trata como "protocolo 4 indisponível agora".
+#[cfg(test)]
 pub fn carregar_ou_criar(pasta_banco: &Path, modo: &Modo) -> Resultado<IdentidadeLocal> {
     let caminho = caminho_identidade(pasta_banco, modo)?;
     carregar_ou_criar_no_caminho(caminho, modo, &cofre_do_sistema(modo))
@@ -439,7 +459,7 @@ pub fn carregar_ou_criar(pasta_banco: &Path, modo: &Modo) -> Resultado<Identidad
 fn carregar_ou_criar_no_caminho(caminho: PathBuf, modo: &Modo, cofre: &CofreSistema) -> Resultado<IdentidadeLocal> {
     let _guarda_proc = trava_processo().lock().unwrap_or_else(|e| e.into_inner());
     let _guarda_arq = TravaArquivo::adquirir(&caminho)?;
-    if caminho.exists() {
+    if caminho.exists() || caminho_ativo(&caminho)? != caminho {
         return abrir_no_caminho(caminho, modo, cofre);
     }
     criar_no_caminho(caminho, modo, cofre)
@@ -447,10 +467,23 @@ fn carregar_ou_criar_no_caminho(caminho: PathBuf, modo: &Modo, cofre: &CofreSist
 
 /// Abre a identidade gravada em `caminho` (com as travas já tomadas por quem chama).
 fn abrir_no_caminho(caminho: PathBuf, modo: &Modo, cofre: &CofreSistema) -> Resultado<IdentidadeLocal> {
+    let caminho = caminho_ativo(&caminho)?;
+    let abrir = |senha: Segredo| {
+        let senha_str = std::str::from_utf8(&senha.0)
+            .map_err(|_| Erro::validacao("O segredo protegido da identidade está danificado."))?;
+        Identidade::abrir_de(&caminho, senha_str)
+    };
     let (senha, cofre_sistema) = carregar_segredo(&caminho, modo, cofre)?;
-    let senha_str = std::str::from_utf8(&senha.0)
-        .map_err(|_| Erro::validacao("O segredo protegido da identidade está danificado."))?;
-    let identidade = Identidade::abrir_de(&caminho, senha_str)?;
+    let (identidade, cofre_sistema) = match abrir(senha) {
+        Ok(id) => (id, cofre_sistema),
+        // O cofre pode ter uma geração antiga. A reserva só vale se abrir
+        // a mesma identidade gravada, com a conferência normal deste caixa.
+        Err(erro) if cofre_sistema => {
+            let reserva = ler_reserva_local(&caminho_reserva(&caminho), &caminho, modo);
+            (reserva.and_then(abrir).map_err(|_| erro)?, false)
+        }
+        Err(erro) => return Err(erro),
+    };
     Ok(IdentidadeLocal { identidade, cofre_sistema, caminho })
 }
 
@@ -512,98 +545,132 @@ pub fn identidade_do_processo(pasta_banco: &Path, modo: &Modo) -> Resultado<std:
 /// porque o segredo dele é substituído no cofre). A autorização do gerente para
 /// usar isto fica com a camada de cima.
 pub fn regerar_identidade_local(pasta_banco: &Path, modo: &Modo) -> Resultado<std::sync::Arc<IdentidadeLocal>> {
-    regerar_identidade(pasta_banco, modo, false)
+    regerar_identidade(pasta_banco, modo, false, |_, _| Ok(()))
 }
 
 /// C2R2-1 (R2 da 2C): a identidade nova também para o caixa cuja chave foi
 /// **retirada** da loja (ela abre, mas não serve mais: a retirada vale para sempre
 /// para aquela chave). A camada de cima confere a retirada e o gerente.
 pub fn regerar_identidade_retirada(pasta_banco: &Path, modo: &Modo) -> Resultado<std::sync::Arc<IdentidadeLocal>> {
-    regerar_identidade(pasta_banco, modo, true)
+    regerar_identidade(pasta_banco, modo, true, |_, _| Ok(()))
 }
 
-fn regerar_identidade(
+/// Não criar arquivos de identidade na reconciliação. Conferir do disco,
+/// inclusive quando o processo ainda tem a identidade anterior na memória.
+pub(crate) fn geracao_esta_ativa(pasta: &Path, modo: &Modo, geracao: &str, publica: &str) -> Resultado<bool> {
+    let base = caminho_identidade(pasta, modo)?;
+    let _guarda_proc = trava_processo().lock().unwrap_or_else(|e| e.into_inner());
+    let _guarda_arq = TravaArquivo::adquirir(&base)?;
+    if caminho_ativo(&base)? != com_sufixo(&base, &format!(".g-{geracao}")) {
+        return Ok(false);
+    }
+    let id = abrir_no_caminho(base.clone(), modo, &cofre_do_sistema(modo))?;
+    if hex(&id.identidade.publica()) != publica {
+        return Err(Erro::validacao("A identidade encontrada não é a que foi preparada neste caixa."));
+    }
+    cache_identidades().lock().unwrap_or_else(|e| e.into_inner()).insert(base, std::sync::Arc::new(id));
+    Ok(true)
+}
+
+pub(crate) fn regerar_identidade(
     pasta_banco: &Path,
     modo: &Modo,
     mesmo_abrindo: bool,
+    preparar: impl FnOnce(&str, &IdentidadeLocal) -> Resultado<()>,
 ) -> Resultado<std::sync::Arc<IdentidadeLocal>> {
     let caminho = caminho_identidade(pasta_banco, modo)?;
-    let nova = std::sync::Arc::new(regerar_no_caminho(caminho.clone(), modo, &cofre_do_sistema(modo), mesmo_abrindo)?);
+    let nova = std::sync::Arc::new(preparar_e_ativar(
+        caminho.clone(),
+        modo,
+        &cofre_do_sistema(modo),
+        mesmo_abrindo,
+        preparar,
+    )?);
     // DT-P4-08: o processo passa a usar a identidade nova.
     cache_identidades().lock().unwrap_or_else(|e| e.into_inner()).insert(caminho, nova.clone());
     Ok(nova)
 }
 
-/// N-04: a identidade antiga sai do lugar **com o segredo dela** (nada é apagado
-/// nem sobrescrito): o arquivo, a reserva local, o arquivo do DPAPI e a geração vão
-/// para `<identidade>.antiga-<id>…`, com um bilhete para o suporte que diz onde o
-/// segredo ficou (a conta do cofre do sistema, que não é mexida). A identidade nova
-/// ganha uma geração nova: o segredo dela vai para **outra** conta do cofre. Assim,
-/// se era só o cofre fora do ar, a identidade antiga ainda pode ser recuperada.
+#[cfg(test)]
+thread_local!(static INTERROMPER_ANTES_DA_TROCA: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
+#[cfg(test)]
+fn ponto_de_interrupcao_da_troca() -> Resultado<()> {
+    if INTERROMPER_ANTES_DA_TROCA.get() {
+        return Err(Erro::Interno("troca interrompida no teste".into()));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
 fn regerar_no_caminho(
     caminho: PathBuf,
     modo: &Modo,
     cofre: &CofreSistema,
     mesmo_abrindo: bool,
 ) -> Resultado<IdentidadeLocal> {
+    preparar_e_ativar(caminho, modo, cofre, mesmo_abrindo, |_, _| Ok(()))
+}
+
+/// N-04: preservar a identidade anterior e o segredo dela. A recuperação grava
+/// a nova geração à parte e muda somente o indicador, por último. Se o programa
+/// parar antes da troca, o conjunto anterior ainda está inteiro.
+fn preparar_e_ativar(
+    caminho: PathBuf,
+    modo: &Modo,
+    cofre: &CofreSistema,
+    mesmo_abrindo: bool,
+    preparar: impl FnOnce(&str, &IdentidadeLocal) -> Resultado<()>,
+) -> Resultado<IdentidadeLocal> {
     let _guarda_proc = trava_processo().lock().unwrap_or_else(|e| e.into_inner());
     let _guarda_arq = TravaArquivo::adquirir(&caminho)?;
+    let anterior = caminho_ativo(&caminho)?;
+    if anterior.exists() && !mesmo_abrindo && abrir_no_caminho(caminho.clone(), modo, cofre).is_ok() {
+        return Err(Erro::validacao("A identidade deste caixa continua funcionando: não é preciso gerar outra."));
+    }
+    let geracao = hex(&aleatorio::<16>()?);
+    let proxima = com_sufixo(&caminho, &format!(".g-{geracao}"));
+    let arquivada = com_sufixo(&caminho, &format!(".antiga-{geracao}"));
     let arquivar = |de: &Path, para: &Path| -> Resultado<()> {
-        if de.exists() {
-            std::fs::rename(de, para).map_err(|e| {
-                Erro::Interno(format!("não foi possível arquivar a identidade anterior ({:?})", e.kind()))
-            })?;
+        match std::fs::read(de) {
+            Ok(bytes) => super::gravar(para, &bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(Erro::Interno(format!("não foi possível arquivar a identidade anterior ({:?})", e.kind()))),
         }
-        Ok(())
     };
-    if caminho.exists() {
-        if !mesmo_abrindo && abrir_no_caminho(caminho.clone(), modo, cofre).is_ok() {
-            return Err(Erro::validacao("A identidade deste caixa continua funcionando: não é preciso gerar outra."));
-        }
-        let mut nome = caminho.as_os_str().to_os_string();
-        nome.push(format!(".antiga-{}", crate::tempo::novo_id()));
-        let arquivada = PathBuf::from(nome);
+    arquivar(&anterior, &arquivada)?;
+    arquivar(&caminho_reserva(&anterior), &caminho_reserva(&arquivada))?;
+    #[cfg(windows)]
+    arquivar(&caminho_dpapi(&anterior), &caminho_dpapi(&arquivada))?;
+    arquivar(&caminho_geracao(&anterior), &caminho_geracao(&arquivada))?;
+    if anterior.exists() {
         #[cfg(target_os = "linux")]
-        let conta = conta_cofre(&caminho);
+        let conta = conta_cofre(&anterior);
         #[cfg(not(target_os = "linux"))]
         let conta = String::from("(sem conta: DPAPI ou reserva local)");
-        arquivar(&caminho, &arquivada)?;
-        arquivar(&caminho_reserva(&caminho), &caminho_reserva(&arquivada))?;
-        #[cfg(windows)]
-        arquivar(&caminho_dpapi(&caminho), &caminho_dpapi(&arquivada))?;
-        arquivar(&caminho_geracao(&caminho), &caminho_geracao(&arquivada))?;
-        let mut bilhete = arquivada.as_os_str().to_os_string();
-        bilhete.push(".leia-me.txt");
-        let _ = std::fs::write(
-            PathBuf::from(bilhete),
-            format!(
-                "Identidade antiga deste caixa, arquivada em {} porque não abria.\n\
-                 Caminho original: {}\n\
-                 O segredo dela continua onde estava: no cofre de senhas do sistema (serviço rustinho-p4, conta {conta}),\n\
-                 ou no arquivo .segredo / .dpapi arquivado ao lado (cifrado para o caminho original).\n",
-                crate::tempo::agora(),
-                caminho.display()
-            ),
+        let bilhete = format!(
+            "Identidade anterior deste caixa, arquivada em {}.\nCaminho original: {}\n\
+             O segredo permanece no cofre de senhas do sistema (serviço rustinho-p4, conta {conta})\n\
+             ou no arquivo .segredo / .dpapi arquivado ao lado (cifrado para o caminho original).\n",
+            crate::tempo::agora(),
+            anterior.display()
         );
-    } else {
-        // Sem identidade no lugar: o que sobrou dela (reserva, geração) também não é apagado.
-        let sobra = format!(".sobra-{}", crate::tempo::novo_id());
-        for de in [caminho_reserva(&caminho), caminho_geracao(&caminho)] {
-            let mut para = de.as_os_str().to_os_string();
-            para.push(&sobra);
-            arquivar(&de, &PathBuf::from(para))?;
-        }
+        super::gravar(&com_sufixo(&arquivada, ".leia-me.txt"), bilhete.as_bytes())?;
     }
-    // N-04: a geração nova (o segredo novo vai para outra conta do cofre do sistema).
-    let mut geracao: [u8; 16] = aleatorio()?;
-    std::fs::write(caminho_geracao(&caminho), hex(&geracao))
-        .map_err(|e| Erro::Interno(format!("não foi possível gravar a geração da identidade ({:?})", e.kind())))?;
-    apagar(&mut geracao);
-    criar_no_caminho(caminho, modo, cofre)
+    super::gravar(&caminho_geracao(&proxima), geracao.as_bytes())?;
+    let nova = criar_no_caminho(proxima, modo, cofre)?;
+    preparar(&geracao, &nova)?;
+    #[cfg(test)]
+    ponto_de_interrupcao_da_troca()?;
+    // O mesmo gravador da identidade sincroniza o temporário e troca o nome
+    // dentro da mesma pasta. Só depois disso o cache pode receber a nova.
+    super::gravar(&com_sufixo(&caminho, ".ativa"), geracao.as_bytes())?;
+    Ok(nova)
 }
 
 /// Carrega apenas se já existir identidade. F-16: quando não existe, não cria
 /// nada (nem a pasta do banco, nem a de configuração, nem a trava).
+#[cfg(test)]
 pub fn carregar_existente(pasta_banco: &Path, modo: &Modo) -> Resultado<Option<IdentidadeLocal>> {
     let Some(caminho) = caminho_identidade_se_existir(pasta_banco, modo)? else {
         return Ok(None);
@@ -611,6 +678,7 @@ pub fn carregar_existente(pasta_banco: &Path, modo: &Modo) -> Resultado<Option<I
     carregar_existente_no_caminho(caminho, modo, &cofre_do_sistema(modo))
 }
 
+#[cfg(test)]
 fn carregar_existente_no_caminho(
     caminho: PathBuf,
     modo: &Modo,
@@ -1013,6 +1081,7 @@ pub struct ConviteGerado {
 
 /// Resumo de convite ativo (nunca expõe o segredo após expirar/consumir).
 /// O `Debug` não mostra o segredo (F-10).
+#[cfg(test)]
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConviteAtivo {
@@ -1038,6 +1107,7 @@ impl std::fmt::Debug for ConviteGerado {
     }
 }
 
+#[cfg(test)]
 impl std::fmt::Debug for ConviteAtivo {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ConviteAtivo")
@@ -1124,6 +1194,13 @@ pub fn apagar_segredos_de_convites(conn: &Connection) -> Resultado<usize> {
     Ok(conn.execute("UPDATE p4_convite SET segredo_ativo = NULL WHERE segredo_ativo IS NOT NULL", [])?)
 }
 
+/// A desistência de uma entrada incompleta desfaz também os convites daquela
+/// tentativa. Participa da transação que solta a linha-raiz.
+pub(crate) fn desfazer_convites_da_entrada(tx: &rusqlite::Transaction<'_>) -> Resultado<()> {
+    tx.execute("DELETE FROM p4_convite", [])?;
+    Ok(())
+}
+
 /// Expira convites vencidos apagando `segredo_ativo`.
 pub fn limpar_convites_expirados(conn: &Connection, agora_iso: &str) -> Resultado<()> {
     conn.execute(
@@ -1134,14 +1211,9 @@ pub fn limpar_convites_expirados(conn: &Connection, agora_iso: &str) -> Resultad
     Ok(())
 }
 
-/// Purga periódica / na abertura (B4): limpa `segredo_ativo` de todos os convites
-/// vencidos e remove linhas expiradas há mais de 24 h.
-pub fn purgar_convites_expirados(conn: &Connection) -> Resultado<usize> {
-    let agora = crate::tempo::agora();
-    limpar_convites_expirados(conn, &agora)?;
-    let corte = crate::tempo::somar_segundos(&agora, -RETENCAO_CONVITE_EXPIRADO_SEG).unwrap_or(agora);
-    let removidos = conn.execute("DELETE FROM p4_convite WHERE expira_em <= ?1", [corte])?;
-    Ok(removidos)
+/// Na abertura, retirar só os códigos vencidos. O histórico permanece.
+pub fn purgar_convites_expirados(conn: &Connection) -> Resultado<()> {
+    limpar_convites_expirados(conn, &crate::tempo::agora())
 }
 
 /// O nome e o código do pedido de um convite, conferidos: devolve (o código normalizado, o nome limpo).
@@ -1221,6 +1293,7 @@ pub fn gravar_convite(
 }
 
 /// Lista convites ainda ativos da loja (não usados e dentro da validade de 10 min).
+#[cfg(test)]
 pub fn listar_convites_ativos(conn: &Connection, loja_id: &str) -> Resultado<Vec<ConviteAtivo>> {
     let agora_iso = crate::tempo::agora();
     limpar_convites_expirados(conn, &agora_iso)?;
@@ -1741,6 +1814,47 @@ mod testes {
 
     /// F-07: com a identidade legível, a recuperação recusa (não joga fora uma chave
     /// boa e aprovada); com ela ilegível, gera outra.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn tro14_reserva_valida_preserva_a_identidade_quando_o_cofre_esta_desatualizado() {
+        let raiz = PastaTemp::nova("tro14");
+        let bin = secret_tool_falso(&raiz.0, "funciona");
+        let c = raiz.0.join("caixa-teste");
+        let id = carregar_ou_criar_no_caminho(c.clone(), &Modo::Instalado, &CofreSistema::Nenhum).unwrap();
+        let reserva = caminho_reserva(&c);
+        let arquivos = || (std::fs::read(&c).unwrap(), std::fs::read(&reserva).unwrap());
+        let originais = arquivos();
+        assert!(secret_tool_guardar(&bin, &conta_cofre(&c), &"a".repeat(64)));
+        let cofre = CofreSistema::SecretTool(bin);
+        let aberta = carregar_ou_criar_no_caminho(c.clone(), &Modo::Instalado, &cofre)
+            .expect("o cofre desatualizado não deve impedir o uso da reserva válida");
+        assert!(!aberta.cofre_sistema);
+        assert_eq!(aberta.identidade.publica(), id.identidade.publica());
+        assert!(regerar_no_caminho(c.clone(), &Modo::Instalado, &cofre, false).is_err());
+        assert!(arquivos() == originais);
+    }
+
+    #[test]
+    fn tro15_interromper_a_troca_preserva_o_conjunto_ativo_ate_a_confirmacao() {
+        let raiz = PastaTemp::nova("tro15");
+        let c = raiz.0.join("identidade.p4");
+        let modo = Modo::portatil_com(Some("caixa-de-teste"));
+        let cofre = CofreSistema::Nenhum;
+        let reabrir = || carregar_ou_criar_no_caminho(c.clone(), &modo, &cofre).unwrap().identidade.publica();
+        let mut anterior = reabrir();
+        for _ in 0..2 {
+            INTERROMPER_ANTES_DA_TROCA.set(true);
+            let resultado = regerar_no_caminho(c.clone(), &modo, &cofre, true);
+            INTERROMPER_ANTES_DA_TROCA.set(false);
+            assert!(resultado.is_err());
+            assert_eq!(reabrir(), anterior, "uma interrupção antes de confirmar não pode inventar outro caixa");
+            let nova = regerar_no_caminho(c.clone(), &modo, &cofre, true).unwrap();
+            assert_ne!(nova.identidade.publica(), anterior);
+            anterior = nova.identidade.publica();
+            assert_eq!(reabrir(), anterior, "a troca completa deve reabrir só a identidade confirmada");
+        }
+    }
+
     #[test]
     fn f07_regerar_recusa_identidade_que_abre() {
         let raiz = PastaTemp::nova("regerar-guarda");

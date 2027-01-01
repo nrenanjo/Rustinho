@@ -33,6 +33,8 @@ const MESES_NOME: [&str; 12] = [
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Barra {
+    /// Só para o rótulo acima da barra. O balão e o leitor usam o valor inteiro.
+    pub curto: String,
     pub rotulo: String,
     /// Texto do balão ao passar o mouse (ex.: "15/10 · 4 vendas").
     pub dica: String,
@@ -48,6 +50,8 @@ pub struct Barra {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Linha {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub produto_id: String,
     pub nome: String,
     pub detalhe: String,
     pub valor: String,
@@ -92,6 +96,7 @@ pub struct Resumo {
     pub por_hora: Vec<Barra>,
     pub formas: Vec<Linha>,
     pub mais_vendidos: Vec<Linha>,
+    pub devolucoes_pecas: Vec<crate::dre::DevolucaoPeca>,
     pub vendedores: Vec<Linha>,
 }
 
@@ -123,6 +128,16 @@ fn proporcao(v: i64, maior: i64) -> f64 {
         0.0
     } else {
         (v as f64 / maior as f64).clamp(0.0, 1.0)
+    }
+}
+
+// Centavos em décimos de milhar de reais, arredondados só para o desenho.
+fn em_milhares(centavos: i64) -> String {
+    let decimos = (i128::from(centavos) + 5_000) / 10_000;
+    if decimos % 10 == 0 {
+        (decimos / 10).to_string()
+    } else {
+        format!("{},{}", decimos / 10, decimos % 10)
     }
 }
 
@@ -232,6 +247,7 @@ pub fn resumo(conn: &Connection) -> Resultado<Resumo> {
         let (t, n) = por_dia_mapa.get(&chave).copied().unwrap_or((0, 0));
         por_dia.push(Barra {
             rotulo: d.to_string(),
+            curto: ((i128::from(t) + 50) / 100).to_string(),
             dica: format!("{:02}/{:02} · {} {}", d, mes as u8, n, if n == 1 { "venda" } else { "vendas" }),
             valor: numeros::escrever_dinheiro(t),
             parte: proporcao(t, maior_dia),
@@ -271,6 +287,7 @@ pub fn resumo(conn: &Connection) -> Resultado<Resumo> {
         .map(|(a, m)| {
             let (t, n) = por_mes_mapa.get(&format!("{:04}-{:02}", a, *m as u8)).copied().unwrap_or((0, 0));
             Barra {
+                curto: em_milhares(t),
                 rotulo: MESES[*m as usize - 1].to_string(),
                 dica: format!(
                     "{} de {} · {} {}",
@@ -311,6 +328,7 @@ pub fn resumo(conn: &Connection) -> Resultado<Resumo> {
             let n = horas.get(&h).copied().unwrap_or(0);
             Barra {
                 rotulo: format!("{h}h"),
+                curto: n.to_string(),
                 dica: format!("das {h}h às {}h · {} {} em 30 dias", h + 1, n, if n == 1 { "venda" } else { "vendas" }),
                 valor: n.to_string(),
                 parte: proporcao(n, maior_hora),
@@ -321,7 +339,7 @@ pub fn resumo(conn: &Connection) -> Resultado<Resumo> {
         .collect();
 
     let formas = formas_periodo(conn, &iso(inicio_mes), &hoje_txt)?.0;
-    let mais_vendidos = pecas_periodo(conn, &iso(inicio_mes), &hoje_txt, 5)?;
+    let (mais_vendidos, devolucoes_pecas) = pecas_periodo(conn, &iso(inicio_mes), &hoje_txt, 5)?;
     let vendedores = vendedores_periodo(conn, &iso(inicio_mes), &hoje_txt)?;
 
     Ok(Resumo {
@@ -345,6 +363,7 @@ pub fn resumo(conn: &Connection) -> Resultado<Resumo> {
         por_hora,
         formas,
         mais_vendidos,
+        devolucoes_pecas,
         vendedores,
     })
 }
@@ -394,6 +413,7 @@ fn linhas_das_formas(somas: Vec<SomaDaForma>, total: i64) -> Vec<Linha> {
         .into_iter()
         .filter(|s| s.1 > 0)
         .map(|(forma, valor, n)| Linha {
+            produto_id: String::new(),
             nome: caixa::nome_forma(&forma).to_string(),
             detalhe: format!("{} {}", n, if n == 1 { "venda" } else { "vendas" }),
             valor: numeros::escrever_dinheiro(valor),
@@ -406,42 +426,35 @@ fn linhas_das_formas(somas: Vec<SomaDaForma>, total: i64) -> Vec<Linha> {
 /// Só nos testes: os mais vendidos de todo o período.
 #[cfg(test)]
 pub(crate) fn mais_vendidos_para_teste(conn: &Connection) -> Resultado<Vec<Linha>> {
-    pecas_periodo(conn, "2000-01-01", "2999-12-31", 10)
+    Ok(pecas_periodo(conn, "2000-01-01", "2999-12-31", 10)?.0)
 }
 
-fn pecas_periodo(conn: &Connection, de: &str, ate: &str, limite: i64) -> Resultado<Vec<Linha>> {
-    let mut c = conn.prepare(
-        "SELECT COALESCE(p.nome, vi.descricao), COALESCE(p.marca, ''), COALESCE(p.unidade, vi.unidade),
-                SUM(vi.quantidade - COALESCE(dv.q, 0)), SUM(vi.total - COALESCE(dv.v, 0))
-           FROM venda_item vi JOIN venda v ON v.id = vi.venda_id
-           LEFT JOIN produto p ON p.id = COALESCE((SELECT r.raiz FROM peca_raiz r WHERE r.produto_id = vi.produto_id), vi.produto_id)
-           LEFT JOIN (SELECT di.venda_item_id, SUM(di.quantidade) AS q, SUM(di.valor_item) AS v
-                        FROM devolucao_item di JOIN devolucao d ON d.id = di.devolucao_id
-                       WHERE d.cancelado_em IS NULL GROUP BY di.venda_item_id) dv ON dv.venda_item_id = vi.id
-          WHERE v.tipo = 'venda' AND v.situacao = 'concluida' AND v.criado_em >= ?3
-            AND date(v.criado_em, 'localtime') BETWEEN ?1 AND ?2
-          GROUP BY COALESCE(p.id, vi.descricao)
-         HAVING SUM(vi.quantidade - COALESCE(dv.q, 0)) > 0
-          ORDER BY SUM(vi.total - COALESCE(dv.v, 0)) DESC
-          LIMIT ?4",
-    )?;
-    let linhas: Vec<(String, String, String, i64, i64)> = c
-        .query_map(params![de, ate, utc_desde(de), limite], |l| {
-            Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?, l.get(4)?))
-        })?
-        .collect::<Result<_, _>>()?;
-    let total = numeros::soma(linhas.iter().map(|l| l.4))?;
-    let maior = linhas.first().map(|l| l.4).unwrap_or(0);
-    Ok(linhas
+fn pecas_periodo(
+    conn: &Connection,
+    de: &str,
+    ate: &str,
+    limite: usize,
+) -> Resultado<(Vec<Linha>, Vec<crate::dre::DevolucaoPeca>)> {
+    let movimento = crate::dre::movimento_itens(conn, de, ate, "", true)?;
+    let devolucoes = movimento.devolucoes("");
+    // O ranking é de receita. O saldo negativo continua no detalhe das devoluções.
+    let mut itens: Vec<_> = movimento.produtos.into_iter().filter(|(_, p)| p.receita > 0).collect();
+    itens.sort_by(|(_, a), (_, b)| b.receita.cmp(&a.receita).then_with(|| a.nome.cmp(&b.nome)));
+    itens.truncate(limite);
+    let total = numeros::soma(itens.iter().map(|(_, p)| p.receita))?;
+    let maior = itens.first().map(|(_, p)| p.receita).unwrap_or(0);
+    let linhas = itens
         .into_iter()
-        .map(|(nome, marca, unidade, q, t)| Linha {
-            nome: if marca.is_empty() { nome } else { format!("{nome} · {marca}") },
-            detalhe: format!("{} {}", numeros::escrever_quantidade(q), unidade),
-            valor: numeros::escrever_dinheiro(t),
-            parte: proporcao(t, maior),
-            percentual: percentual(t, total),
+        .map(|(produto_id, p)| Linha {
+            produto_id,
+            nome: p.nome,
+            detalhe: format!("{} {}", numeros::escrever_quantidade(p.q), p.unidade),
+            valor: numeros::escrever_dinheiro(p.receita),
+            parte: proporcao(p.receita, maior),
+            percentual: percentual(p.receita, total),
         })
-        .collect())
+        .collect();
+    Ok((linhas, devolucoes))
 }
 
 fn vendedores_periodo(conn: &Connection, de: &str, ate: &str) -> Resultado<Vec<Linha>> {
@@ -462,6 +475,7 @@ fn vendedores_periodo(conn: &Connection, de: &str, ate: &str) -> Resultado<Vec<L
     Ok(linhas
         .into_iter()
         .map(|(nome, n, t)| Linha {
+            produto_id: String::new(),
             nome,
             detalhe: format!("{} {}", n, if n == 1 { "venda" } else { "vendas" }),
             valor: numeros::escrever_dinheiro(t),
@@ -523,8 +537,7 @@ pub fn clientes(conn: &Connection, dias: i64) -> Resultado<Clientes> {
           WHERE v.tipo = 'venda' AND v.situacao = 'concluida' AND v.cliente_id IS NOT NULL AND v.criado_em >= ?3
             AND date(v.criado_em, 'localtime') BETWEEN ?1 AND ?2
           GROUP BY v.cliente_id
-          ORDER BY SUM(v.total) DESC
-          LIMIT 200",
+          ORDER BY SUM(v.total) DESC, v.cliente_id",
     )?;
     let linhas: Vec<(String, String, String, i64, i64, String)> = c
         .query_map(params![de, ate, desde], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?, l.get(4)?, l.get(5)?)))?
@@ -617,7 +630,18 @@ pub fn fornecedores(conn: &Connection, dias: i64) -> Resultado<Fornecedores> {
     let mut c = conn.prepare(
         "SELECT c.fornecedor_id, COALESCE(MAX(NULLIF(p.fantasia, '')), MAX(p.nome), ''),
                 COALESCE(MAX(p.municipio), '') || CASE WHEN MAX(p.uf) <> '' THEN '/' || MAX(p.uf) ELSE '' END,
-                COUNT(*), SUM(c.total + c.frete_extra), MAX(c.lancada_em),
+                COUNT(*),
+                -- Mesma base de conferir_parcelas e ItemBanco::custo_nota.
+                -- Na nota mista c.total inclui o conserto. O frete externo entra uma vez.
+                -- Na entrega futura, o item em \"Não lançar\" já conta na outra nota, a que entrou no estoque.
+                SUM(c.frete_extra + CASE WHEN EXISTS (
+                      SELECT 1 FROM compra_item i WHERE i.compra_id = c.id AND (rustinho_conserto(i.cfop)
+                         OR i.acao = 'ignorar' AND TRIM(i.cfop) IN ('5116','5117','5922','6116','6117','6922'))
+                    ) THEN COALESCE((
+                      SELECT SUM(i.valor_produtos - i.desconto + i.frete + i.seguro + i.outras + i.ipi + i.icms_st)
+                        FROM compra_item i WHERE i.compra_id = c.id AND NOT rustinho_conserto(i.cfop)
+                         AND NOT (i.acao = 'ignorar' AND TRIM(i.cfop) IN ('5116','5117','5922','6116','6117','6922'))
+                    ), 0) ELSE c.total END) AS comprado, MAX(c.lancada_em),
                 (SELECT COUNT(DISTINCT ci.produto_id) FROM compra_item ci JOIN compra c2 ON c2.id = ci.compra_id
                   WHERE c2.fornecedor_id = c.fornecedor_id AND c2.situacao = 'lancada' AND c2.lancada_em >= ?3
                     AND date(c2.lancada_em, 'localtime') BETWEEN ?1 AND ?2 AND ci.produto_id IS NOT NULL)
@@ -625,7 +649,7 @@ pub fn fornecedores(conn: &Connection, dias: i64) -> Resultado<Fornecedores> {
           WHERE c.situacao = 'lancada' AND c.fornecedor_id IS NOT NULL AND c.lancada_em >= ?3
             AND date(c.lancada_em, 'localtime') BETWEEN ?1 AND ?2
           GROUP BY c.fornecedor_id
-          ORDER BY SUM(c.total + c.frete_extra) DESC",
+          ORDER BY comprado DESC, c.fornecedor_id",
     )?;
     let linhas: Vec<(String, String, String, i64, i64, String, i64)> = c
         .query_map(params![de, ate, desde], |l| {
@@ -807,6 +831,20 @@ mod testes {
     }
 
     #[test]
+    fn clientes_inclui_o_ultimo_mesmo_depois_de_duzentos() {
+        let b = Banco::em_memoria().unwrap();
+        b.conn.execute_batch(
+            "WITH RECURSIVE vendas(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM vendas WHERE n < 201)
+             INSERT INTO venda(id, tipo, numero, dispositivo, caixa_nome, situacao, cliente_id, subtotal, total, criado_em)
+             SELECT 'v'||n, 'venda', n, 'local', 'Caixa', 'concluida', 'c'||n, n, n, datetime('now') FROM vendas",
+        ).unwrap();
+        let r = clientes(&b.conn, 30).unwrap();
+        assert_eq!((r.clientes, r.itens.len()), (201, 201));
+        assert_eq!(r.itens[200].cliente_id, "c1");
+        assert_eq!(r.total_com_cliente, "203,01");
+    }
+
+    #[test]
     fn resume_o_dia_o_mes_e_as_formas() {
         let b = Banco::em_memoria().unwrap();
         let (c, d) = (&b.conn, b.dispositivo.as_str());
@@ -832,6 +870,11 @@ mod testes {
         assert_eq!(r.por_mes.len(), 12);
         assert!(r.por_mes.last().unwrap().destaque);
         assert_eq!(r.mais_vendidos[0].nome, "Filtro");
+        assert_eq!(r.mais_vendidos[0].produto_id, filtro);
+        assert_eq!(r.mais_vendidos[1].produto_id, vela);
+        assert_eq!(r.por_dia.iter().find(|b| b.destaque).unwrap().curto, "50");
+        assert_eq!(em_milhares(2_040_000), "20,4");
+        assert_eq!(em_milhares(2_999_999), "30");
         assert_eq!(r.vendedores[0].nome, "Maria");
 
         let p = pagamentos(c, 30).unwrap();

@@ -3,7 +3,9 @@ import QtQuick.Layouts
 import rustinho
 
 // A mesma peça em outra marca: marca e código.
-RowLayout {
+GridLayout {
+    columns: Tema.fino ? 1 : 3
+    property bool participa: visible
     id: linha
     required property int index
     required property string marca
@@ -13,7 +15,8 @@ RowLayout {
     signal mudou(string campo, string valor)
     signal remover()
 
-    spacing: 10
+    rowSpacing: Tema.e2
+    columnSpacing: Tema.e3
 
     function campo(nome) {
         return nome === "marca" ? campoMarca : campoCodigo
@@ -25,16 +28,19 @@ RowLayout {
 
     Campo {
         id: campoMarca
+        participa: linha.participa
         corretor: "produto_salvar"
         valorEnviado: d => d.equivalentes[linha.index].marca
+        rotulo: "Marca"
         dica: "Marca (ex.: SKF)"
         maximo: 40
         sugestoes: linha.sugestoesMarca
-        Layout.preferredWidth: Tema.estreito ? 154 : 220
+        Layout.fillWidth: true
         onEditado: linha.mudou("marca", texto)
     }
     Campo {
         id: campoCodigo
+        rotulo: "Código"
         dica: "Código nessa marca"
         maximo: 60
         Layout.fillWidth: true
@@ -43,10 +49,11 @@ RowLayout {
     Botao {
         tipo: "discreto"
         icone: "lixeira"
-        largura: 40
+        largura: Tema.medida.alvo
+        Accessible.name: "Tirar equivalente"
         leftPadding: 0
         rightPadding: 0
-        Layout.alignment: Qt.AlignTop
+        Layout.alignment: Qt.AlignBottom | Qt.AlignRight
         onClicked: linha.remover()
     }
 

@@ -14,10 +14,10 @@ pela cor dos pixels (o escurecimento). Usa as peças do teste do piloto
      requisito; "Importar agora" leva de novo (uma orientação só); "Desistir"
      limpa.
   C. Compras com um CNPJ inválido gravado (banco antigo): leva do mesmo jeito.
-  D. Nota de outro CNPJ: janela de conflito com os dois documentos (com o olho
-     fechado, sem os números); Conferir mostra os itens; Cancelar guarda em
-     "Não importada"; Ver reabre; Descartar tira. Nada gravado, o CNPJ da
-     loja não muda.
+  D. Nota de outro CNPJ: "Ver as notas" abre a lista no vão, e o clique na nota
+     abre a janelinha dela no mesmo vão, com os dois documentos (com o olho
+     fechado, sem os números); Conferir mostra os itens; a seta e o Esc voltam
+     à lista; Descartar tira. Nada gravado, o CNPJ da loja não muda.
   E. Compras como caixa: pede a senha do gerente antes e de novo ao salvar.
   F. Fiscal sem UF e CNPJ: testa desistência, descarte de alterações da Loja,
      atualização do requisito após salvar só a UF e preservação do estado da
@@ -51,7 +51,8 @@ nav.TELA = base.TELA
 TELA = base.TELA
 CNPJ_BOM = nav.CNPJ_BOM
 CNPJ_RUIM = nav.CNPJ_RUIM
-CNPJ_OUTRO = "11.222.333/0001-81"
+# Nem quem emite nem quem recebe a nota do exemplo: a nota emitida pela própria loja sai da espera (R13).
+CNPJ_TERCEIRO = "12.345.678/0001-95"
 banco, cnpj_gravado, pixel, brilho, casa_com_xmls = nav.banco, nav.cnpj_gravado, nav.pixel, nav.brilho, nav.casa_com_xmls
 
 
@@ -63,6 +64,12 @@ def por_fora(pasta, sql):
     """Muda o banco por fora (como um banco antigo ou restaurado), pelo núcleo
     (os gatilhos da troca de dados precisam das funções do Rustinho)."""
     base._aux_nucleo.executar("estavel", "executar_por_fora", {"RUSTINHO_LOJA_TESTE": pasta, "RUSTINHO_SQL": sql}, raiz=base.RAIZ)
+
+
+# 023 (29/12/2026): em Compras, cada coisa parada é uma frase com o botão dela; o nome dos arquivos fica na janelinha.
+ESPERA_CNPJ = "1 arquivo espera o CNPJ da loja."
+ESPERA_IMPORTAR = "1 arquivo espera para ser importado."
+OUTRO_CNPJ = "1 nota é de outro CNPJ."
 
 
 def config_por_fora(pasta, pares):
@@ -151,13 +158,9 @@ class Rustinho(nav.Rustinho):
         super().__init__(pasta, tela, props, fotos, nome, casa)
 
     def escolher_xml_de_compra(self):
-        """Compras › Importar XML › Escolher arquivos › o primeiro da lista."""
-        if not self.clicar("Importar XML"):
-            raise RuntimeError(f"não achei Importar XML (veja {self.saida})")
-        time.sleep(1.5)
-        # 016 (pedido do proprietário, 09/12/2026): como em Peças, o Importar XML abre a janelinha com os dois botões.
-        if not self.clicar("Escolher arquivos"):
-            raise RuntimeError(f"não achei Escolher arquivos na janelinha (veja {self.saida})")
+        """Em Compras, Importar XML abre o seletor de arquivos ao lado da opção de pasta."""
+        if not self.posicao("Escolher uma pasta") or not self.clicar("Importar XML"):
+            raise RuntimeError(f"não achei as duas opções de importação (veja {self.saida})")
         time.sleep(2)
         aberto = self.posicao("Open")
         if aberto:
@@ -196,6 +199,24 @@ class Rustinho(nav.Rustinho):
                 time.sleep(0.3)
                 break
 
+    def no_vao(self, *textos):
+        """Espera a janelinha com estes textos aberta no vão. Devolve o que está errado, ou ""."""
+        tem = lambda t: all(any(simples(x) in simples(y) for _, _, y in t) for x in textos)
+        t = self.esperar_vao(lambda t: tem(t) and base.janelinha_no_vao(t) == "")
+        return base.janelinha_no_vao(t) or ("" if tem(t) else f"faltou um destes: {textos}")
+
+    def so_a_tela(self):
+        """Nenhuma janelinha aberta, e o vão sem ela."""
+        return not base.geos_de(self.esperar_vao(lambda t: not base.geos_de(t, "fundoDaJanelinha")), "fundoDaJanelinha")
+
+    def ver_a_espera(self, arquivo):
+        """"Ver os arquivos": a janelinha com o arquivo que espera, no vão; a seta a fecha. Devolve o que está errado, ou ""."""
+        self.clicar("Ver os arquivos")
+        errado = self.no_vao("Arquivos que esperam", arquivo, "Importar agora", "Desistir")
+        self.foto("-arquivos")
+        self.clicar_seta_de_cima()
+        return errado or ("" if self.so_a_tela() else "a seta não fechou a janelinha")
+
     def clicar_campo(self, rotulo):
         """O campo fica logo abaixo do rótulo."""
         p = self.posicao(rotulo)
@@ -203,9 +224,6 @@ class Rustinho(nav.Rustinho):
             raise RuntimeError(f"não achei o campo {rotulo} (veja {self.saida})")
         xdo("mousemove", str(p[0]), str(p[1] + 32), "click", "1")
         time.sleep(0.4)
-
-    def quantas(self, texto):
-        return sum(1 for _, _, x in self.textos() if simples(x) == simples(texto))
 
     def profundidade_pilha(self):
         for _, _, texto in self.textos():
@@ -343,11 +361,11 @@ def main():
                 r.entrar("Ana")
                 sem_guia = r.foto("-0-compras")
                 r.escolher_xml_de_compra()
-                ok("A: abriu Configurações › Loja", r.esperar("Falta o CNPJ da loja"), r.foto("-1"))
+                ok("A: do campo no vão, abriu Configurações › Loja", r.abrir_loja_pela_guia("Compras"), r.foto("-1"))
                 f = r.foto("-1-guia")
                 # D-V1 (dono, 07/11/2026): a seta é só o desenho; o destino aparece na orientação.
                 certo &= conferir("A: orientação e origem no voltar", f, r.textos(),
-                                  tem=["Falta o CNPJ da loja", "volta para Compras", "CNPJ da loja"],
+                                  tem=["Falta o CNPJ da loja", "Digite o CNPJ e toque em Salvar (F2).", "CNPJ da loja"],
                                   igual=["Configurações"], sem_igual=["Início"])
                 passou, detalhe = nav.escurecimento(f, sem_guia)
                 ok(f"A: o resto da tela escurece ({detalhe})", passou, f)
@@ -357,11 +375,13 @@ def main():
                                   tem=["CNPJ inválido", "Não foi salvo", CNPJ_RUIM], igual=["Configurações"])
                 ok("A: inválido não gravado", cnpj_gravado(pasta) == "")
                 r.digitar_cnpj(CNPJ_BOM)
-                ok("A: voltou a Compras", r.esperar("Esperando para importar"), r.foto("-3"))
+                ok("A: voltou a Compras", r.esperar(ESPERA_IMPORTAR), r.foto("-3"))
                 time.sleep(1.5)
                 certo &= conferir("A: arquivo esperando, nada importado sozinho", r.foto("-3-voltou"), r.textos(),
-                                  tem=["Requisito satisfeito — conclua a operação.", "a-nota.xml", "Importar agora"],
-                                  igual=["Compras"], nao_tem=["Falta o CNPJ da loja", "Aguarde"])
+                                  tem=["Pronto. Agora toque em Importar agora", ESPERA_IMPORTAR],
+                                  igual=["Compras", "Importar agora"], nao_tem=["Falta o CNPJ da loja", "Aguarde", ESPERA_CNPJ])
+                errado = r.ver_a_espera("a-nota.xml")
+                ok(f"A: \"Ver os arquivos\" diz qual espera, no vão ({errado or 'certo'})", errado == "", r.foto("-3-arquivos"))
                 ok("A: o CNPJ válido foi gravado", cnpj_gravado(pasta) == "11444777000161")
                 ok("A: nada importado sozinho", compras(pasta) == antes)
                 # "Importar agora" manda o arquivo de novo e o CNPJ já não segura:
@@ -369,10 +389,17 @@ def main():
                 # aceita certificado da ICP-Brasil e a nota de exemplo é assinada
                 # pela raiz de teste: aqui ela para na assinatura, sem gravar.)
                 r.clicar("Importar agora")
-                time.sleep(4)
-                certo &= conferir("A: Importar agora passa do requisito e o núcleo confere a nota", r.foto("-4"),
-                                  r.textos(), tem=["a-nota.xml: O certificado do emitente"],
-                                  nao_tem=["Falta o CNPJ da loja", "Esperando para importar"])
+                recusa = "1 arquivo não entrou."
+                t = r.esperar_vao(lambda x: base.pilula_no_vao(x, recusa) == "", 15)
+                certo &= conferir("A: Importar agora passa do requisito", r.foto("-4"), t, tem=["1 arquivo não entrou."],
+                                  nao_tem=["Falta o CNPJ da loja", ESPERA_IMPORTAR, ESPERA_CNPJ])
+                ok("A: o aviso da recusa está no vão", base.pilula_no_vao(t, recusa) == "",
+                   f"{r.foto('-4-aviso')} {base.pilula_no_vao(t, recusa)}")
+                botao = r.clicar_na_pilula(recusa)
+                errado = r.no_vao("Arquivos que não entraram", "a-nota.xml", "O certificado do emitente")
+                ok(f"A: \"Ver os motivos\" mostra a conferência do núcleo, no vão ({errado or 'certo'})",
+                   botao == "Ver os motivos" and errado == "", r.foto("-4-motivos"))
+                r.clicar_seta_de_cima()
                 ok("A: nota sem certificado válido não grava", compras(pasta) == antes)
             finally:
                 r.fechar()
@@ -385,22 +412,35 @@ def main():
             try:
                 r.entrar("Ana")
                 r.escolher_xml_de_compra()
-                ok("B: abriu Configurações", r.esperar("Falta o CNPJ da loja"), r.foto("-1"))
+                ok("B: o campo abre no vão, sem sair de Compras", r.campo_do_cnpj(), r.foto("-1"))
                 xdo("key", "Escape")
-                ok("B: voltou a Compras", r.esperar("Esperando para importar"), r.foto("-2"))
+                ok("B: voltou a Compras", r.esperar(ESPERA_CNPJ), r.foto("-2"))
                 time.sleep(1)
                 certo &= conferir("B: arquivo mantido, requisito não marcado", r.foto("-2-voltou"), r.textos(),
-                                  tem=["a-nota.xml", "Importar agora", "A operação ainda não foi concluída"],
-                                  nao_tem=["Requisito satisfeito"])
+                                  tem=[ESPERA_CNPJ, "Importar agora", "TESTE_DESTAQUE_ATIVO:0"], igual=["TESTE_GUIA:"],
+                                  nao_tem=["Pronto.", "A operação ainda não foi concluída", ESPERA_IMPORTAR])
+                errado = r.ver_a_espera("a-nota.xml")
+                ok(f"B: \"Ver os arquivos\" diz qual espera, no vão ({errado or 'certo'})", errado == "", r.foto("-2-arquivos"))
                 ok("B: nada gravado", cnpj_gravado(pasta) == "" and compras(pasta) == antes)
                 r.clicar("Importar agora")
-                ok("B: tentar de novo leva outra vez", r.esperar("Falta o CNPJ da loja"), r.foto("-3"))
-                ok("B: uma orientação só", r.quantas("Falta o CNPJ da loja") == 1, r.foto("-3b"))
-                xdo("key", "Escape")
-                ok("B: e volta de novo", r.esperar("Esperando para importar"), r.foto("-4"))
-                r.clicar("Desistir")
-                time.sleep(1)
-                ok("B: Desistir limpa a espera", not r.tem("Esperando para importar"), r.foto("-5"))
+                ok("B: tentar de novo permite abrir a tela completa", r.abrir_loja_pela_guia(), r.foto("-3"))
+                ok("B: uma orientação só, no vão", r.uma_orientacao_cnpj(), r.foto("-3b"))
+                def de_volta(t):
+                    textos = {s for _, _, s in t}
+                    return ({ESPERA_CNPJ, "TESTE_PILHA:2", "TESTE_GUIA:", "TESTE_DESTAQUE_ATIVO:0"} <= textos
+                            and not any("Falta o CNPJ da loja" in s for s in textos))
+                ok("B: a seta do vão volta com o arquivo na espera", r.voltar_pela_guia()
+                   and de_volta(r.esperar_vao(de_volta)), r.foto("-4"))
+                # A tela de trás também tem Desistir.
+                r.clicar("Ver os arquivos")
+                if r.no_vao("Arquivos que esperam", "Desistir"):
+                    raise RuntimeError("não abriu a lista dos arquivos que esperam")
+                t = r.textos_para_clicar()
+                x, y, w, h = base.geos_de(t, "fundoDaJanelinha")[-1]
+                (bx, by), = {(a, b) for a, b, s in t if s == "Desistir" and x < a < x + w and y < b < y + h}
+                xdo("mousemove", str(bx), str(by), "click", "1")
+                ok("B: Desistir limpa a espera e fecha a janelinha", r.so_a_tela() and not r.tem(ESPERA_CNPJ)
+                   and not r.tem(ESPERA_IMPORTAR), r.foto("-5"))
                 ok("B: nada gravado no fim", cnpj_gravado(pasta) == "" and compras(pasta) == antes)
             finally:
                 r.fechar()
@@ -413,7 +453,7 @@ def main():
             try:
                 r.entrar("Ana")
                 r.escolher_xml_de_compra()
-                ok("C: CNPJ inválido gravado também leva a Configurações", r.esperar("Falta o CNPJ da loja"), r.foto("-1"))
+                ok("C: CNPJ inválido também oferece abrir Configurações", r.abrir_loja_pela_guia(), r.foto("-1"))
                 ok("C: nada importado", compras(pasta) == antes)
             finally:
                 r.fechar()
@@ -423,69 +463,76 @@ def main():
             # O programa de verdade só aceita nota assinada com certificado da
             # ICP-Brasil, e aqui não há uma: a nota de outro CNPJ (o que o núcleo
             # devolve em "conflitos", conferido em testes_nav::nav04) entra como a
-            # tela a guarda depois da importação, e o teste começa em "Ver".
-            loja_nova(cnpj="11222333000181")
-            conflito = {
-                "arquivo": "a-nota.xml", "lojaNome": "Loja Teste Auto Peças", "lojaDocumento": "11.222.333/0001-81",
-                "emitenteNome": "DISTRIBUIDORA DE AUTOPECAS EXEMPLO LTDA", "emitenteDocumento": "12.345.678/0001-95",
-                "destinatarioNome": "AUTO PECAS EXEMPLO", "destinatarioDocumento": "11.444.777/0001-61",
-                "numero": "12345", "serie": "1", "emissao": "08/10/2026", "total": "1.245,67",
-                "itens": [{"codigo": "8PK1515", "descricao": "CORREIA POLY V", "quantidade": "2", "unidade": "UN",
-                           "total": "90,00"}],
-            }
-            r = Rustinho(pasta, "TelaCompras", {"naoImportadas": [conflito]}, fotos, "D-outro-cnpj", casa)
+            # tela a guarda depois da importação, e o teste começa em "Ver as notas".
+            loja_nova(cnpj="12345678000195")
+            nav.nota_em_espera(pasta, "a-nota.xml")
+            r = Rustinho(pasta, "TelaCompras", {}, fotos, "D-outro-cnpj", casa)
             try:
                 r.entrar("Ana")
                 time.sleep(1)
-                certo &= conferir("D: a nota fica em Não importada", r.foto("-0"), r.textos(),
-                                  tem=["Não importada: nota de outro CNPJ", "a-nota.xml", "Ver", "Descartar"])
-                r.clicar("Ver")
-                ok("D: Ver abre a janela de conflito", r.esperar("CNPJ da nota é diferente"), r.foto("-1"))
+                certo &= conferir("D: a tela diz que a nota ficou de fora", r.foto("-0"), r.textos(), igual=[OUTRO_CNPJ, "Ver as notas"])
+                r.clicar("Ver as notas")
+                lista = ("Notas de outro CNPJ", "a-nota.xml", "Descartar")
+                errado = r.no_vao(*lista)
+                ok(f"D: Ver as notas abre a lista no vão ({errado or 'certo'})", errado == "", r.foto("-0-lista"))
+                r.clicar("a-nota.xml")
+                errado = r.no_vao("CNPJ da nota é diferente")
+                ok(f"D: o clique na nota abre a janelinha dela, no mesmo vão ({errado or 'certo'})", errado == "", r.foto("-1"))
                 f = r.foto("-1-janela")
                 certo &= conferir("D: os dois documentos, sem os números com o olho fechado", f, r.textos(),
                                   tem=["CNPJ da loja", "CNPJ no XML (destinatário)", "Conferir nota", "Descartar nota",
-                                       "A nota não foi importada e nada foi gravado", "a-nota.xml",
+                                       "A nota não foi importada e o CNPJ da loja não muda.", "a-nota.xml",
                                        "DISTRIBUIDORA DE AUTOPECAS EXEMPLO LTDA", "AUTO PECAS EXEMPLO"],
-                                  nao_tem=["11.222.333", "11.444.777", "1.245,67"])
+                                  nao_tem=["12.345.678", "11.444.777", "1.100,50"])
                 # 0.9.18 (V-4): a janela não tem mais "Cancelar"; a seta dela
                 # (nome "Voltar") fecha, igual ao Esc. Desde a correção definitiva
                 # (07/11/2026) a seta da tela tem o mesmo nome: a da janela é a de cima.
                 t = r.textos()
                 certo &= conferir("D: a janela tem a seta e não tem Cancelar", f, t,
                                   igual=["Voltar"], sem_igual=["Cancelar"])
-                ok("D: duas setas: a da tela e a da janela, por cima",
-                   sum(1 for _, _, x in t if x.startswith("GEO:setaDeRetorno:")) == 2, f)
-                # O olho fica atrás da janela (modal): fecha, abre o olho, reabre.
+                ok("D: duas setas: a da tela e a do vão, uma só para a lista e a nota",
+                   sum(1 for _, _, x in t if x.startswith("GEO:setaDeRetorno:")) == 2 and all(base.setas_da_tela(t)), f)
                 r.clicar_seta_de_cima()
-                time.sleep(0.8)
+                errado = r.no_vao(*lista)
+                ok(f"D: a seta volta da nota à lista, no mesmo vão ({errado or 'certo'})",
+                   errado == "" and not r.tem("CNPJ da nota é diferente"), r.foto("-1-volta"))
+                r.clicar_seta_de_cima()
+                ok("D: e da lista à tela, que continua a dizer da nota", r.so_a_tela() and r.tem(OUTRO_CNPJ), r.foto("-1-tela"))
                 r.clicar("Mostrar valores")
                 time.sleep(0.8)
-                r.clicar("Ver")
-                r.esperar("CNPJ da nota é diferente")
+                r.clicar("Ver as notas")
+                r.no_vao(*lista)
+                r.clicar("a-nota.xml")
+                r.no_vao("CNPJ da nota é diferente")
                 certo &= conferir("D: com o olho aberto, os números para comparar", r.foto("-1b"), r.textos(),
-                                  tem=["11.222.333/0001-81", "11.444.777/0001-61", "R$ 1.245,67"])
+                                  tem=[CNPJ_TERCEIRO, "11.444.777/0001-61", "R$ 1.100,50"])
                 r.clicar("Conferir nota")
                 time.sleep(1)
                 certo &= conferir("D: Conferir mostra os itens da nota", r.foto("-2-conferir"), r.textos(),
-                                  tem=["Itens da nota (1)", "CORREIA POLY V", "Esconder os itens"])
+                                  tem=["Itens da nota (3)", "ROLAMENTO RODA TRASEIRA 32206", "Esconder os itens"])
                 r.clicar_seta_de_cima()
-                time.sleep(1)
-                certo &= conferir("D: a seta só fecha; a nota continua em Não importada", r.foto("-3-cancelar"),
-                                  r.textos(), tem=["Não importada: nota de outro CNPJ"],
-                                  nao_tem=["CNPJ da nota é diferente"])
-                r.clicar("Ver")
-                ok("D: Ver reabre a janela", r.esperar("CNPJ da nota é diferente"), r.foto("-4"))
+                errado = r.no_vao(*lista)
+                certo &= conferir("D: a seta só fecha; a nota continua na lista", r.foto("-3-cancelar"),
+                                  r.textos(), tem=[OUTRO_CNPJ, "a-nota.xml"], nao_tem=["CNPJ da nota é diferente"])
+                ok(f"D: e a lista está no vão ({errado or 'certo'})", errado == "", r.foto("-3-lista"))
+                r.clicar("a-nota.xml")
+                errado = r.no_vao("CNPJ da nota é diferente")
+                ok(f"D: o clique reabre a janelinha ({errado or 'certo'})", errado == "", r.foto("-4"))
                 xdo("key", "Escape")
-                time.sleep(1)
-                ok("D: Esc também só fecha", r.tem("Não importada") and not r.tem("CNPJ da nota é diferente"), r.foto("-4b"))
-                r.clicar("Ver")
-                r.esperar("CNPJ da nota é diferente")
+                errado = r.no_vao(*lista)
+                ok(f"D: Esc igual à seta: volta à lista ({errado or 'certo'})", errado == "" and not r.tem("CNPJ da nota é diferente"),
+                   r.foto("-4b"))
+                xdo("key", "Escape")
+                ok("D: e outro Esc, à tela", r.so_a_tela() and r.tem(OUTRO_CNPJ), r.foto("-4c"))
+                r.clicar("Ver as notas")
+                r.no_vao(*lista)
+                r.clicar("a-nota.xml")
+                r.no_vao("CNPJ da nota é diferente")
                 r.clicar("Descartar nota")
-                time.sleep(1)
-                ok("D: Descartar tira a nota", not r.tem("Não importada") and not r.tem("CNPJ da nota é diferente"),
-                   r.foto("-5"))
+                ok("D: Descartar tira a nota, e a lista vazia fecha", r.so_a_tela() and not r.tem(OUTRO_CNPJ)
+                   and not r.tem("CNPJ da nota é diferente") and not r.tem("a-nota.xml"), r.foto("-5"))
                 ok("D: nada gravado, o CNPJ da loja não mudou",
-                   compras(pasta) == antes and cnpj_gravado(pasta) == "11222333000181")
+                   compras(pasta) == antes and cnpj_gravado(pasta) == "12345678000195")
             finally:
                 r.fechar()
 
@@ -497,17 +544,16 @@ def main():
             try:
                 r.entrar("Bia")
                 r.escolher_xml_de_compra()
+                clicou = r.pedir_consulta()
                 ok("E: pede a senha do gerente", r.esperar("Configurações da loja: autorize a consulta"), r.foto("-1"))
-                xdo("type", "--delay", "80", base.SENHA["Ana"])
-                xdo("key", "Return")
-                time.sleep(2.5)
+                r.autorizar("Configurações da loja: autorize a consulta", base.SENHA["Ana"])
+                ok("E: do campo no vão à tela autorizada", clicou and r.guia_na_loja("Compras"), r.foto("-2"))
                 certo &= conferir("E: com a senha, a orientação do CNPJ", r.foto("-2"), r.textos(),
-                                  tem=["Falta o CNPJ da loja", "volta para Compras"])
+                                  tem=["Falta o CNPJ da loja", "Digite o CNPJ e toque em Salvar (F2)."])
                 r.digitar_cnpj(CNPJ_BOM)
                 ok("E: salvar pede a senha de novo", r.esperar("Autorize: configurações da loja"), r.foto("-3"))
-                xdo("type", "--delay", "80", base.SENHA["Ana"])
-                xdo("key", "Return")
-                ok("E: voltou a Compras", r.esperar("Esperando para importar"), r.foto("-4"))
+                r.autorizar("Autorize: configurações da loja", base.SENHA["Ana"])
+                ok("E: voltou a Compras", r.esperar(ESPERA_IMPORTAR), r.foto("-4"))
                 ok("E: gravado, nada importado", cnpj_gravado(pasta) == "11444777000161" and compras(pasta) == antes)
             finally:
                 r.fechar()
@@ -534,34 +580,54 @@ def main():
                 ok("F: mostrar as regras do RS", mostrar_regras_do_rs(r), r.foto("-1c-regras-rs"))
                 ok("F: as regras do RS aparecem", r.tem(FONTE_RS), r.foto("-1d-regras-rs"))
                 profundidade = r.profundidade_pilha()
+                passo = "Passo 1 de 2. Escolha o estado da loja."
+
+                def guia_na_loja(frase=passo):
+                    def acesa(t):
+                        return ((0, 0, "TESTE_DESTAQUE_ATIVO:1") in t
+                                and base.pilula_no_vao(t, frase, fixo=True) == "")
+                    return acesa(r.esperar_vao(acesa, 15))
+
                 r.clicar_visivel("Ir para Loja")
-                ok("F: levou à Loja", r.esperar("volta para Fiscal"), r.foto("-2"))
+                ok("F: levou à Loja", guia_na_loja(), r.foto("-2"))
                 ok("F: reutilizou a Configurações atual", r.profundidade_pilha() == profundidade, r.foto("-2-pilha"))
-                # D-V1 (dono, 07/11/2026): a seta é só o desenho; o destino aparece na orientação.
-                certo &= conferir("F: orientação e origem", r.foto("-2b"), r.textos(),
-                                  tem=["Para continuar, informe a UF e o CNPJ da loja", "Estado", "CNPJ da loja",
-                                       "volta para Fiscal"])
+                # A guia mostra o passo atual no vão. A volta e a escolha do RS identificam a origem.
+                certo &= conferir("F: orientação e campos", r.foto("-2b"), r.textos(),
+                                  tem=[passo, "Estado", "CNPJ da loja", "Nome da loja"])
                 xdo("key", "Escape")
                 ok("F: Esc desistiu e restaurou Fiscal", r.esperar("Ir para Loja"),
                    r.foto("-2c-desistiu"))
                 ok("F: desistir não empilhou outra tela", r.profundidade_pilha() == profundidade, r.foto("-2c-pilha"))
                 ok("F: desistir preservou o estado das regras (RS)", r.tem(FONTE_RS), r.foto("-2c-regra"))
                 r.clicar_visivel("Ir para Loja")
-                ok("F: reabriu Loja na mesma instância", r.esperar("volta para Fiscal"), r.foto("-2d-reabriu"))
+                ok("F: reabriu Loja na mesma instância", guia_na_loja(), r.foto("-2d-reabriu"))
                 ok("F: nova tentativa mantém a pilha", r.profundidade_pilha() == profundidade, r.foto("-2d-pilha"))
                 r.clicar_campo("Nome da loja")
                 xdo("key", "ctrl+a")
                 xdo("type", "TEMP-NAO-SALVAR")
                 ok("F: alteração local da Loja aparece", r.esperar("TEMP-NAO-SALVAR"), r.foto("-2e-alterada"))
+                # O "Não salvo" sai no vão. O corretor sugere outra palavra para o que foi digitado: o primeiro Esc fecha as
+                # sugestões dele, e o segundo é o da tela.
+                t = r.esperar_vao(lambda tx: base.pilula_com(tx, "Não salvo") and base.pilula_com(tx, passo))
+                errado = base.pilula_no_vao(t, "Não salvo", fixo=True) or base.pilula_no_vao(t, passo, fixo=True)
+                ok(f"F: o \"Não salvo\" sai no vão ({errado or 'certo'})", errado == "", r.foto("-2e-nao-salvo"))
+                sugere = lambda t: any(x.startswith("GEO:sugestao0:") for _, _, x in t)
+                ok("F: o corretor sugere outra palavra", sugere(r.esperar_vao(sugere)), r.foto("-2e-sugestoes"))
+                xdo("key", "Escape")
+                t = r.esperar_vao(lambda t: not sugere(t))
+                ok("F: o primeiro Esc só fecha as sugestões", not sugere(t) and r.tem("TEMP-NAO-SALVAR")
+                   and not r.tem("Descartar alterações?"), r.foto("-2e-sem-sugestoes"))
                 xdo("key", "Escape")
                 ok("F: ESC pede confirmação para descartar Loja", r.esperar("Descartar alterações?"), r.foto("-2f-confirmar-descarte"))
                 ok("F: confirmou o descarte", r.clicar("Descartar"), r.foto("-2g-descartar"))
                 ok("F: descarte retorna ao Fiscal", r.esperar("Ir para Loja"),
                    r.foto("-2h-retorno-descarte"))
-                ok("F: descarte limpa o estado Não salvo", not r.tem("Não salvo"), r.foto("-2i-nao-salvo"))
+                t = r.esperar_vao(lambda t: base.vao_da_tela(t)["altura"] == 0, 3)
+                ok("F: descarte limpa o estado Não salvo", base.vao_da_tela(t)["altura"] == 0 and not r.tem("Não salvo"),
+                   r.foto("-2i-nao-salvo"))
                 ok("F: descarte preservou o estado das regras (RS)", r.tem(FONTE_RS), r.foto("-2j-regra"))
                 r.clicar_visivel("Ir para Loja")
-                ok("F: voltou à Loja depois do descarte", r.esperar("volta para Fiscal"), r.foto("-2k-reabriu"))
+                ok("F: voltou à Loja depois do descarte", guia_na_loja(), r.foto("-2k-reabriu"))
                 ok("F: descarte recarregou o nome persistido", not r.tem("TEMP-NAO-SALVAR"), r.foto("-2l-nome-recarregado"))
                 # O cursor está no estado (o que falta primeiro): SP. 016 T072: a seta para baixo abre a janelinha de
                 # cartões, com o foco no vazio (o 1º); 26 cartões adiante está o SP, e o Enter escolhe.
@@ -588,10 +654,14 @@ def main():
                 ok("F: desistência após salvar UF não empilhou tela",
                    r.profundidade_pilha() == profundidade, r.foto("-3e-pilha"))
                 r.clicar_visivel("Ir para Loja")
-                ok("F: voltou à Loja para preencher o CNPJ", r.esperar("volta para Fiscal"), r.foto("-3f-reabriu"))
+                ok("F: voltou à Loja para preencher o CNPJ",
+                   guia_na_loja("Falta o CNPJ da loja. Digite o CNPJ e toque em Salvar (F2)."), r.foto("-3f-reabriu"))
                 r.clicar_campo("CNPJ da loja")
                 r.digitar_cnpj(CNPJ_BOM)
-                ok("F: voltou ao Fiscal", r.esperar("Requisito satisfeito"), r.foto("-4"))
+                pronto = "Pronto. Pode continuar."
+                t = r.esperar_vao(lambda tx: base.pilula_no_vao(tx, pronto) == "")
+                ok("F: voltou ao Fiscal", not base.pilula_no_vao(t, pronto) and (0, 0, "TESTE_DESTAQUE_ATIVO:0") in t
+                   and cnpj_gravado(pasta) == "11444777000161", r.foto("-4"))
                 ok("F: sucesso não deixou tela duplicada", r.profundidade_pilha() == profundidade, r.foto("-4-pilha"))
                 time.sleep(1.5)
                 certo &= conferir("F: a faixa some", r.foto("-4b"), r.textos(),

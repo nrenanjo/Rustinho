@@ -818,16 +818,28 @@ impl Plano {
     pub fn para_a_tela(&self, conn: &Connection) -> Resultado<Value> {
         let tabelas = config::tabelas_preco(conn)?;
         let com_preco: Vec<&Mudanca> = self.mudancas.iter().filter(|m| m.muda_o_preco()).collect();
-        let mut nomes = conn.prepare("SELECT codigo, nome FROM produto WHERE id = ?1")?;
-        let mut lista = Vec::new();
-        for m in &com_preco {
-            let (codigo, nome): (String, String) = nomes.query_row([&m.produto_id], |l| Ok((l.get(0)?, l.get(1)?)))?;
-            lista.push((texto::normalizar(&nome), codigo, nome, *m));
-        }
-        lista.sort_by(|a, b| (&a.0, &a.1, a.3.depois.tabela).cmp(&(&b.0, &b.1, b.3.depois.tabela)));
-        lista.truncate(MUDANCAS_NA_PREVIA);
         let pecas_com_preco: std::collections::BTreeSet<&str> =
             com_preco.iter().map(|m| m.produto_id.as_str()).collect();
+        let mut nomes = BTreeMap::new();
+        if !pecas_com_preco.is_empty() {
+            let mut consulta =
+                conn.prepare("SELECT id, codigo, nome FROM produto WHERE id IN (SELECT value FROM json_each(?1))")?;
+            let linhas = consulta.query_map([serde_json::to_string(&pecas_com_preco)?], |l| {
+                let nome: String = l.get(2)?;
+                Ok((l.get::<_, String>(0)?, (texto::normalizar(&nome), l.get::<_, String>(1)?, nome)))
+            })?;
+            for linha in linhas {
+                let (id, ficha) = linha?;
+                nomes.insert(id, ficha);
+            }
+        }
+        let mut lista = Vec::with_capacity(com_preco.len());
+        for m in &com_preco {
+            let (chave, codigo, nome) = nomes.get(&m.produto_id).ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+            lista.push((chave, codigo, nome, *m));
+        }
+        lista.sort_by(|a, b| (a.0, a.1, a.3.depois.tabela).cmp(&(b.0, b.1, b.3.depois.tabela)));
+        lista.truncate(MUDANCAS_NA_PREVIA);
         let percentual = |v: Option<i64>| v.map(numeros::escrever_percentual).unwrap_or_default();
         let valor = |v: Option<i64>| v.map(numeros::escrever_dinheiro).unwrap_or_default();
         Ok(json!({
@@ -919,6 +931,20 @@ impl Plano {
 
 pub use comandos::COMANDOS;
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static ANTES_DE_APLICAR: std::cell::Cell<Option<fn(&rusqlite::Connection)>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn antes_de_aplicar(conn: &rusqlite::Connection) {
+    ANTES_DE_APLICAR.with(|a| {
+        if let Some(mudar) = a.take() {
+            mudar(conn);
+        }
+    });
+}
+
 mod comandos {
     use std::time::Instant;
 
@@ -958,8 +984,9 @@ mod comandos {
     }
 
     /// D-09: a prévia mostra lucros, e o preço novo diz o custo: só para quem vê custos.
-    fn so_quem_ve_custos(p: &mut Pedido) -> Resultado<()> {
-        if p.ve_custos()? {
+    fn so_quem_ve_custos(p: &mut Pedido, e: &Entrada) -> Resultado<()> {
+        let ve = if e.acao == "acompanhar" { p.pode_sem_senha("custos_ficha")? } else { p.ve_custos()? };
+        if ve {
             return Ok(());
         }
         Err(Erro::campo("gerente", precos::TEXTO_SO_QUEM_VE))
@@ -967,25 +994,35 @@ mod comandos {
 
     fn precos_previa(p: &mut Pedido, dados: Value) -> Resultado<Value> {
         let e: Entrada = ler(dados)?;
-        so_quem_ve_custos(p)?;
+        so_quem_ve_custos(p, &e)?;
         plano(p.conn, &e)?.para_a_tela(p.conn)
     }
 
-    /// Reaplica uma tabela ou faz a peça voltar a acompanhar: só o que a prévia mostrou, com a senha de um gerente
-    /// digitada para isto (nem o gerente conectado passa sem ela). Não grava mais nada da ficha.
+    /// Só aplica o que foi conferido na prévia. O gerente conectado já se identificou.
     fn precos_aplicar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
         let e: Entrada = ler(dados)?;
-        so_quem_ve_custos(p)?;
+        so_quem_ve_custos(p, &e)?;
         if e.acao == "mudar" {
             return Err(Erro::Interno("os lucros sugeridos são gravados pelo config_salvar".into()));
         }
         let comecou = Instant::now();
         let antes = plano(p.conn, &e)?;
         antes.conferir_previa(&e.previa)?;
-        if antes.precisa_confirmar() {
+        if antes.precisa_confirmar() && !p.gerente {
             p.exigir_senha("precos")?;
         }
+        #[cfg(test)]
+        super::antes_de_aplicar(p.conn);
         let tx = p.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        p.acesso.conferir_sessao_ativa(&tx)?;
+        p.acesso.exigir(&tx, "precos")?;
+        let permissao = if e.acao == "acompanhar" { "custos_ficha" } else { "resultados" };
+        if !p.acesso.pode_sem_senha(&tx, permissao)? {
+            return Err(Erro::campo("gerente", precos::TEXTO_SO_QUEM_VE));
+        }
+        if antes.precisa_confirmar() && !p.gerente {
+            p.acesso.exigir_senha(&tx, "precos")?;
+        }
         let agora = plano(&tx, &e)?;
         agora.conferir_previa(&e.previa)?;
         if agora.grava_algo() {

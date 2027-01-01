@@ -88,6 +88,7 @@ impl Cena {
     fn passou_um_dia(&self) {
         self.sql(
             "UPDATE config SET valor = date(valor, '-1 day') WHERE chave LIKE 'aviso_escondido.%';
+             UPDATE config SET valor = strftime('%Y-%m-%dT%H:%M:%SZ', valor, '-1 day') WHERE chave LIKE 'aviso_pausa_xml.%';
              UPDATE aviso_dispensado SET dispensado_em = strftime('%Y-%m-%dT%H:%M:%SZ', dispensado_em, '-1 day');",
         );
     }
@@ -109,7 +110,7 @@ impl Cena {
             assert!(!regra.id.is_empty(), "{id} não está em `REGRAS`");
             vistos.insert(regra.id);
             self.minimizar_um(&id, a["categoria"] == CRITICA);
-            self.esconder_um(&id, regra);
+            self.esconder_um(&id, regra, a["categoria"] == ATENCAO);
             self.dispensar_um(&id, regra, &a["marca"]);
         }
         vistos
@@ -129,9 +130,11 @@ impl Cena {
         }
     }
 
-    fn esconder_um(&mut self, id: &str, regra: &Regra) {
+    fn esconder_um(&mut self, id: &str, regra: &Regra, atencao: bool) {
         let r = self.comando("aviso_esconder", json!({ "id": id }));
-        if !DEIXAM_ESCONDER.contains(&regra.id) {
+        // 016. Pausa de 45 minutos só quando a contagem de pendências deu certo.
+        let pausa_xml = id == "xml_pendencias" && atencao;
+        if !pausa_xml && !DEIXAM_ESCONDER.contains(&regra.id) {
             assert!(r.is_err(), "{id} fica até se resolver, e o esconder aceitou");
             assert!(self.aviso(id).is_some(), "{id} sumiu sem estar resolvido");
             return;
@@ -256,7 +259,8 @@ fn quase_tudo() -> Cena {
               VALUES ('v1', 31, 'd1', 'Caixa 1', 3000, '2026-12-01', 500);
          INSERT INTO produto (id, codigo, nome, criado_em, atualizado_em, dispositivo)
               VALUES ('a', '10', 'Vela', '2026-12-01', '2026-12-01', 'd1'),
-                     ('b', '10', 'Farol', '2026-12-01', '2026-12-01', 'd1');
+                     ('b', '10', 'Farol', '2026-12-01', '2026-12-01', 'd1'),
+                     ('c', '', 'Correia', '2026-12-01', '2026-12-01', 'd1');
          INSERT INTO compra (id, situacao, xml, autorizacao, criado_em, dispositivo)
               VALUES ('n1', 'rascunho', '<nfe/>', 'pendente', '2026-12-01', 'd1');
          INSERT INTO xml_pendencia_identificacao (id, descricao) VALUES ('x', 'Vela');
@@ -367,6 +371,13 @@ fn cada_aviso_obedece_a_quem_o_ve() {
     }
     vistos.extend(da_loja_sem_gerente().percorrer());
     vistos.extend(com_a_conta_parada().percorrer());
+    let mut relogio = com_a_conta_parada();
+    let conn = &relogio.b.conn;
+    sem_uso::relogio::anotar(conn).unwrap();
+    conn.execute("UPDATE config SET valor=json_set(valor,'$.maior.ms',json_extract(valor,'$.maior.ms')+2*86400000) WHERE chave=?1", [sem_uso::relogio::CHAVE]).unwrap();
+    assert!(sem_uso::relogio::anotar(conn).unwrap());
+    vistos.extend(relogio.percorrer());
+    assert!(sem_uso::relogio::em_pausa(&relogio.b.conn).unwrap());
     vistos.extend(do_caixa_por_aprovar(&pasta).percorrer());
     vistos.extend(em_modo_seguro(&pasta).percorrer());
     let todos: BTreeSet<&str> = REGRAS.iter().map(|r| r.id).collect();

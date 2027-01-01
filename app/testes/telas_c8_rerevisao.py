@@ -24,6 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import telas_navegacao_casos as nav  # noqa: E402
 from telas_navegacao_casos import (Placar, montar_loja, por_fora, ler, xdo, TITULO_7, PEDIDO, SENHA,  # noqa: E402
                                    AGORA, DISPOSITIVO, TELA, PROGRAMA)
+from telas_d09 import janelinha_no_vao, no_cartao_do_vao, pilula_com, vao_da_tela  # noqa: E402
 import tela_virtual  # noqa: E402
 
 
@@ -42,7 +43,8 @@ def topo(r, texto):
 
 def senha_gerente(r, passo=""):
     if r.esperar(lambda: r.tem("Liberar") or r.tem(PEDIDO), 6):
-        time.sleep(0.6)
+        if not r.esperar(lambda: nav._senha_do_gerente(r.textos())):
+            raise AssertionError(f"o foco não chegou à senha do gerente em {passo}")
         r.digitar(SENHA["Ana"])
         xdo("key", "Return")
         time.sleep(1.5)
@@ -254,8 +256,12 @@ def r2_a1_completo(placar, fotos):
                          f"altura da janela={r.altura()}")
             aceitar(r)
             f = r.foto("-4")
-            ok("r2: aceito, volta ao Financeiro com a ficha e a pergunta",
-               r.esperar(lambda: r.pilha() == base and r.tem("Estornar o pagamento?") and r.tem("Comissão de Ana · teste"), 12), f)
+            # 0.9.20: um vão só. A pergunta reaberta fica nele, e a ficha espera atrás dela sem aparecer; quando a pergunta fecha, é
+            # a ficha que volta ao vão (conferido depois do estorno).
+            voltou = r.esperar(lambda: r.pilha() == base and r.tem("Estornar o pagamento?"), 12)
+            errado = janelinha_no_vao(r.esperar_vao(lambda t: janelinha_no_vao(t) == ""))
+            f = r.foto("-4b")
+            ok("r2: aceito, volta ao Financeiro com a pergunta no vão", voltou and errado == "", f"{f} {errado}")
             ok("r2: aceito pelo gerente", estado() == [("aceito",)])
             ok("r2: com o motivo digitado", r.tem("Pago em duplicidade"), f)
             ok("r2: nada estornado sozinho", estornado() is None)
@@ -269,12 +275,14 @@ def r2_a1_completo(placar, fotos):
                r.esperar(lambda: estornado() is not None, 6), f)
             time.sleep(1.5)
             f = r.foto("-6")
-            ok("r2: a pergunta fechou e a ficha continua aberta", not r.tem("Estornar o pagamento?") and r.tem("Comissão de Ana · teste"), f)
+            ok("r2: a pergunta fechou e a ficha volta ao vão, no lugar dela",
+               not r.tem("Estornar o pagamento?") and no_cartao_do_vao(r.esperar_vao(), "Comissão de Ana · teste"), f)
             obs("r2 ficha depois do estorno:", [t for _, _, t in r.textos() if "ESTORNADO" in t or "aberto" in t.lower()][:6])
             xdo("key", "Escape")
             f = r.foto("-7")
             ok("r2: fechar a ficha volta a Comissões (a volta do 10b sobreviveu à guia)",
-               r.esperar(lambda: r.tem_igual("Mês passado") and not r.tem("Comissão de Ana · teste"), 6), f)
+               r.esperar(lambda: r.tem_igual("Mês passado") and not r.tem("Comissão de Ana · teste")
+                         and vao_da_tela(r.textos())["altura"] == 0, 6), f)
             time.sleep(1.5)
             depois = datas()
             ok("r2: o período escolhido em Comissões volta igual (M-4, pelo caminho da guia)",
@@ -441,7 +449,8 @@ def r5_a2_seguranca(placar, fotos):
             if not ok("r5: oferece Ver o registro", r.esperar(lambda: r.tem_igual("Ver o registro")), r.foto("-1")):
                 return
             r.clicar("Ver o registro")
-            senha_gerente(r, "Simultaneidade (destino da guia)")
+            if not nav.autorizar_registro_na_guia(r, ok, "r5"):
+                return
             ok("r5: a guia aparece em Caixas", r.esperar(lambda: r.tem(TITULO_7)), r.foto("-2"))
             r.esperar(lambda: any(60 <= y < r.altura() - 30 for _, y in r.onde("Aceitar como está")), 10)
             time.sleep(0.3)
@@ -462,12 +471,12 @@ def r5_a2_seguranca(placar, fotos):
             senha_gerente(r, "pagar de novo (gravação)")
             if ok("r5: a 2ª tentativa oferece Ver o registro de novo", r.esperar(lambda: r.tem_igual("Ver o registro")), r.foto("-4b")):
                 r.clicar("Ver o registro")
-                f = r.foto("-4c")
-                ok("r5: na 2ª ida, o destino pede a senha do gerente DE NOVO (a consulta da 1ª ida acabou)",
-                   r.esperar(lambda: r.tem(PEDIDO) or r.tem("Liberar"), 6), f)
-                ok("r5: antes da senha, nada da Simultaneidade à vista (2ª ida)", not r.tem_igual("Aceitar como está"), f)
-                xdo("key", "Escape")  # desiste da senha: volta ao Financeiro
-                ok("r5: desistir da senha volta ao Financeiro", r.esperar(lambda: r.pilha() == base, 10), r.foto("-4d"))
+                # Pela guia, Simultaneidade pede as três consultas juntas antes de abrir Configurações.
+                if not nav.pedir_consulta(r, ok, "r5-volta", "Simultaneidade", cancelar=True):
+                    return
+                ok("r5: desistir da senha volta ao Financeiro sem liberar o registro",
+                   r.esperar(lambda: r.pilha() == base and not r.tem(PEDIDO) and r.tem("Conta teste Fable")
+                             and not r.tem_igual("Aceitar como está"), 10), r.foto("-4d"))
                 time.sleep(1.5)
             # Fecha a janelinha do pagamento que voltou e sai do Financeiro.
             for _ in range(4):
@@ -479,21 +488,21 @@ def r5_a2_seguranca(placar, fotos):
             ok("r5: saiu do Financeiro para o Início", r.esperar(lambda: r.pilha() == base - 1, 6), f)
             ok("r5: nada pago", pagos() == 0)
             # Configurações agora: a parte Simultaneidade tem de pedir a senha de novo.
-            achou_cfg = r.clicar("Configurações")
-            time.sleep(2)
-            f = r.foto("-6")
-            obs("r5 em Configurações: achou o cartão:", achou_cfg, "pilha", r.pilha(), "pede a senha logo:",
-                r.tem(PEDIDO) or r.tem("Liberar"), "Simultaneidade à vista:", r.tem_igual("Simultaneidade"))
-            if not achou_cfg or not r.tem_igual("Simultaneidade") and not (r.tem(PEDIDO) or r.tem("Liberar")):
-                obs("r5: Configurações não abriu pelo Início; o passo final não foi medido")
-            elif r.tem(PEDIDO) or r.tem("Liberar"):
-                ok("r5: Configurações pede a senha do gerente de novo ao caixa", True, f)
-            else:
-                r.clicar("Simultaneidade")
-                f = r.foto("-7")
-                ok("r5: a Simultaneidade pede a senha do gerente de novo ao caixa (a consulta da guia acabou)",
-                   r.esperar(lambda: r.tem(PEDIDO) or r.tem("Liberar"), 6), f)
-                ok("r5: antes da senha, nada da Simultaneidade à vista", not r.tem_igual("Aceitar como está"), f)
+            if not ok("r5: acessa Configurações pelo Início", r.clicar("Configurações"), r.foto("-6")):
+                return
+            # 0.9.20: Configurações abre sem senha, só nas abas que são de todos. O resto espera a senha do gerente.
+            f = r.foto("-6b")
+            if not ok("r5: Configurações abre em Impressão, sem senha e sem as abas da loja",
+                      r.esperar(lambda: r.tem_igual("Impressão") and r.tem_igual("Senha do gerente"))
+                      and not r.tem(PEDIDO) and not any(r.tem_igual(a) for a in ("Loja", "Simultaneidade", "Fiscal", "Caixas")), f):
+                return
+            r.clicar("Senha do gerente")
+            if not nav.pedir_consulta(r, ok, "r5-inicio", "Configurações da loja"):
+                return
+            if not ok("r5: abre a pílula Simultaneidade", r.esperar(lambda: r.tem_igual("Simultaneidade"))
+                      and r.clicar("Simultaneidade"), r.foto("-7")):
+                return
+            nav.pedir_consulta(r, ok, "r5-inicio", "Simultaneidade", cancelar=True)
         finally:
             r.fechar()
     finally:
@@ -519,15 +528,18 @@ def r6_espera_do_destaque(placar, fotos):
         try:
             r.entrar("Ana")
             inicio = r.pilha()
-            if not r.tem_igual("Ver caixas"):
-                r.clicar("Atenção: Caixa 2", comeca=True)
-            achou = r.esperar(lambda: r.tem_igual("Ver caixas"))
-            time.sleep(1.5)
+            # 0.9.20: o aviso do caixa é uma pílula no abismo. A foto de referência é a do vão parado, como na volta.
+            r.esperar_vao(lambda t: pilula_com(t, "Caixa 2 está desatualizado") is not None)
             ref = r.foto("-ref")
-            if ok("r6: a notificação do caixa oferece Ver caixas", achou, ref):
-                r.clicar("Ver caixas")
-                time.sleep(0.25)
-                xdo("key", "Escape")  # sai antes de a espera do destaque acabar
+            clicou = r.clicar_na_pilula("Caixa 2 está desatualizado")
+            if ok("r6: o aviso do caixa oferece Ver", clicou == "Ver", f"{ref} {clicou}"):
+                if not ok("r6: Ver entra em Versão dos caixas",
+                          r.esperar(lambda: r.pilha() == inicio + 1 and r.tem_igual("Versão dos caixas")), ref):
+                    return
+                xdo("key", "Escape")  # sai da vista antes de a espera do destaque acabar
+                ok("r6: Esc fecha a vista e volta a Caixas",
+                   r.esperar(lambda: r.tem_igual("Segurança dos caixas") and r.pilha() == inicio + 1), r.foto("-caixas"))
+                xdo("key", "Escape")
                 ok("r6: sair logo depois de abrir volta ao Início", r.esperar(lambda: r.pilha() == inicio, 8), r.foto("-a1"))
                 time.sleep(4.5)  # passou o prazo da espera (25 × 120 ms)
                 f = r.foto("-a2")
@@ -538,9 +550,11 @@ def r6_espera_do_destaque(placar, fotos):
                 ok("r6: nenhum TypeError/ReferenceError (saiu antes)", not erros_do_registro(r), "; ".join(erros_do_registro(r)[:2]))
         finally:
             r.fechar()
-        for nome, props, texto in (("r6b", {"secao": "caixas", "alvo": "caixa:nao-existe"}, "Versão dos caixas"),
-                                   ("r6c", {"secao": "duplicatas", "alvo": "conflito:999999"}, "Diferenças entre caixas")):
-            r = placar.abrir(pasta, "TelaConfiguracoes", props, fotos, nome)
+        for nome, tela, props, texto in (
+            ("r6b", "TelaConfiguracoes", {"secao": "caixas", "alvo": "caixa:nao-existe"}, "Versão dos caixas"),
+            ("r6c", "TelaDuplicatas", {"alvo": "conflito:999999"}, "Diferenças entre caixas"),
+        ):
+            r = placar.abrir(pasta, tela, props, fotos, nome)
             try:
                 r.entrar("Ana")
                 abriu = r.esperar(lambda: r.tem(texto))

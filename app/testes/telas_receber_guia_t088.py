@@ -87,17 +87,16 @@ def receber_do_ze(pasta, fotos, nome, sql):
 
 
 def seta_parada(rr, segundos=8.0):
-    """A seta só depois de parar: a faixa da guia chega por cima e empurra a tela para baixo (a seta sai de y=30
-    para y=142). Clicar na posição de antes do empurrão erra a seta (tel88a, G3 reprovou 2× sem carga)."""
+    """A seta da guia, no vão parado, no mesmo lugar em duas leituras."""
     fim = time.monotonic() + segundos
     antes = None
     while True:
         t = rr.textos()
-        seta = u.geos(t).get("setaDeRetorno")
-        if seta is not None and seta == antes and "cartaoNotificacao" in u.geos(t):
+        seta = t086.seta_da_guia(t)
+        if seta is not None and seta == antes:
             return t, seta
         if time.monotonic() > fim:
-            return t, seta
+            return t, None
         antes = seta
         time.sleep(0.6)
 
@@ -161,7 +160,7 @@ def rodar(res, fotos):
         rr = receber_do_ze(pasta, fotos, "t088a", t086.FECHAR_ESTE)
         if not pedir_receber(rr, res, "G1"):
             return False
-        t = esperar(rr, lambda t: tem(t, "Abrir o caixa") and "luzGuia" in u.geos(t))
+        t = t086.aguardar_caixa(rr)
         foto = rr.foto("-caixa-guiado")
         res.conferir("G1 o \"Receber tudo\" leva ao Caixa com a orientação da guia e o troco aceso, sem a janelinha "
                      "de pagamento", tem(t, "Abrir o caixa") and tem(t, "Abra o caixa para receber")
@@ -185,7 +184,7 @@ def rodar(res, fotos):
         rr = receber_do_ze(pasta, fotos, "t088b", t086.FECHAR_ESTE)
         if not pedir_receber(rr, res, "G3"):
             return False
-        t = esperar(rr, lambda t: tem(t, "Abrir o caixa") and "luzGuia" in u.geos(t))
+        t = t086.aguardar_caixa(rr)
         rr.foto("-caixa-guiado")
         if not tem(t, "Abrir o caixa"):
             res.conferir("G3 o \"Receber tudo\" leva ao Caixa", False, f"foto {rr.foto('-sem-caixa')}")
@@ -193,17 +192,16 @@ def rodar(res, fotos):
         t, seta = seta_parada(rr)
         if seta is not None:
             rr.clicar_em(seta)
-        else:
-            base.xdo("key", "Escape")
-        t = esperar(rr, lambda t: tem(t, "A operação ainda não foi concluída"))
+        t = esperar(rr, lambda t: tem(t, "Receber tudo") and not tem(t, "Abrir o caixa"))
         time.sleep(1.0)
         t = rr.textos()
         foto = rr.foto("-desistiu")
         caixa = abertos(pasta)
-        res.conferir("G3 a seta desiste: volta ao Receber, sem caixa aberto e sem o pagamento, e a faixa diz o que falta",
-                     caixa == [] and tem(t, "A operação ainda não foi concluída") and tem_parte(t, "Falta abrir o caixa")
+        res.conferir("G3 a seta desiste: volta ao Receber, sem caixa aberto e sem o pagamento, e a frase da guia sai com ela",
+                     seta is not None and caixa == [] and not tem_parte(t, "Abra o caixa para")
+                     and base.pilula_com(t, "caixa") is None
                      and tem(t, "Receber tudo") and not tem(t, "Receber de") and not tem(t, "Abrir o caixa"),
-                     f"caixa no banco {caixa}, {'pela seta' if seta else 'pelo Esc (seta sem nome)'}, foto {foto}")
+                     f"caixa no banco {caixa}, seta do vão {seta}, foto {foto}")
         rr.fechar()
         rr = None
 
@@ -250,7 +248,7 @@ def rodar(res, fotos):
             return False
         esperar(rr, parado, 8)
         rr.clicar("Receber escolhidas")
-        t = esperar(rr, lambda t: tem(t, "Abrir o caixa") and "luzGuia" in u.geos(t))
+        t = t086.aguardar_caixa(rr)
         if not tem(t, "Abrir o caixa"):
             res.conferir("G7 o \"Receber escolhidas\" leva ao Caixa", False, f"foto {rr.foto('-sem-caixa')}")
             return False

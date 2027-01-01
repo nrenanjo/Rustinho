@@ -53,17 +53,17 @@ SuperficieCartao {
     }
 
     visible: !!calc && calc.valor !== "0,00"
-    radius: Tema.raioCampo
-    implicitHeight: coluna.implicitHeight + 24
+    radius: Tema.raioCartao
+    implicitHeight: coluna.implicitHeight + 2 * Tema.e3
 
     ColumnLayout {
         id: coluna
-        x: 14
-        y: 12
-        width: parent.width - 28
-        spacing: 8
+        x: Tema.e3
+        y: Tema.e3
+        width: parent.width - 2 * x
+        spacing: Tema.e2
         RowLayout {
-            spacing: 10
+            spacing: Tema.e2
             Layout.fillWidth: true
             Rotulo { text: "Cheque"; Layout.fillWidth: true }
             Pilulas {
@@ -76,7 +76,7 @@ SuperficieCartao {
             }
         }
         Linha {
-            spacing: 10
+            spacing: Tema.e2
             Layout.fillWidth: true
             Campo {
                 id: numero
@@ -102,7 +102,7 @@ SuperficieCartao {
                 numerico: true
                 maximo: 2
                 texto: "1"
-                Layout.preferredWidth: 90
+                Layout.preferredWidth: Tema.medida.campo * 2
                 onEditado: painel.mudou()
             }
             Campo {
@@ -110,12 +110,12 @@ SuperficieCartao {
                 rotulo: "Bom para (1º)"
                 dica: "hoje"
                 maximo: 10
-                Layout.preferredWidth: 130
+                Layout.preferredWidth: Tema.medida.campo * 3
                 onEditado: painel.mudou()
             }
         }
         Flow {
-            spacing: 14
+            spacing: Tema.e3
             visible: !!painel.calc && painel.calc.cheques.length > 1
             Layout.fillWidth: true
             Repeater {
@@ -126,7 +126,7 @@ SuperficieCartao {
                     textFormat: Text.PlainText
                     color: Tema.tinta
                     font.family: Tema.texto
-                    font.pixelSize: 14
+                    font.pixelSize: Tema.letra.apoio.pixelSize
                 }
             }
         }
@@ -139,7 +139,7 @@ SuperficieCartao {
             color: Tema.vermelho
             font.family: Tema.texto
             font.weight: Font.DemiBold
-            font.pixelSize: 14
+            font.pixelSize: Tema.letra.apoio.pixelSize
             wrapMode: Text.WordWrap
             Layout.fillWidth: true
         }

@@ -133,7 +133,9 @@ def main():
             antes = so_textos(rr.textos())
             em_aberto_antes = "R$ 200,00" in antes and any(tx.startswith("2 parcelas") for tx in antes)
             estornos_antes = estornos(modelo)
-            if not rr.clicar("Estornar"):
+            abriu = rr.clicar("Ver pagamentos") and esperar_texto(rr, ["Ver parcelas"], 5)
+            rr.foto("-1-pagamentos")
+            if not abriu or not rr.clicar("Estornar"):
                 conferir("R1", "Receber › Estornar abre a pergunta do motivo", False, "botão Estornar não achado")
             else:
                 time.sleep(1.5)
@@ -147,6 +149,11 @@ def main():
                 conferir("R1", "a janela do motivo fecha depois de estornar",
                          pergunta and "Estornar o pagamento?" not in depois,
                          f"pergunta={pergunta!r}; ainda aberta={'Estornar o pagamento?' in depois}")
+                if "Ver parcelas" in depois:
+                    rr.clicar("Ver parcelas")
+                    esperar_texto(rr, ["3 parcelas"], 5)
+                    depois = so_textos(rr.textos())
+                    rr.foto("-3-parcelas")
                 tres = any(tx.startswith("3 parcelas") for tx in depois)
                 primeira = any(tx.endswith("· 1/3") for tx in depois)
                 conferir("R2", "a conta mostra a dívida de volta (3 parcelas, a 1/3 em aberto, R$ 300,00)",

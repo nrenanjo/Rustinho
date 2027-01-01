@@ -3,7 +3,7 @@
 
 No binário real (Qt/QML em Xvfb, desenho por processador, "software"), na ficha da peça "Pastilha de freio":
   1. Fotografa a faixa do cabeçalho com a ficha no topo.
-  2. Rola a ficha (roda do mouse) em três passos: os campos de cima passam por baixo do cabeçalho.
+  2. Rola a ficha (roda do mouse) em cinco passos: os campos de cima passam por baixo do cabeçalho.
   3. Fotografa a cada passo. A faixa do cabeçalho não pode mudar: o cabeçalho não rola. Nas fotos da t081_f5b,
      ícones dos campos (colar e copiar) apareciam desenhados ali, fora do lugar.
   4. Os ícones dos campos continuam à vista no lugar certo (a correção não pode sumir com eles).
@@ -71,15 +71,17 @@ def roteiro(placar, fotos):
         try:
             r.entrar("Ana")
             ok("1. abriu a peça", r.esperar(lambda: r.tem("Pastilha de freio") and r.tem("MARCA-T083"), 15))
+            # Em uma coluna há rolagem e cabe Copiar no campo Local (Campo.qml, 220 px).
+            largura, altura = 900, 900
+            xdo("search", "--onlyvisible", "--class", "rustinho", "windowsize", "%1", str(largura), str(altura))
             time.sleep(1.5)
-            largura = 1280
             antes = r.foto("-topo")
             marca = [p for p in r.onde("MARCA-T083") if p[1] > FAIXA]
             ok("1. o campo da marca está à vista, abaixo do cabeçalho", bool(marca), antes)
             xdo("mousemove", "400", "500")
             pior = 0
             depois = antes
-            for passo in range(1, 4):
+            for passo in range(1, 6):
                 xdo("click", "5")
                 time.sleep(1.2)
                 depois = r.foto(f"-rolada{passo}")
@@ -89,12 +91,12 @@ def roteiro(placar, fotos):
             ok("2. a ficha rolou (a marca subiu)",
                bool(marca) and all(p[1] < marca[0][1] - 40 for p in r.onde("MARCA-T083")), depois)
             ok(f"3. a faixa do cabeçalho não muda ao rolar (pior passo: {pior} pixels mudados)", pior == 0, depois)
-            vistos = [p for p in r.onde("PRAT-T083") if FAIXA + 20 < p[1] < r.altura() - 30]
+            vistos = [p for p in r.onde("PRAT-T083") if FAIXA + 20 < p[1] < altura - 30]
             if vistos:
-                # O ícone de copiar fica na ponta direita do campo do local; mede-se a linha do campo, à direita do texto.
                 x, y = vistos[0]
-                im = Image.open(depois).convert("RGB")
-                linha = [escuros_perto(depois, xx, y, 10) for xx in range(x + 120, min(im.size[0] - 10, x + 330), 8)]
+                # Medir no botão, sem contar a área preta fora da janela.
+                linha = [escuros_perto(depois, xx, yy, 10) for xx, yy in r.onde("Copiar")
+                         if x < xx < largura - 10 and abs(yy - y) <= 2]
                 print(f"MEDIDA: traço escuro à direita do local = {max(linha) if linha else 0}", flush=True)
                 ok("4. o ícone do campo do local continua desenhado", bool(linha) and max(linha) > 8, depois)
             else:
@@ -144,6 +146,7 @@ def cenario_b(placar, fotos, pasta, peca):
         ok("B. abriu a peça", r.esperar(lambda: r.tem("Pastilha de freio"), 15))
         time.sleep(1)
         ok("B. mudou o código original", esc.editar(r, "ORIG-1", "ORIG-RASC"))
+        esc.guardado(placar, r, "B")
         ok("B. mudou o local", esc.editar(r, "PRAT-A", "PRAT-RASC"))
         esc.anotar(placar, r, "B")
     finally:
@@ -155,8 +158,8 @@ def cenario_b(placar, fotos, pasta, peca):
         ok("B. os Rascunhos mostram a peça", r.esperar(lambda: r.tem_igual("Continuar"), 10))
         r.clicar("Continuar")
         ok("B. abriu a janelinha 'O cadastro mudou'", r.esperar(lambda: r.tem_igual(esc.TITULO), 10), r.foto("-janelinha"))
-        esc.clicar_n(r, "Usar o anotado", 0)
-        esc.clicar_n(r, "Ficar com o de agora", 1)
+        ok("B. escolheu o anotado no código original", esc.escolher(r, "Código original", "Usar o anotado"))
+        ok("B. escolheu o de agora no local", esc.escolher(r, "Local", "Ficar com o de agora"))
         r.clicar("Continuar")
         ok("B. a janelinha fechou", r.esperar(lambda: not r.tem_igual(esc.TITULO), 6))
         time.sleep(1.5)

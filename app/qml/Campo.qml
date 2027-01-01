@@ -78,10 +78,8 @@ ColumnLayout {
 
     // ---- Os seis estados do campo (0.9.18, ordem visual §6) ----
     // normal, focado, preenchido, inválido, desabilitado e validado. Validado:
-    // a tela diz (valido: true) ou o campo confere sozinho o que dá para
-    // conferir sem o núcleo (conferir: "documento" = CPF ou CNPJ, "cpf",
-    // "cnpj", "gtin" = código de barras), com as mesmas contas do núcleo
-    // (base/src/documento.rs e gtin.rs, CNPJ alfanumérico incluído). Fica
+    // a tela diz (valido: true) ou a ponte confere o texto no núcleo sem abrir
+    // o banco ("documento" = CPF ou CNPJ, "cpf", "cnpj" ou "gtin"). Fica
     // verde só quando o número está completo e certo; o núcleo continua
     // conferindo ao salvar (o erro dele aparece como sempre). O código de
     // barras é a exceção (T087): o que não é GTIN é aceito, e a ficha mostra
@@ -95,53 +93,12 @@ ColumnLayout {
         : validoAgora ? "valido"
         : entrada.text !== "" ? "preenchido" : "normal"
 
-    function _limpo(t) { return String(t).replace(/[^0-9A-Za-z]/g, "").toUpperCase() }
-    function _todosIguais(s) { return s.split("").every(c => c === s[0]) }
-    function cpfValido(t) {
-        const s = _limpo(t)
-        if (!/^[0-9]{11}$/.test(s) || _todosIguais(s))
-            return false
-        const d = s.split("").map(Number)
-        const dv = n => {
-            let soma = 0
-            for (let i = 0; i < n; i++)
-                soma += d[i] * (n + 1 - i)
-            const resto = (soma * 10) % 11
-            return resto === 10 ? 0 : resto
-        }
-        return dv(9) === d[9] && dv(10) === d[10]
-    }
-    function cnpjValido(t) {
-        const s = _limpo(t)
-        if (!/^[0-9A-Z]{12}[0-9]{2}$/.test(s) || _todosIguais(s))
-            return false
-        const v = c => c.charCodeAt(0) - 48
-        const dv = n => {
-            let soma = 0
-            for (let i = 0; i < n; i++)
-                soma += v(s[i]) * ((n - 1 - i) % 8 + 2)
-            const resto = soma % 11
-            return resto < 2 ? 0 : 11 - resto
-        }
-        return dv(12) === v(s[12]) && dv(13) === v(s[13])
-    }
-    function gtinValido(t) {
-        const s = String(t).replace(/\s/g, "")
-        if (!/^[0-9]+$/.test(s) || [8, 12, 13, 14].indexOf(s.length) < 0)
-            return false
-        let soma = 0
-        for (let i = s.length - 2, k = 0; i >= 0; i--, k++)
-            soma += Number(s[i]) * (k % 2 === 0 ? 3 : 1)
-        return (10 - soma % 10) % 10 === Number(s[s.length - 1])
-    }
-    function confere(t) {
-        switch (conferir) {
-        case "documento": return cpfValido(t) || cnpjValido(t)
-        case "cpf": return cpfValido(t)
-        case "cnpj": return cnpjValido(t)
-        case "gtin": return gtinValido(t)
-        }
-        return false
+    function cpfValido(t) { return confere(t, "cpf") }
+    function cnpjValido(t) { return confere(t, "cnpj") }
+    function gtinValido(t) { return confere(t, "gtin") }
+    function confere(t, tipo) {
+        return typeof Sistema !== "undefined" && typeof Sistema.conferir_campo === "function"
+               && Sistema.conferir_campo(tipo || conferir, t)
     }
 
     // Botão redondo dentro do campo (colar e copiar — busca e campos de preenchimento P-ICO).
@@ -206,9 +163,8 @@ ColumnLayout {
     property string corretor: ""
     property alias moduloCorretor: modulo
     function _teclaDoCorretor(evento, sondar) {
-        try {
-            return !!(modulo.item && modulo.item.tecla(evento.key, evento.modifiers, sondar))
-        } catch (e) { return false }
+        return !!modulo.item && typeof PreferenciasCorretor !== "undefined"
+            && PreferenciasCorretor.tratarTecla(modulo.item, evento, sondar)
     }
     property var valorEnviado: null
     property bool participa: visible
@@ -425,7 +381,7 @@ ColumnLayout {
                 break
         }
         campo.filtradas = inicio.concat(meio).slice(0, 8)
-        if (campo.filtradas.length > 0) {
+        if (campo.filtradas.length > 0 && !lista.foraDaTela) {
             vista.currentIndex = -1
             lista.open()
         } else {
@@ -789,8 +745,35 @@ ColumnLayout {
 
     Popup {
         id: lista
-        // Logo abaixo do desenho do campo (no celular, a área de toque é maior).
-        y: entrada.y + (entrada.height + campo.altura) / 2 + 4
+        readonly property bool foraDaTela: entrada.activeFocus && campo.filtradas.length > 0
+                                            && !ServicosDaTela.cursorNaTela(entrada)
+        onForaDaTelaChanged: if (foraDaTela) close()
+        // Logo abaixo do desenho do campo (no celular, a área de toque é maior). Sem lugar embaixo, acima dele; e, se nem ali
+        // couberem todas, elas rolam.
+        readonly property real meio: entrada.y + entrada.height / 2
+        readonly property Item camada: visible ? campo.Overlay.overlay : null
+        readonly property rect lugar: camada ? ServicosDaTela.lugarParaAbrir(camada) : Qt.rect(0, 0, 0, 0)
+        // Pela soma, e não por mapToItem: muda também quando algo em volta rola.
+        readonly property real meioNaJanela: {
+            let y = meio
+            if (camada) {
+                let p = campo
+                while (p) {
+                    y += p.y
+                    p = p.parent
+                }
+            }
+            return y
+        }
+        readonly property real acima: meioNaJanela - campo.altura / 2 - 4 - lugar.y - 8
+        readonly property real abaixo: lugar.y + lugar.height - meioNaJanela - campo.altura / 2 - 4 - 8
+        // A15: no celular, cada sugestão com 48 dp de altura.
+        readonly property real cada: Math.max(34, Tema.toqueMinimo)
+        readonly property real folgas: topPadding + bottomPadding
+        readonly property bool paraCima: camada !== null && campo.filtradas.length * cada + folgas > abaixo && acima > abaixo
+        // Sempre sugestões inteiras.
+        height: Math.min(campo.filtradas.length, camada ? Math.max(1, Math.floor(((paraCima ? acima : abaixo) - folgas) / cada)) : 8) * cada + folgas
+        y: paraCima ? meio - campo.altura / 2 - 4 - height : meio + campo.altura / 2 + 4
         x: entrada.x
         width: Math.max(entrada.width, 220)
         padding: 4
@@ -807,18 +790,23 @@ ColumnLayout {
                 ArrastoLista { id: arrastoLista1 }
                 id: vista
                 anchors.fill: parent
+                clip: true
                 implicitHeight: contentHeight
                 model: campo.filtradas
                 currentIndex: -1
                 boundsBehavior: Flickable.StopAtBounds
+                // À vista desde o começo quando há mais do que cabe.
+                ScrollBar.vertical: ScrollBar {
+                    policy: ScrollBar.AlwaysOn
+                    visible: vista.contentHeight > vista.height + 1
+                }
                 delegate: ItemDelegate {
                     PointHandler { onGrabChanged: (t, p) => arrastoLista1.observar(t, p) }
                     id: sugestao
                     required property var modelData
                     required property int index
                     width: vista.width
-                    // A15: no celular, cada sugestão com 48 dp de altura.
-                    height: Math.max(34, Tema.toqueMinimo)
+                    height: lista.cada
                     text: modelData
                     font.family: Tema.texto
                     font.pixelSize: 15

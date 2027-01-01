@@ -94,6 +94,8 @@ struct Comum {
     estado: Mutex<Estado>,
     sinal: Condvar,
     caminho: PathBuf,
+    /// Avisa a consulta em curso que a resposta dela já não interessa.
+    largar: fn(),
 }
 
 impl Comum {
@@ -120,6 +122,7 @@ impl Comum {
             e.ordem.push_back(canal.to_string());
         }
         drop(e);
+        (self.largar)();
         self.sinal.notify_all();
     }
 }
@@ -169,7 +172,13 @@ impl Leitor {
     /// O leitor do banco em `caminho`. A tarefa começa agora; a conexão, só
     /// na primeira consulta.
     pub fn novo(caminho: PathBuf) -> Leitor {
-        let comum = Arc::new(Comum { estado: Mutex::new(Estado::default()), sinal: Condvar::new(), caminho });
+        Self::que_larga(caminho, || {})
+    }
+
+    /// O mesmo, para consultas demoradas: `largar` avisa a que está rodando para acabar logo, porque chegou outra, a sessão
+    /// mudou ou o banco vai ser trocado ou fechado.
+    pub fn que_larga(caminho: PathBuf, largar: fn()) -> Leitor {
+        let comum = Arc::new(Comum { estado: Mutex::new(Estado::default()), sinal: Condvar::new(), caminho, largar });
         let da_tarefa = comum.clone();
         let tarefa = std::thread::Builder::new()
             .name("rustinho-leitor".into())
@@ -200,6 +209,7 @@ impl Leitor {
         let largados: Vec<Pedido> = e.esperando.drain().map(|(_, p)| p).collect();
         e.ordem.clear();
         self.comum.sinal.notify_all();
+        (self.comum.largar)();
         while e.lendo || e.conexao_aberta {
             e = self.comum.esperar(e);
         }
@@ -219,6 +229,7 @@ impl Leitor {
         e.esperando.clear();
         e.ordem.clear();
         e.ultimo.clear();
+        (self.comum.largar)();
     }
 
     /// Quantas conexões a tarefa já abriu.
@@ -252,6 +263,7 @@ impl Drop for Leitor {
         e.ordem.clear();
         e.ultimo.clear();
         drop(e);
+        (self.comum.largar)();
         self.comum.sinal.notify_all();
         if let Some(t) = self.tarefa.take() {
             let _ = t.join();

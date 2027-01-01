@@ -2,104 +2,91 @@ import QtQuick
 import QtQuick.Layouts
 import rustinho
 
-// Uma linha de ranking com barrinha: nome, detalhe, valor e percentual.
-// item: { nome, detalhe, valor, parte (0 a 1), percentual }
-// 0.9.18 (V-6): as linhas alternam (indice); no cinza e no AMOLED, um véu
-// claro numa e nada na outra (ficam dentro de painéis); no roxo, as faixas.
-Rectangle {
+// A proporção já vem do núcleo, inclusive depois de descontar devoluções.
+LinhaBase {
     id: linha
     property var item: ({})
     property bool dinheiro: true
-    property color cor: Tema.azulEscuro
+    property color cor: Tema.acao
     property int posicao: 0
     property int indice: 0
     // Valor que não é dinheiro mas também some com o olho fechado (margem).
     property bool sensivel: false
     signal abrir()
-
-    readonly property bool par: (indice + 1) % 2 === 0
-    color: Tema.faixa(par)
-    palette.window: Tema.superficie(color)
-    radius: Tema.raioCampo
-    implicitWidth: coluna.implicitWidth + 20
-    implicitHeight: coluna.implicitHeight + 12
+    readonly property string valor: dinheiro ? "R$ " + Tema.valor(item.valor)
+                                             : sensivel ? Tema.pct(item.valor) : item.valor || ""
+    readonly property string detalhe: Tema.sigiloTexto(item.detalhe || "")
+    readonly property string parte: Tema.pct(item.percentual)
+    readonly property bool estreita: width < Tema.medida.janelinhaLista / 2
+    ordemDaLinha: indice
+    nomeDaLinha: [posicao || "", item.nome, detalhe, parte, valor].filter(Boolean).join(" · ")
+    onAbriuLinha: abrir()
     Layout.fillWidth: true
+    implicitHeight: Math.max(Tema.medida.rotuloValor, grade.implicitHeight + Tema.e3)
 
-    ColumnLayout {
-        id: coluna
-        x: 10
-        y: 6
-        width: linha.width - 20
-        spacing: 4
-
-        RowLayout {
-            spacing: 10
-            Layout.fillWidth: true
+    Item {
+        id: grade
+        Layout.fillWidth: true
+        readonly property real coluna: (width - 2 * Tema.e3) / 3
+        implicitHeight: linha.estreita ? nomes.height + grafico.height + valores.height + 2 * Tema.e1
+                                     : Math.max(nomes.height, valores.height)
+        Column {
+            id: nomes
+            width: linha.estreita ? parent.width : grade.coluna
+            y: linha.estreita ? 0 : (parent.height - height) / 2
             Text {
-                visible: linha.posicao > 0
-                text: linha.posicao
+                text: (linha.posicao > 0 ? linha.posicao + "   " : "") + (linha.item.nome || "")
                 textFormat: Text.PlainText
-                color: Tema.douradoDaFaixa(linha.par)
-                font.family: Tema.titulo
-                font.weight: Font.Bold
-                font.pixelSize: 18
-                Layout.preferredWidth: 18
+                font: Tema.letra.corpo
+                color: linha.corDoTexto
+                wrapMode: Text.Wrap
+                width: parent.width
             }
-            Text {
-                text: linha.item.nome || ""
-                textFormat: Text.PlainText
-                color: Tema.tintaDaFaixa(linha.par)
-                font.family: Tema.texto
-                font.weight: Font.DemiBold
-                font.pixelSize: 15
-                elide: Text.ElideRight
-                Layout.fillWidth: true
+            Nota {
+                text: linha.detalhe
+                visible: !!text
+                font: Tema.letra.apoio
+                color: linha.corDoApoio
+                wrapMode: Text.Wrap
+                width: parent.width
             }
-            Text {
-                text: Tema.sigiloTexto(linha.item.detalhe || "")
-                textFormat: Text.PlainText
-                color: Tema.apagadoDaFaixa(linha.par)
-                font.family: Tema.serifa
-                font.italic: true
-                font.pixelSize: 12
-            }
-            Text {
-                text: (linha.dinheiro ? "R$ " + Tema.valor(linha.item.valor)
-                       : linha.sensivel && Tema.oculto ? "••" : linha.item.valor || "")
-                textFormat: Text.PlainText
-                color: Tema.tintaDaFaixa(linha.par)
-                font.family: Tema.texto
-                font.weight: Font.Bold
-                font.pixelSize: 15
-                horizontalAlignment: Text.AlignRight
-                Layout.minimumWidth: 86
+        }
+        Rectangle {
+            id: grafico
+            x: linha.estreita ? 0 : grade.coluna + Tema.e3
+            y: linha.estreita ? nomes.height + Tema.e1 : (parent.height - height) / 2
+            width: nomes.width
+            height: Tema.e3
+            color: Tema.destaqueFim
+            radius: height / 2
+            Rectangle {
+                width: parent.width * Math.max(0, Math.min(1, linha.item.parte || 0))
+                height: parent.height
+                radius: parent.radius
+                color: linha.cor
+                Behavior on width { NumberAnimation { duration: Tema.duracaoPosicao(260); easing.type: Easing.OutCubic } }
             }
         }
         RowLayout {
-            spacing: 10
-            Layout.fillWidth: true
-            Layout.leftMargin: linha.posicao > 0 ? 28 : 0
-            Rectangle {
-                Layout.fillWidth: true
-                implicitHeight: 8
-                radius: 4
-                color: Tema.vela(0.5)
-                Rectangle {
-                    height: parent.height
-                    radius: 4
-                    width: Math.max(linha.item.parte > 0 ? 8 : 0, parent.width * (linha.item.parte || 0))
-                    color: Tema.roxo && linha.par ? Qt.lighter(linha.cor, 2.2) : linha.cor
-                    Behavior on width { NumberAnimation { duration: Tema.duracaoPosicao(260); easing.type: Easing.OutCubic } }
-                }
+            id: valores
+            x: parent.width - width
+            y: linha.estreita ? grafico.y + grafico.height + Tema.e1 : (parent.height - height) / 2
+            width: nomes.width
+            spacing: Tema.e2
+            Nota {
+                text: linha.parte
+                visible: !!text
+                color: linha.corDoApoio
+                font: Tema.letra.apoio
             }
             Text {
-                text: linha.item.percentual || ""
+                text: linha.valor
                 textFormat: Text.PlainText
-                color: Tema.tintaSuaveDaFaixa(linha.par)
-                font.family: Tema.texto
-                font.pixelSize: 12
+                color: linha.corDoTexto
+                font: Tema.letra.rotulo
                 horizontalAlignment: Text.AlignRight
-                Layout.preferredWidth: 34
+                wrapMode: Text.Wrap
+                Layout.fillWidth: true
             }
         }
     }

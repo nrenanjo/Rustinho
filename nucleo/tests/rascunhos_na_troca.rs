@@ -856,6 +856,87 @@ fn t092_gerente_e_orcamento_preservam_autoria_e_bloqueiam_repeticao() {
 }
 
 #[test]
+fn p1_fila_de_compras_fica_no_caixa_e_o_rascunho_comum_chega_ao_outro() {
+    use rustinho_nucleo::compras::espera;
+    let (mut a, mut b, ana, _) = loja();
+    let caminho = |nome: &str| std::env::temp_dir().join(nome).to_string_lossy().into_owned();
+    let (um, dois) = (caminho("fila-local-um.xml"), caminho("fila-local-dois.xml"));
+    let local = |b: &Banco| {
+        b.conn
+            .query_row("SELECT id FROM trabalho WHERE tipo='importacao' AND alvo_id='compras'", [], |l| {
+                l.get::<_, String>(0)
+            })
+            .unwrap()
+    };
+    let fila = |b: &Banco| espera::para_a_tela(&b.conn, &b.dispositivo, &ana).unwrap()["arquivos"].clone();
+    espera::esperar_o_cnpj(&a.conn, &a.dispositivo, &ana, std::slice::from_ref(&um)).unwrap();
+    espera::esperar_o_cnpj(&b.conn, &b.dispositivo, &ana, std::slice::from_ref(&dois)).unwrap();
+    let (id_a, id_b) = (local(&a), local(&b));
+    let g = recuperacao::guardar(&a.conn, &a.dispositivo, &ana, peca("", "", "Teste", true)).unwrap();
+    trocar(&mut a, &mut b);
+    assert!(recuperacao::abrir_meu(&b.conn, &b.dispositivo, &ana, &g.id, "", "").unwrap().is_some());
+    assert_eq!(fila(&a)[0]["caminho"], um);
+    assert_eq!(fila(&b)[0]["caminho"], dois);
+    for banco in [&a, &b] {
+        assert_eq!(contar(banco, "SELECT count(*) FROM trabalho WHERE tipo='importacao' AND alvo_id='compras'"), 1);
+    }
+    let escolha = serde_json::from_value(json!({"arquivos":[um]})).unwrap();
+    espera::tirar(&a.conn, &a.dispositivo, &ana, &escolha).unwrap();
+    sync::compactar(&a.conn).unwrap();
+    trocar(&mut b, &mut a);
+    assert_eq!(fila(&a), json!([]));
+    assert_eq!(fila(&b)[0]["caminho"], dois);
+    for banco in [&a, &b] {
+        let (pagina, mais) = sync::alteracoes_desde(&banco.conn, 0, 1000).unwrap();
+        assert!(!mais);
+        let enviado = serde_json::to_string(&pagina).unwrap();
+        assert!(!enviado.contains("fila-local-") && !enviado.contains(&id_a) && !enviado.contains(&id_b));
+    }
+}
+
+#[test]
+fn p1_metas_em_dois_caixas_nao_geram_conflito_de_venda() {
+    use rustinho_nucleo::{despacho::Pedido, dre};
+    let (mut a, mut b, ana, _) = loja();
+    let salvar = dre::COMANDOS.iter().find(|c| c.nome == "dre_meta_salvar").unwrap().funcao;
+    for (i, chave_b) in ["b", "comum"].into_iter().enumerate() {
+        let mut d = GuardarEntrada {
+            tipo: "janelinha".into(),
+            alvo_id: "dre_meta_salvar".into(),
+            estado: json!({"periodo":0,"indicador":0,"vendedorId":"","valor":"50"}),
+            ..Default::default()
+        };
+        let g = recuperacao::guardar(&a.conn, &a.dispositivo, &ana, d.clone()).unwrap();
+        trocar(&mut a, &mut b);
+        d.id = g.id.clone();
+        d.resumo_esperado = Some(g.resumo_sha256.clone());
+        d.estado["periodo"] = json!(1);
+        let h = recuperacao::guardar(&b.conn, &b.dispositivo, &ana, d).unwrap();
+        let chave_a = if i == 0 { "a" } else { "comum" };
+        for (banco, periodo, chave, r) in [(&mut a, "mes", chave_a, g), (&mut b, "semana", chave_b, h)] {
+            let mut acesso = AcessoVenda;
+            let mut p = Pedido::novo(&mut banco.conn, &banco.dispositivo, &ana, true, false, None, &mut acesso);
+            salvar(
+                &mut p,
+                json!({
+                    "trabalhoId":r.id,"resumoEsperado":r.resumo_sha256,"chaveOperacao":chave,
+                    "periodo":periodo,"indicador":"vendas","vendedorId":"","valor":"50"
+                }),
+            )
+            .unwrap();
+        }
+        trocar(&mut a, &mut b);
+        for banco in [&a, &b] {
+            assert_eq!(contar(banco, "SELECT count(*) FROM meta WHERE ativo AND valor=5000"), 2);
+            let avisos = sync::conflitos(&banco.conn).unwrap();
+            let metas: Vec<_> = avisos.iter().filter(|c| c.tipo == "trabalho_conclusao").collect();
+            assert_eq!(metas.len(), i + 1);
+            assert!(metas.iter().all(|c| c.tabela == "meta" && c.texto.contains("Metas") && !c.pode_usar));
+        }
+    }
+}
+
+#[test]
 fn t092_duas_conclusoes_sem_rede_ficam_visiveis_sem_apagar_documentos() {
     use rustinho_nucleo::{caixa, estoque};
     let (mut a, mut b, ana, _) = loja();
@@ -6102,7 +6183,10 @@ fn r15_n42_troca() {
         "R15_n42_troca"
     );
 
-    assert_eq!(contar(&a, "PRAGMA user_version"), 48);
+    // O banco está na estrutura desta versão, e ela já tem a linhagem (a 42).
+    let estrutura = rustinho_nucleo::banco::versao_da_estrutura() as i64;
+    assert!(estrutura >= 42, "{estrutura}");
+    assert_eq!(contar(&a, "PRAGMA user_version"), estrutura);
     assert_eq!(versoes_com_conteudo(&a, &o), 0);
 }
 
@@ -6313,12 +6397,15 @@ fn reserva_que_chega_no_mesmo_instante_vira_a_recusa_simples() {
 fn compra_de_muitos_itens(a: &Banco, u: &str, n: usize) -> Vec<String> {
     let mut f = rustinho_nucleo::pessoas::ficha_nova(&a.conn, "fornecedor").unwrap();
     f.nome = "Distribuidora Exemplo".into();
+    // Compras só lança a nota com a ficha de quem a emitiu e com o CNPJ da loja salvo (o de quem a recebe).
+    f.documento = "11222333000181".into();
     let fornecedor = rustinho_nucleo::pessoas::salvar(&a.conn, &a.dispositivo, u, &f).unwrap();
+    a.conn.execute("INSERT OR REPLACE INTO config (chave, valor) VALUES ('loja_cnpj', '11444777000161')", []).unwrap();
     a.conn
         .execute(
             "INSERT INTO compra (id, fornecedor_id, numero, xml, autorizacao, situacao, criado_em, dispositivo)
              VALUES ('nota-1', ?1, '101', ?2, 'confirmada_gerente', 'rascunho', '2026-12-13T10:00:00Z', ?3)",
-            rusqlite::params![fornecedor, include_str!("nfe_exemplo.xml"), a.dispositivo],
+            rusqlite::params![fornecedor, include_str!("pki/xml/r13_venda.xml"), a.dispositivo],
         )
         .unwrap();
     (0..n)

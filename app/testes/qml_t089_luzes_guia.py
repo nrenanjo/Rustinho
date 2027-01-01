@@ -51,6 +51,21 @@ TestCase {
     }
 
     Guia { id: guia }
+    QtObject {
+        id: atendimento
+        property bool movimentoAtivo: false
+        property bool descidaAnimando: false
+        property int chamadas: 0
+        property var chegada: null
+        // Em cima do campo sobra o lugar da luz inteira.
+        function rolarSuave(rolagem, destinoY, opcoes) {
+            compare(rolagem, area)
+            compare(destinoY, cartoes.itemAt(25).mapToItem(area.contentItem, 0, 0).y - Tema.buscaAlcance)
+            chamadas++
+            chegada = opcoes.aoTerminar
+        }
+    }
+    QtObject { id: parcial }
 
     property int refeitos: 0
     Connections {
@@ -75,6 +90,91 @@ TestCase {
 
     function cleanup() {
         guia.semDestaque(true)
+        ServicosDaTela.desregistrar(atendimento)
+        ServicosDaTela.desregistrar(parcial)
+        atendimento.movimentoAtivo = atendimento.descidaAnimando = false
+        atendimento.chegada = null
+        atendimento.chamadas = 0
+    }
+
+    function test_c4_guia_local_sem_rolagem_data() {
+        return [{tag:"sem serviço",servico:null}, {tag:"sem rolagem",servico:parcial}]
+    }
+    function test_c4_guia_local_sem_rolagem(d) {
+        if (d.servico)
+            verify(ServicosDaTela.registrar(d.servico))
+        let chegou = 0
+        guia.destacar(cartoes.itemAt(25), area, false, () => chegou++)
+        tryVerify(() => chegou === 1)
+        compare(guia.aguardandoChegada, false)
+        compare(guia.precisaAcompanhar, false)
+        compare(area.contentY, 0)
+    }
+
+    function test_c4_guia_local_acompanha_servico() {
+        verify(ServicosDaTela.registrar(atendimento))
+        let chegou = 0
+        guia.destacar(cartoes.itemAt(25), area, false, () => chegou++)
+        compare(atendimento.chamadas, 1)
+        compare(guia.aguardandoChegada, true)
+        compare(chegou, 0)
+        atendimento.movimentoAtivo = true
+        compare(guia.precisaAcompanhar, true)
+        area.contentY = 1100
+        atendimento.movimentoAtivo = false
+        atendimento.chegada(false)
+        // Dev4 (dono, 29/12/2026): a luz acende e só então o cursor chega.
+        compare(chegou, 0, "o cursor chegou antes da luz")
+        compare(guia.chegadaDiretaPendente, true)
+        tryVerify(() => chegou === 1)
+        compare(guia.opacidadeDestaque, 1, "o cursor chegou antes de a luz acender toda")
+        compare(guia.aguardandoChegada, false)
+        compare(guia.precisaAcompanhar, false)
+        atendimento.descidaAnimando = true
+        compare(guia.precisaAcompanhar, true)
+        ServicosDaTela.desregistrar(atendimento)
+        compare(guia.precisaAcompanhar, false)
+        guia.semDestaque(true)
+        atendimento.chegada(false)
+        compare(chegou, 1)
+    }
+
+    function test_c4_trocar_atendimento_durante_chegada_data() {
+        return [{tag:"com rolagem",indice:25}, {tag:"à vista",indice:1}]
+    }
+    function test_c4_trocar_atendimento_durante_chegada(d) {
+        verify(ServicosDaTela.registrar(atendimento))
+        let antiga = 0, nova = 0
+        const item = cartoes.itemAt(d.indice)
+        guia.destacar(item, area, false, () => antiga++)
+        verify(guia.aguardandoChegada || guia.chegadaDiretaPendente)
+        ServicosDaTela.desregistrar(atendimento)
+        verify(ServicosDaTela.registrar(parcial))
+        if (atendimento.chegada)
+            atendimento.chegada(false)
+        wait(30)
+        compare(antiga, 0)
+        compare(guia.aguardandoChegada, false)
+        compare(guia.chegadaDiretaPendente, false)
+        compare(guia.alvo, null)
+        guia.destacar(item, area, false, () => nova++)
+        if (atendimento.chegada)
+            atendimento.chegada(false)
+        tryVerify(() => nova === 1)
+        compare(antiga, 0)
+        compare(guia.alvo, item)
+    }
+
+    function test_c4_guia_cancelada_durante_rolagem() {
+        verify(ServicosDaTela.registrar(atendimento))
+        let chegou = 0
+        guia.destacar(cartoes.itemAt(25), area, false, () => chegou++)
+        compare(atendimento.chamadas, 1)
+        guia.semDestaque(true)
+        atendimento.chegada(false)
+        wait(30)
+        compare(chegou, 0)
+        compare(guia.alvo, null)
     }
 
     function acender(n) {

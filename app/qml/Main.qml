@@ -24,46 +24,7 @@ ApplicationWindow {
         }
     }
 
-    property string modoK2: ""
-    property var secaoK2: null
-    property int ordemK2: 0
-    property string anteriorK2: ""
-    function eventoK2(t,a,b) {
-        if (!modoK2) return
-        const s = secaoK2
-        const l = s ? s.listaK2 : null
-        const p = l ? l.mapToItem(null,0,0) : null
-        if (t === "captura" || t === "recebe" || t === "item") a = a === l
-        console.info("K2@" + JSON.stringify({
-            n: ++ordemK2, ms: Date.now(), t, a, b, modo: modoK2,
-            janela: [width,height], n6: cliqueDescartado.running, descida: descidaDasTelas,
-            atraso: atrasoConferenciaTeste, anterior: anteriorK2,
-            geo: l ? [p.x,p.y,l.width,l.height] : null,
-            y: l ? l.contentY : null, origem: l ? l.originY : null,
-            d: l && l.dragging, m: l && l.moving, f: l && l.flicking,
-            indice: l ? l.currentIndex : null, count: l ? l.count : null,
-            escolha: s ? s.linhaEscolhida : null
-        }))
-        if (t === "sai") anteriorK2 = a
-        if (s && ["aperta","move","solta","tecla"].includes(t)) s.entradaK2(t,a,b)
-    }
-    function ligarK2(s) {
-        if (s === secaoK2) return
-        secaoK2 = s
-        s.instalarK2(modoK2, (t,a,b) => eventoK2(t,a,b))
-    }
-    onModoK2Changed: {
-        if (modoK2) {
-            cliqueDescartado.runningChanged.connect(() => eventoK2("n6"))
-            descidaDasTelasChanged.connect(() => eventoK2("descida"))
-            activeFocusItemChanged.connect(() => {
-                for (let x = activeFocusItem; x; x = x.parent)
-                    if (typeof x.instalarK2 === "function") ligarK2(x)
-                eventoK2("ativo",String(activeFocusItem))
-            })
-            eventoK2("inicio")
-        }
-    }
+    // @prova janela
     id: janela
     width: 1280
     height: 760
@@ -144,15 +105,25 @@ ApplicationWindow {
         return r.ok
     }
 
-    function abrir(tela, propriedades) {
+    function abrir(tela, propriedades, desistiu) {
         // Telas do gerente: pede a senha dele se quem está usando é caixa.
-        const acao = ({ TelaFinanceiro: "financeiro", TelaUsuarios: "usuarios" })[tela]
+        const acao = ({ TelaFinanceiro: "financeiro", TelaUsuarios: "usuarios", TelaConfiguracoes: "configuracoes" })[tela]
         const empurrar = () => entrando(() => pilha.push(Qt.resolvedUrl(tela + ".qml"), propriedades || {}))
+        const secao = (propriedades || {}).secao || ""
         // Decisão 1 do proprietário (25/11/2026): Usuários abre sem a senha para quem não é gerente, só com o "Sair".
         if (tela === "TelaUsuarios" && !podeGerente(acao, true))
             entrando(() => pilha.push(Qt.resolvedUrl(tela + ".qml"), Object.assign({ soSair: true }, propriedades || {})))
+        // Dono, 29/12/2026: Impressão, Aparência, Corretor, Laya e Sobre não pedem o gerente. Sem a senha, Configurações abre
+        // só com essas abas (`abasLivres` da tela).
+        else if (tela === "TelaConfiguracoes" && ["", "impressao", "aparencia", "corretor", "laya", "sobre"].includes(secao)
+                 && !podeGerente(acao, true))
+            entrando(() => pilha.push(Qt.resolvedUrl(tela + ".qml"),
+                                      Object.assign({}, propriedades, { semGerente: true, secao: secao || "impressao" })))
+        // Estas partes pedem as três permissões (`entrarSimultaneidade` da tela). Pedidas já aqui, a senha é digitada uma vez só.
+        else if (tela === "TelaConfiguracoes" && ["historico", "caixas", "backup"].includes(secao))
+            comGerenteVarias(["configuracoes", "backup", "simultaneidade"], "Simultaneidade", empurrar, desistiu)
         else if (acao)
-            comGerente(acao, empurrar)
+            comGerente(acao, empurrar, desistiu)
         else
             empurrar()
     }
@@ -225,31 +196,38 @@ ApplicationWindow {
 
     function inicio() {
         largarGuia()
+        resolverAli.close()
         encerrarValidacaoProgressiva()
         pilhaSuspensaoF11 = []
-        origemDaFaixa = null
         movimento.cancelar(true)
-        guia.semDestaque(true)
-        guia.esconder()
+        fimDaGuia = null
+        guia.encerrar(true)
         pilha.pop(null)
     }
 
     Component { id: destinoNeutro; Item { objectName: "destinoNeutro" } }
+    function guardarJanelinhas() {
+        // O troco inicial fica na própria tela do caixa.
+        let guardou = pilha.currentItem?.guardaDoPainel?.gravarCampos(false) !== false
+        for (const p of janelinhasAbertas.slice()) {
+            if (p && p.visible && p.guardaDoPainel && !p.guardaDoPainel.gravarCampos(false))
+                guardou = false
+        }
+        return guardou
+    }
     function trocarPara(tela, propriedades) {
+        if (!guardarJanelinhas())
+            return false
         const c = Qt.createComponent(Qt.resolvedUrl(tela + ".qml"), Component.PreferSynchronous)
         largarGuia()
         encerrarValidacaoProgressiva()
         pilhaSuspensaoF11 = []
-        origemDaFaixa = null
         movimento.cancelar(true)
-        // BUG-20261118-SJ7F (casos 7j e 7k): a guia que acabou de terminar
-        // deixa a faixa por alguns segundos ("A operação ainda não foi
-        // concluída… O que você já tinha feito continua lá"), e o destaque leve
-        // de uma notificação dura 6 s. A pilha inteira vai ser trocada (sessão
-        // encerrada, trocar de usuário, backup restaurado): a tela de origem
-        // sai, e nada disso vai junto para a tela seguinte.
-        guia.semDestaque(true)
-        guia.esconder()
+        // BUG-20261118-SJ7F (casos 7j e 7k): a guia que acabou de terminar deixa a frase ("Pronto. …") e a luz no botão, e o
+        // destaque leve de uma notificação dura 6 s. A pilha inteira vai ser trocada (sessão encerrada, trocar de usuário,
+        // backup restaurado): a tela de origem sai, e nada disso vai junto para a tela seguinte.
+        fimDaGuia = null
+        guia.encerrar(true)
         fecharJanelinhas()
         const instalar = (comp, props) => pilha.depth
             ? pilha.replace(null, comp, props, StackView.Immediate)
@@ -296,6 +274,9 @@ ApplicationWindow {
         executar: (comando, dados) => Api.executarDireto(comando, dados)
         lembrar: item => Api.lembrarResumo(item, true)
     }
+    function preservarCopiaDeTrabalho(dados) {
+        return copiasDeTrabalho.preservar(dados)
+    }
     Connections {
         target: Api
         function onTrabalhoMudou(mensagem) { janela.avisar(mensagem, "erro") }
@@ -324,8 +305,14 @@ ApplicationWindow {
             quedaSemResposta = null
         }
         trocarPara("TelaInicio")
-        // Revisão 31, A1: logo depois da criação da loja, o código de recuperação (só aparece uma vez).
-        Qt.callLater(mostrarCodigoDeRecuperacao)
+        // O cartão vem antes dos outros recados. Se a entrada mudar, não consulte o da próxima pessoa.
+        if (dados?.codigoPendente !== false) {
+            const id = estado.usuario?.id
+            Qt.callLater(() => {
+                if (id && id === estado.usuario?.id && estado.usuario.gerente)
+                    mostrarCodigoDeRecuperacao()
+            })
+        }
         saidas.depoisDeEntrar(dados)
         // Para testes: rustinho --textos-da-tela --abrir TelaPecas.
         // (No Android, os do teste vêm em "argumentosExtras", de main.cpp.)
@@ -381,7 +368,7 @@ ApplicationWindow {
     // da janela, garante que qualquer tela com edição pendente na pilha persista o seu
     // retrato mais recente em `trabalho`.
     function guardarRascunhosDaPilha() {
-        let guardou = true
+        let guardou = guardarJanelinhas()
         for (let i = 0; i < pilha.depth; i++) {
             const item = pilha.get(i, StackView.DontLoad)
             if (item && typeof item.guardarRascunhoAgora === "function") {
@@ -423,9 +410,6 @@ ApplicationWindow {
                 return item
         }
         return null
-    }
-    function temRascunhoAbertoNaPilha() {
-        return telaComRascunhoNaPilha() !== null
     }
     // Uma tela que não guarda rascunho (as Configurações) com mudança ainda não salva: ao fechar, a mudança se perde.
     function temMudancaSemSalvarNaPilha() {
@@ -494,14 +478,30 @@ ApplicationWindow {
 
     // 7b / G9: descarte explícito pelo gerente de trabalho deixado por usuário desativado
     // (exige motivo obrigatório >= 3 letras e senha do gerente, auditando `trabalho.gerente_descartar`).
-    function descartarTrabalhoDesativado(trabalhoId, descricao, depois) {
-        perguntaDescartarDesativado.aoTerminar = depois || null
+    function descartarTrabalhoDesativado(trabalhoId, descricao, depois, baixaConcluida) {
+        // Se a OS já foi cancelada ou excluída, atualize a ficha mesmo que
+        // o gerente prefira conservar a cópia para outra conferência.
+        const origem = pilha.currentItem
+        const usuario = estado.usuario?.id
+        let descartado = false
+        perguntaDescartarDesativado.aoFechar = baixaConcluida && depois ? () => {
+            if (origem !== pilha.currentItem || usuario !== estado.usuario?.id)
+                return
+            depois()
+            if (!descartado)
+                janela.avisar("A cópia da ordem de serviço ficou em Rascunhos.")
+        } : null
+        perguntaDescartarDesativado.aoTerminar = baixaConcluida ? null : (depois || null)
         perguntaDescartarDesativado.perguntar(
             "Descartar trabalho de usuário desativado?",
             "Este trabalho" + (descricao ? " (“" + descricao + "”)" : "")
             + " foi deixado por um usuário desativado. Informe o motivo do descarte para registro no histórico.",
             "Descartar trabalho",
-            (m, pronto) => janela.chamarGerente("trabalho_gerente_descartar", { id: trabalhoId, motivo: m }, pronto),
+            (m, pronto) => janela.chamarGerente("trabalho_gerente_descartar", { id: trabalhoId, motivo: m }, r => {
+                // A pergunta pode emitir closed antes de feito.
+                descartado = r.ok
+                pronto(r)
+            }),
             "Motivo do descarte",
             "perigo"
         )
@@ -514,9 +514,9 @@ ApplicationWindow {
             return
         const res = aberto.resumo
         // Revisão 11, 3.1: a versão preservada de outro caixa é reconhecida pela identidade (núcleo), não pelo título.
-        if (res.jaConcluida && !res.versaoPreservada) {
+        if (res.jaConcluida && (!res.versaoPreservada || res.tipo === "janelinha")) {
             confirmar(
-                "Operação já concluída",
+                res.alvoId === "encomenda_criar" ? "Esta encomenda já foi anotada." : "Operação já concluída",
                 "Esta operação já tinha sido confirmada e gravada antes da interrupção"
                 + (res.resumoConcluida ? " (" + res.resumoConcluida + ")" : "")
                 + ". O Rustinho não repete a gravação. Deseja retirar este item da lista de trabalhos guardados?",
@@ -545,18 +545,47 @@ ApplicationWindow {
             return
         }
         if (res.situacao === "sem_conserto" || res.formatoIncompativel) {
-            avisar(
-                res.formatoIncompativel
-                ? "Este rascunho foi salvo num formato incompatível com esta versão do Rustinho e continua preservado."
-                : "Não foi possível ler os dados deste rascunho (o estado gravado está ilegível).",
-                "erro"
-            )
+            avisar("Não deu para abrir este rascunho. Ele continua guardado. Avise o suporte.", "erro")
             return
         }
         if (res.jaConcluida && res.versaoPreservada)
             avisar("Esta operação já foi concluída. Você pode conferir o que foi guardado; uma nova confirmação será recusada.", "info")
         // T081 F3: aberta pelos Rascunhos, a ficha volta para lá ao ser salva.
         const vemDosRascunhos = !!(pilha.currentItem && pilha.currentItem.objectName === "telaRascunhos")
+        // A fila tem recuperação própria por pessoa e computador.
+        if (res.tipo === "importacao" && res.alvoId === "compras") {
+            if (trabalhoDesativadoId || res.conflitoOrigem || res.versaoPreservada) {
+                avisar("Os arquivos desta fila continuam guardados com a pessoa e o caixa de origem.", "info")
+                return
+            }
+            abrir("TelaCompras")
+            return
+        }
+        const id = aberto.estado?.id || ""
+        const janelinhas = {
+            dre_meta_salvar: ["TelaPainel", { secao: "dre" }],
+            categoria_salvar: ["TelaFinanceiro", { secao: "pagar", comDestino: true }],
+            caixa_abrir: ["TelaCaixa", {}],
+            caixa_movimentar: ["TelaCaixa", {}],
+            venda_cancelar: ["TelaVenda", { vendaId: id }],
+            compra_estornar: ["TelaCompra", { compraId: id }],
+            recebimento_estornar: ["TelaReceber", { clienteInicial: aberto.estado?.clienteId, comDestino: true }],
+            conta_cancelar: ["TelaReceber", { clienteInicial: aberto.estado?.clienteId, comDestino: true }],
+            pagamento_estornar: ["TelaFinanceiro", { secao: "pagar", comDestino: true }],
+            pagar_cancelar: ["TelaFinanceiro", { secao: "pagar", comDestino: true }],
+            pagar_alterar: ["TelaFinanceiro", { secao: "pagar", comDestino: true }],
+            movimento_estornar: ["TelaFinanceiro", { secao: "contas", comDestino: true }],
+            movimento_lancar: ["TelaFinanceiro", { secao: "contas", comDestino: true }],
+            transferir: ["TelaFinanceiro", { secao: "contas", comDestino: true }],
+            conta_loja_salvar: ["TelaFinanceiro", { secao: "contas", comDestino: true }],
+            pagar_lancar: ["TelaFinanceiro", { secao: "pagar", comDestino: true }],
+            cheque_repassar: ["TelaFinanceiro", { secao: "cheques", comDestino: true }],
+            cheque_devolver: ["TelaFinanceiro", { secao: "cheques", comDestino: true }],
+            encomenda_criar: ["TelaEstoque", { secao: "encomendas", comDestino: true }],
+            encomenda_cancelar: ["TelaEstoque", { secao: "encomendas", comDestino: true }],
+            devolucao_desfazer: ["TelaTrocas", { secao: "feitas" }],
+            os_cancelar: ["TelaOrdem", { osId: id }]
+        }
         const mapaTelas = {
             peca: ["TelaPeca", { produtoId: res.alvoId || "", voltarAoConcluir: vemDosRascunhos }],
             pessoa: ["TelaPessoa", { pessoaId: res.alvoId || "", voltarAoConcluir: vemDosRascunhos }],
@@ -570,6 +599,7 @@ ApplicationWindow {
             caixa: ["TelaCaixa", {}],
             // 016 T038 (R1.28, T2-12, M-90b): o trabalho do assistente de pendências de identificação volta onde parou.
             pendencias_xml: ["TelaPendenciasXml", {}],
+            janelinha: janelinhas[res.alvoId],
             // 024 T118: a importação de cadastros volta aberta na tela de onde saiu. A que espera em Compras é outra (T006).
             importacao: res.alvoId === "compras" ? null
                         : telas[aberto.estado && ["clientes", "fornecedores"].includes(aberto.estado.origem) ? aberto.estado.origem : "pecas"]
@@ -586,11 +616,18 @@ ApplicationWindow {
             avisar("Não deu para abrir este rascunho. Avise o suporte.", "erro")
             return
         }
-        const props = Object.assign({}, destino[1], {
+        // A anotação tem identidade própria. Não a confundir com o rascunho da ficha por baixo.
+        const anotacao = res.tipo === "janelinha" && !["dre_meta_salvar", "categoria_salvar"].includes(res.alvoId)
+        const props = Object.assign({}, destino[1], anotacao ? {
+            anotacao: Object.assign({}, aberto, {outroId: trabalhoDesativadoId || ""})
+        } : {
             rascunhoRecuperado: aberto,
             trabalhoDesativadoId: trabalhoDesativadoId || ""
         })
-        abrir(destino[0], props)
+        if (res.tipo === "janelinha" && res.alvoId === "dre_meta_salvar")
+            comGerente("resultados", () => abrir(destino[0], props))
+        else
+            abrir(destino[0], props)
         if (res.usouVersaoAnterior)
             avisar("A última gravação estava incompleta; o Rustinho restaurou a versão anterior íntegra do rascunho.", "info")
         // T081 F5: a ficha de peça e a de pessoa, com a base no retrato, resolvem o cadastro mudado campo a campo
@@ -647,12 +684,18 @@ ApplicationWindow {
     readonly property var nomesDasAcoes: ({
         cancelar_venda: "Cancelar venda", estornar: "Estornar", ajustar_estoque: "Ajustar estoque",
         backup: "Backup", configuracoes: "Configurações da loja", usuarios: "Usuários",
+        comissao: "Comissão", comissao_outros: "Consultar a comissão de outra pessoa",
+        comissao_alterar: "Alterar o percentual de comissão",
+        financeiro_comissoes: "Ver as comissões de outras pessoas no Financeiro",
+        caixa_comissoes: "Ver as comissões de outras pessoas no Caixa",
+        resultados_comissoes: "Ver as comissões de outras pessoas em Resultados",
+        historico_comissoes: "Ver as comissões de outras pessoas no histórico",
         financeiro: "Financeiro", resultados: "Resultados (lucro e DRE)", gerente: "Gerente",
         simultaneidade: "Simultaneidade",
         precos: "Mudar o preço de venda"
     })
-    function podeGerente(acao, consulta) {
-        const r = Api.chamar("permissao", { acao: acao, consulta: !!consulta })
+    function podeGerente(acao, consulta, semRenovar) {
+        const r = Api.chamar("permissao", { acao: acao, consulta: !!consulta, semRenovar: !!semRenovar })
         return r.ok && r.dados.pode
     }
     // desistiu (opcional): chamada se a pessoa fechar o pedido da senha sem
@@ -720,7 +763,12 @@ ApplicationWindow {
         dados = Api.comResumo(comando, Api.comChave(dados, chave))
         const r = Api.chamar(comando, dados)
         const pedeSenha = !r.ok && (r.campo === "gerente" || r.campo === "precos")
-                          && !(estado.usuario && estado.usuario.gerente)
+                          && (!(estado.usuario && estado.usuario.gerente)
+                              || comando === "config_comissao_salvar" || comando === "produto_salvar"
+                              || comando === "produto_variacao_criar"
+                              || comando === "conflito_resolver" || comando === "pagar_alterar"
+                              || comando === "produto_juntar" || comando === "produto_juncao_escolher"
+                              || comando === "produto_juncao_reativar")
         if (!pedeSenha) {
             if (depois)
                 depois(r)
@@ -735,11 +783,8 @@ ApplicationWindow {
                 depois(r)
         })
     }
-    // Ao sair de uma tela do gerente aberta com a senha dele.
-    function encerrarGerente() {
-        Api.chamar("gerente_encerrar")
-    }
     PedirGerente { id: pedirGerente }
+    ResolverAli { id: resolverAli }
 
     // 017 (T011): "Deixar de ser gerente" e "Sair da loja". Vazio: escolher agora quem vai cuidar da loja, para a saída que
     // já está esperando.
@@ -754,9 +799,26 @@ ApplicationWindow {
 
     // 010 (revisão 31, A1; M-25): o código de recuperação da loja recém-criada aparece uma vez, logo depois da
     // criação, e a janelinha só fecha pelo "Anotei" (sem a seta, sem o Esc, sem clicar fora).
+    function pedirNovoCodigo() {
+        if (estado.usuario?.gerente)
+            codigoNovo.abrir()
+    }
+    JanelaCodigoNovo {
+        id: codigoNovo
+        onGerado: {
+            if (!janela.estado.usuario?.gerente)
+                return
+            if (!janela.mostrarCodigoDeRecuperacao())
+                janela.avisar("Não deu para mostrar o código novo. Gere outro.", "erro")
+            ServicosDaTela.codigoRenovado()
+        }
+    }
     function mostrarCodigoDeRecuperacao() {
+        if (!estado.usuario?.gerente || codigoDeRecuperacao.visible)
+            return false
         const r = Api.chamar("codigo_de_recuperacao_ver")
         if (r.ok && r.dados && r.dados.codigo) {
+            codigoDeRecuperacao.motivo = r.dados.texto || "O código anterior deixou de valer neste programa. Anote este:"
             codigoDeRecuperacao.codigo = r.dados.codigo
             // T022: a matriz do QR vem na mesma resposta; sem ela (o QR falhou no núcleo), só o texto aparece.
             codigoDeRecuperacao.matriz = Array.isArray(r.dados.matriz) ? r.dados.matriz : []
@@ -765,12 +827,42 @@ ApplicationWindow {
             codigoDeRecuperacao.computador = r.dados.computador || ""
             codigoDeRecuperacao.geradoEm = r.dados.geradoEm || ""
             codigoDeRecuperacao.open()
+            return true
         }
+        return false
     }
     Painel {
         id: codigoDeRecuperacao
         soInforma: true // Ela continua aberta quando a tela troca.
         objectName: "painelCodigoDeRecuperacao"
+        property string motivo: ""
+        property string usuarioDoCodigo: ""
+        function encerrarSessao() {
+            if (!usuarioDoCodigo && !codigo && !matriz.length)
+                return
+            usuarioDoCodigo = ""
+            motivo = ""
+            codigo = ""
+            matriz = []
+            loja = ""
+            computador = ""
+            geradoEm = ""
+            printDoCodigo.encerrarSessao()
+            close()
+        }
+        onAboutToShow: usuarioDoCodigo = janela.estado.usuario?.id || ""
+        Connections {
+            target: Api
+            function onSessaoEncerrada(motivo) { codigoDeRecuperacao.encerrarSessao() }
+        }
+        Connections {
+            target: janela
+            function onEstadoChanged() {
+                const u = janela.estado.usuario
+                if (codigoDeRecuperacao.usuarioDoCodigo && (!u?.gerente || u.id !== codigoDeRecuperacao.usuarioDoCodigo))
+                    codigoDeRecuperacao.encerrarSessao()
+            }
+        }
         property string codigo: ""
         // T022 (016, D16, T5-1): a matriz do QR do mesmo código (linhas de '0' e '1'); limpa junto com o código.
         property var matriz: []
@@ -805,6 +897,8 @@ ApplicationWindow {
             printDoCodigo.limpar()
             if (fechandoParaGuia)
                 return
+            usuarioDoCodigo = ""
+            motivo = ""
             codigo = ""
             matriz = []
             loja = ""
@@ -872,14 +966,13 @@ ApplicationWindow {
                         wrapMode: Text.WordWrap
                         Layout.fillWidth: true
                     }
-                    // T039 parecer 2, M5: na janela baixa, a mesma nota mais curta, para sobrar folga ao código.
                     Nota {
-                        text: Tema.baixo
-                              ? "Anote num papel, confira letra por letra e guarde longe do computador. Se a senha de "
-                                + "gerente for esquecida, ele restaura a cópia da loja. Não aparece outra vez."
-                              : "Anote este código num papel e guarde num lugar seguro, longe do computador. Se a "
-                                + "senha de gerente for esquecida, ele permite restaurar a cópia de segurança da loja. "
-                                + "Ele não aparece outra vez. Confira letra por letra."
+                        objectName: "porQueOCodigoAparece"
+                        text: codigoDeRecuperacao.motivo
+                        Layout.fillWidth: true
+                    }
+                    Nota {
+                        text: "Ele também abre a cópia de segurança da loja. Confira letra por letra, guarde longe do computador. Não aparece outra vez."
                         Layout.fillWidth: true
                     }
                     // T022 (contrato_telas §9): o QR de 176 px ao lado do código; na janela estreita, em cima dele, com
@@ -912,7 +1005,7 @@ ApplicationWindow {
                             property bool segredoNoDespejo: true
                             text: codigoDeRecuperacao.codigo
                             textFormat: Text.PlainText
-                            color: Tema.roxo ? Tema.tintaNo(palette.window) : Tema.tinta
+                            color: Tema.tintaNo(palette.window)
                             font.family: Tema.texto
                             font.weight: Font.DemiBold
                             font.letterSpacing: 1
@@ -966,7 +1059,16 @@ ApplicationWindow {
                     enabled: codigoDeRecuperacao.codigoAVista
                     // T022 (revisão 30, achado 6): quem limpa o código e a matriz é o onClosed do Painel (o T-26 o
                     // confere).
-                    onClicked: codigoDeRecuperacao.close()
+                    onClicked: {
+                        if (!codigoDeRecuperacao.opened || !codigoDeRecuperacao.codigoAVista)
+                            return
+                        const r = Api.chamar("codigo_de_recuperacao_anotado")
+                        if (!r.ok) {
+                            janela.avisar("Não foi possível confirmar. Tente de novo.", "erro")
+                            return
+                        }
+                        codigoDeRecuperacao.close()
+                    }
                 }
             }
         }
@@ -974,13 +1076,46 @@ ApplicationWindow {
 
     PrintDoCodigo { id: printDoCodigo }
 
-    function avisar(texto, tipo) {
+    // `opcoes` (só o abismo as usa): o botão do aviso e o assunto dele; veja FilaDoAbismo.mostrar.
+    function avisar(texto, tipo, opcoes) {
         // I6: a repetição devolveu "ok" sem gravar de novo (a operação já estava feita).
         if (tipo === "ok" && Api.repetidaAgora) {
             Api.repetidaAgora = false
             texto = "Já estava feito. " + texto
         }
-        aviso.mostrar(texto, tipo)
+        if (abismoServe || filaDoAbismo.total > 0)
+            filaDoAbismo.mostrar(texto, tipo, opcoes)
+        else
+            aviso.mostrar(texto, tipo)
+    }
+
+    // O que o aviso dizia já se resolveu por outro caminho: ele sai, sem ninguém o dispensar.
+    function retirarAviso(assunto) { filaDoAbismo.retirar(assunto) }
+
+    // O botão de um aviso vai levar a outra tela. Ela abriria atrás da janelinha aberta: antes, a janelinha guarda o que a
+    // pessoa fez e fecha (Painel.darLugar). A que pergunta algo, ou não tem como guardar, fica, e ninguém sai do lugar.
+    readonly property bool podeAnotarJanelinhas: janelinhasAbertas.some(p => p?.guardaDoPainel?.comando)
+            && janelinhasAbertas.every(p => p && (p.soInforma || p.guardaDoPainel?.comando))
+    function janelinhasDaoLugar() {
+        if (podeAnotarJanelinhas) {
+            if (!guardarJanelinhas())
+                return false
+            for (const p of janelinhasAbertas.slice().reverse())
+                p.close()
+            return true
+        }
+        const abertas = janelinhasAbertas.filter(janelinhaViva).reverse()
+        if (abertas.some(p => typeof p.darLugar !== "function")) {
+            avisar("Primeiro feche a janelinha que está aberta.", "info", { assunto: "janelinha_aberta", lugar: "" })
+            return false
+        }
+        if (!abertas.every(p => p.darLugar())) {
+            avisar("Não foi possível guardar o que você fez aqui. Continue por aqui ou tente de novo.", "erro")
+            return false
+        }
+        for (const p of abertas)
+            p.close()
+        return true
     }
 
     // Celular: a câmera lê um código de barras e devolve o texto.
@@ -1001,11 +1136,12 @@ ApplicationWindow {
         dialogo.perguntar(titulo, mensagem, textoBotao, funcao, tipo, enterConfirma)
     }
     // 016 T038 (contrato §6): a pergunta com um segundo botão que só fecha ("Manter" no "Desfazer este lote?").
-    function confirmarComManter(titulo, mensagem, textoBotao, funcao, tipo, textoManter) {
+    function confirmarComManter(titulo, mensagem, textoBotao, funcao, tipo, textoManter, aoManter) {
         dialogo.prepararPergunta(titulo, mensagem, textoBotao, funcao, tipo, false)
         dialogo.textoOutro = textoManter || "Manter"
-        dialogo.aoOutro = () => {}
-        dialogo.open()
+        dialogo.aoOutro = aoManter || (() => {})
+        dialogo.aoDesistir = aoManter || null
+        dialogo.mostrarPergunta()
     }
 
     // 016 T024 (D31): a pergunta com um segundo caminho principal (o Print na nuvem: "Escolher outro lugar"). O botão
@@ -1016,7 +1152,7 @@ ApplicationWindow {
         dialogo.textoOutro = textoOutro
         dialogo.aoOutro = aoOutro
         dialogo.aoDesistir = aoDesistir || null
-        dialogo.open()
+        dialogo.mostrarPergunta()
     }
 
     // T081 F2 (dono, 09/12): a janelinha de descartar oferece também "Anotar", que guarda o preenchimento nos
@@ -1055,8 +1191,8 @@ ApplicationWindow {
                 janelinha.close()
         }
         dialogo.perguntarComAnotar(titulo, mensagem, () => {
-            if (aoDescartar)
-                aoDescartar()
+            if (aoDescartar && aoDescartar() === false)
+                return
             fechar()
         }, () => {
             if (anotar()) {
@@ -1122,18 +1258,27 @@ ApplicationWindow {
     //
     // Cada requisito diz onde se resolve (a tela, a parte dela e os campos).
     readonly property var requisitos: ({
+        "modo.seguro": {
+            tela: "TelaConfiguracoes", propriedades: { secao: "backup" }, campos: ["restaurar"],
+            mesmaTela: true, titulo: "Modo seguro", texto: "Escolha um backup para restaurar."
+        },
         "loja.cnpj": {
             tela: "TelaConfiguracoes", propriedades: { secao: "loja" }, campos: ["cnpj"],
-            nome: "o CNPJ da loja",
             titulo: "Falta o CNPJ da loja",
-            texto: "Preencha o CNPJ e salve (F2). Depois o Rustinho volta para %1 e você continua de onde parou."
+            texto: "Digite o CNPJ e toque em Salvar (F2). Depois o Rustinho volta para %1."
         },
         "loja.uf_cnpj": {
             tela: "TelaConfiguracoes", propriedades: { secao: "loja" }, campos: ["uf_cnpj"],
             mesmaTela: true,
-            nome: "o estado (UF) e o CNPJ da loja",
-            titulo: "Para continuar, informe a UF e o CNPJ da loja",
-            texto: "Escolha o estado, preencha o CNPJ e salve (F2). Depois o Rustinho volta para %1 e você continua de onde parou."
+            titulo: "Faltam o estado e o CNPJ da loja",
+            texto: "Escolha o estado, digite o CNPJ e toque em Salvar (F2). Depois o Rustinho volta para %1.",
+            // Quando só um dos dois falta.
+            falta: {
+                uf: { titulo: "Falta o estado da loja", salvo: "Estado da loja salvo.",
+                      texto: "Escolha o estado e toque em Salvar (F2). Depois o Rustinho volta para %1." },
+                cnpj: { titulo: "Falta o CNPJ da loja", salvo: "CNPJ da loja salvo.",
+                        texto: "Digite o CNPJ e toque em Salvar (F2). Depois o Rustinho volta para %1." }
+            }
         },
         // Caso 6 (0.9.18): rascunho de OS novo bloqueado por um caixa sem
         // versão confirmada. Só a pedido (botão "Ver caixas" na saída da OS);
@@ -1141,42 +1286,39 @@ ApplicationWindow {
         // rascunho não é salvo sozinho na volta.
         "caixas.rascunho": {
             tela: "TelaConfiguracoes", propriedades: { secao: "caixas" }, campos: ["caixa_bloqueando"],
-            nome: "a confirmação de versão de todos os caixas",
-            titulo: "Rascunho de OS bloqueado por um caixa desatualizado",
-            texto: "Atualize o Rustinho no caixa destacado e deixe trocar dados, ou retire-o da loja (decisão do gerente). Quando nenhum caixa bloquear, o Rustinho volta para %1 e você salva o rascunho."
+            titulo: "Atualize o Rustinho para guardar o rascunho da ordem de serviço",
+            texto: "Atualize o Rustinho no caixa aceso. Se ele saiu de uso, peça ao gerente que o retire da loja. Depois o Rustinho volta para %1."
         },
         // Caso 7 (dev3.3): operação com dinheiro de um registro
         // comprovadamente inconsistente. O id traz o registro exato
-        // ("caixas.referencia|<tabela>|<chave>"); a linha dele fica destacada.
+        // ("caixas.referencia|<tabela>|<chave>"); a linha dele fica acesa.
         // Só a pedido ("Ver o registro"); a decisão é do gerente (aceitar como
         // está ou restaurar o backup do caixa de origem). Na volta, a operação
         // NÃO é refeita: a janelinha dela reabre como estava.
         "caixas.referencia": {
             tela: "TelaConfiguracoes", propriedades: { secao: "caixas" }, campos: ["referencia"],
-            nome: "a decisão do gerente sobre o registro inconsistente",
-            titulo: "Registro inconsistente: o dinheiro dele está bloqueado",
-            texto: "O registro destacado precisa de uma decisão do gerente: aceitar como está ou restaurar o backup do caixa de origem. Depois o Rustinho volta para %1 e você conclui a operação."
+            titulo: "Este registro não confere entre os caixas",
+            texto: "O gerente decide aqui. Depois o Rustinho volta para %1."
         },
         // 016 T086 (dono, 10/12): sem o botão "Caixa" na venda, o "Receber" com o caixa fechado leva ao Caixa
         // (Abrir o caixa); aberto, o Rustinho volta à venda e o recebimento abre com o carrinho como estava.
         "caixa.aberto": {
             tela: "TelaCaixa", propriedades: {}, campos: ["troco"],
-            nome: "abrir o caixa",
             titulo: "Abra o caixa para receber",
-            texto: "Conte o troco da gaveta e toque em Abrir caixa. Depois o Rustinho volta para %1 e você continua o recebimento."
+            texto: "Conte o troco da gaveta e toque em Abrir caixa. Depois o Rustinho volta para %1."
         },
-        // 016 T038 (R1.10, T-12): os itens de XML que esperam o gerente (disputa de código entre caixas) se resolvem
+        // 016 T038 (R1.10, T-12): os itens de XML com disputa de código entre caixas se resolvem
         // em Diferenças entre caixas; quando não sobra nenhum, o Rustinho volta ao assistente.
         "pecas.disputa": {
-            tela: "TelaConfiguracoes", propriedades: { secao: "duplicatas" }, campos: ["disputa"],
-            nome: "a escolha do gerente nas Diferenças entre caixas",
-            titulo: "Itens de XML esperando o gerente",
+            tela: "TelaDuplicatas", propriedades: {}, campos: ["disputa"],
+            titulo: "Itens de XML para conferir",
             texto: "Escolha a peça de cada item em Diferenças entre caixas. Depois o Rustinho volta para %1."
         }
     })
     property var guiaAtiva: null
-    // BUG-20261118-FXVT: tela dona da faixa de retorno da guia (quando ela sai da pilha, a faixa sai junto).
-    property var origemDaFaixa: null
+    // O fim da guia, na tela em que ela começou: { tela, botao, texto }. Com um botão a tocar, a frase e a luz nele ficam até o
+    // toque; sem botão, só a frase, que passa sozinha. Fora dessa tela, nada disso aparece (BUG-20261118-FXVT).
+    property var fimDaGuia: null
     // NCG-1 / NCG-2 (0.9.19-dev.1): validação progressiva guiada no mesmo formulário.
     // { tela, obterPendencias, satisfeito, ultimoCampo }
     property var validacaoAtiva: null
@@ -1193,14 +1335,14 @@ ApplicationWindow {
     function rolarAteIndice(lista, indice, modo, aoTerminar) {
         movimento.rolarAteIndice(lista, indice, modo, aoTerminar)
     }
-    function cancelarMovimento() { movimento.cancelar(false) }
 
     // Chamada pela tela de origem com a resposta recusada do núcleo. Devolve
     // true se a guia começou (ou já estava em andamento): a tela não precisa
     // fazer mais nada além de guardar o próprio estado.
     // textoSatisfeito (B-2 da revisão): a mensagem da volta quando não há operação a concluir (a guia veio de
     // uma notificação do Início).
-    function guiar(campo, motivo, aoVoltar, textoSatisfeito) {
+    // fim: função que diz, já com a tela de volta, qual botão falta tocar; `null`, nenhum; `false`, a volta não diz nada.
+    function guiar(campo, motivo, aoVoltar, textoSatisfeito, fim) {
         if (typeof campo !== "string" || campo.indexOf("requisito:") !== 0)
             return false
         const id = campo.slice("requisito:".length)
@@ -1210,16 +1352,24 @@ ApplicationWindow {
         const req = requisitos[partes[0]]
         if (!req)
             return false
+        if (estado.modoSeguro && id !== "modo.seguro") {
+            const aviso = telaPartida?.presas()[0]
+            if (aviso)
+                ++aviso.vezes
+            return false
+        }
         if (guiaAtiva)
             return true
         encerrarValidacaoProgressiva()
-        origemDaFaixa = null
+        acabarFimDaGuia()
         const origem = pilha.currentItem
         const mesmaTela = req.mesmaTela === true && origem
                           && typeof origem.iniciarGuiaNaMesmaTela === "function"
         const g = {
             id: id, requisito: req, origem: origem, motivo: motivo || "", aoVoltar: aoVoltar,
-            textoSatisfeito: textoSatisfeito || "",
+            textoSatisfeito: textoSatisfeito || "", fim: fim,
+            // Onde a pessoa estava escrevendo, para o cursor voltar; e se a tela já mudou.
+            cursor: lerCursor(), comecou: false,
             alvo: partes.length > 2 ? { tabela: partes[1], chave: partes.slice(2).join("|") } : null,
             mesmaTela: !!mesmaTela,
             // Para a orientação ("Depois o Rustinho volta para Compras"): toda
@@ -1227,13 +1377,104 @@ ApplicationWindow {
             origemNome: (origem && origem.nomeNaNavegacao) ? origem.nomeNaNavegacao : "a tela de antes"
         }
         guiaAtiva = g
-        // NCG-2: enquanto a pendência existir, a orientação permanece visível (persistente).
-        guia.mostrar("pendente", req.titulo, req.texto.arg(g.origemNome), false, true)
-        if (mesmaTela)
-            origem.iniciarGuiaNaMesmaTela(g)
-        else
-            abrir(req.tela, Object.assign({}, req.propriedades, { guia: g }))
+        if (!pedirAli(g))
+            levarNaGuia(g)
         return true
+    }
+    // A frase primeiro. A tela só muda com o vão parado (e sem janelinha na frente).
+    function levarNaGuia(g) {
+        guiaOrientar("")
+        quandoOVaoParar(() => comecarGuia(g))
+    }
+    // Dono, 29/12/2026: faltando um dado só, ele é pedido no próprio vão, e ninguém sai da tela. O que não cabe num campo, dois
+    // dados ou a mesma tela continuam na guia que leva até lá.
+    function pedirAli(g) {
+        const aqui = folhaDoVao && !g.mesmaTela
+        if (estado.modoSeguro || (!aqui && !g.requisito.falta))
+            return false
+        const r = Api.chamar("requisito_conferir", { id: g.id })
+        if (aqui && r.ok && r.dados.satisfeito) {
+            concluirGuia(true)
+            return true
+        }
+        const faltam = r.ok && r.dados.faltam || []
+        if (faltam.length !== 1 || !resolverAli.sabe(faltam[0]))
+            return false
+        g.soFalta = g.requisito.falta ? g.requisito.falta[faltam[0]] : null
+        if (g.soFalta && g.textoSatisfeito !== "")
+            g.textoSatisfeito = g.soFalta.salvo
+        if (!aqui)
+            return false
+        g.falta = faltam[0]
+        g.pedeGerente = r.dados.pedeGerente
+        abrirPedidoDaGuia(g, "")
+        return true
+    }
+    // Depois de quem chamou acabar: a janelinha dele (Trazer cadastros) ainda vai fechar, e o pedido toma o lugar dela no mesmo
+    // vão. Sem ela, a tela se arruma primeiro (a linha dos arquivos que esperam acabou de entrar): o vão não parte um campo.
+    Timer {
+        id: telaArrumada
+        interval: 35
+        property var abrir: null
+        onTriggered: abrir()
+    }
+    function abrirPedidoDaGuia(g, escrito) {
+        const abrir = () => {
+            if (guiaAtiva !== g)
+                return
+            if (pilha.currentItem !== g.origem) {
+                abandonarGuia(g)
+                return
+            }
+            // A resposta só chega com o pedido fechado: o que a origem abrir em seguida (o recebimento) não disputa com ele.
+            resolverAli.pedir(g.id, g.falta, g.pedeGerente, g.motivo, escrito, (como, digitado) => {
+                if (guiaAtiva !== g)
+                    return
+                // O pedido já saiu e a próxima janela ainda não abriu. Um segundo clique
+                // em "Abrir caixa" cairia no botão que apareceu embaixo, no Vender.
+                if (como === "resolvido")
+                    cliqueDescartado.restart()
+                if (como === "desistiu") {
+                    concluirGuia(false)
+                } else if (como === "tela" || !concluirGuia(true)) {
+                    g.levar = digitado
+                    levarNaGuia(g)
+                }
+            })
+        }
+        telaArrumada.abrir = abrir
+        Qt.callLater(() => {
+            if (partida.item && partida.item.comFolha)
+                abrir()
+            else
+                telaArrumada.restart()
+        })
+    }
+    function comecarGuia(g) {
+        if (guiaAtiva !== g)
+            return
+        if (pilha.currentItem !== g.origem) {
+            abandonarGuia(g)
+            return
+        }
+        g.comecou = true
+        if (g.mesmaTela) {
+            g.origem.iniciarGuiaNaMesmaTela(g)
+            return
+        }
+        abrir(g.requisito.tela, Object.assign({}, g.requisito.propriedades, { guia: g }), () => {
+            // A senha foi cancelada antes de haver uma tela de destino para cuidar da volta.
+            if (guiaAtiva !== g || pilha.currentItem !== g.origem)
+                return
+            if (g.levar === undefined) {
+                concluirGuia(false)
+                return
+            }
+            // Ela veio do pedido no vão: volta a ele, com o que já estava escrito.
+            g.comecou = false
+            guia.encerrar()
+            abrirPedidoDaGuia(g, g.levar)
+        })
     }
     // A tela de destino mostra qual campo destacar (e a rolagem dele).
     // MG-15: `aoChegar` é chamado somente depois que a rolagem concluir e o destaque aparecer.
@@ -1266,6 +1507,7 @@ ApplicationWindow {
     function destacarAlvo(item, rolagem, aoChegar) {
         if (guiaAtiva || validacaoAtiva || !item)
             return
+        acabarFimDaGuia()
         fimDoDestaque.restart()
         guia.destacar(item, rolagem, true, () => {
             if (!guiaAtiva && !validacaoAtiva)
@@ -1277,13 +1519,16 @@ ApplicationWindow {
     Timer {
         id: fimDoDestaque
         interval: 6000
-        onTriggered: if (!janela.guiaAtiva && !janela.validacaoAtiva) guia.semDestaque()
+        onTriggered: if (!janela.guiaAtiva && !janela.validacaoAtiva && !janela.fimDaGuia) guia.semDestaque()
     }
-    // O destino muda a orientação (vazio = a de sempre do requisito).
-    function guiaOrientar(texto) {
-        if (guiaAtiva)
-            guia.mostrar("pendente", guiaAtiva.requisito.titulo,
-                         texto || guiaAtiva.requisito.texto.arg(guiaAtiva.origemNome), false, true)
+    // O destino muda a orientação (vazio = a de sempre do requisito). `titulo`, quando ele diz em que passo a pessoa está.
+    function guiaOrientar(texto, titulo) {
+        if (!guiaAtiva)
+            return
+        const frase = guiaAtiva.soFalta || guiaAtiva.requisito, deSempre = frase.texto
+        // NCG-2: enquanto a pendência existir, a orientação permanece visível (persistente).
+        guia.mostrar("pendente", titulo || frase.titulo,
+                     texto || (deSempre.includes("%1") ? deSempre.arg(guiaAtiva.origemNome) : deSempre), false, true)
     }
     // O destino tentou salvar e não deu: continua lá, com o que foi digitado.
     function guiaFalhou(mensagem) {
@@ -1292,21 +1537,62 @@ ApplicationWindow {
     }
     function finalizarRetornoGuia(g, satisfeito) {
         // BUG-20261118-SJ7F (lacuna 14, caso 7i) e BUG-20261118-FXVT:
-        // a faixa pertence estritamente à tela de origem; se a sessão caiu ou a
+        // a frase pertence estritamente à tela de origem; se a sessão caiu ou a
         // tela de origem já saiu (ou deixou de ser a atual), nada vai para outra tela.
-        if (janela.voltandoParaEntrada || !(g.origem && pilha.find(item => item === g.origem) !== null)
-                || pilha.currentItem !== g.origem)
+        if (janela.voltandoParaEntrada || pilha.currentItem !== g.origem) {
+            calarGuia()
             return
-        origemDaFaixa = g.origem
+        }
+        // Só depois de `aoVoltar`, que pode mudar os botões à vista. A frase de antes fica até lá, e o vão não fecha no meio.
         if (satisfeito)
-            guia.mostrar("satisfeito", g.textoSatisfeito || "Requisito satisfeito — conclua a operação.", "", false, false)
-        else
-            guia.mostrar("pendente", "A operação ainda não foi concluída",
-                         "Falta " + g.requisito.nome + ". O que você já tinha feito continua lá.", true, false)
+            Qt.callLater(() => dizerOFimDaGuia(g))
+        devolverCursor(g.cursor)
         // No Fiscal embutido, o retorno na mesma tela atualiza os dados sem
         // recarregar a lista de regras de ST que pode ter edições pendentes.
         if (!g.mesmaTela && g.aoVoltar)
             g.aoVoltar(satisfeito)
+    }
+    // A frase da guia que acabou ainda está à vista, e nada novo tomou o lugar dela.
+    function calarGuia() {
+        if (!guiaAtiva && !validacaoAtiva && !fimDaGuia)
+            guia.encerrar()
+    }
+    function dizerOFimDaGuia(g) {
+        if (guiaAtiva || validacaoAtiva || fimDaGuia)
+            return
+        const botao = pilha.currentItem !== g.origem ? false : typeof g.fim === "function" ? g.fim() : null
+        if (botao === false)
+            guia.encerrar()
+        else
+            mostrarFimDaGuia({ tela: g.origem, botao: botaoAVista(botao) ? botao : null,
+                               texto: g.textoSatisfeito || "Pronto. Pode continuar." })
+    }
+    function mostrarFimDaGuia(f) {
+        fimDaGuia = f
+        if (f.botao)
+            apontarBotao(f.botao)
+        else
+            guia.mostrar("satisfeito", f.texto, "", false, false)
+    }
+    // O que faltava foi feito: a frase e a luz levam ao botão que a pessoa ia tocar. Quem toca é ela.
+    function apontarBotao(botao) {
+        guia.mostrar("satisfeito", "Pronto", "Agora toque em " + botao.text + (botao.atalho ? " (" + botao.atalho + ")" : ""), false, true)
+        let rolagem = botao.parent
+        while (rolagem && rolagem.flickableDirection === undefined)
+            rolagem = rolagem.parent
+        guia.destacar(botao, rolagem, true)
+    }
+    function botaoAVista(botao) { return !!botao && botao.visible && botao.enabled && botao.width > 0 }
+    function acabarFimDaGuia(imediato) {
+        if (!fimDaGuia)
+            return
+        fimDaGuia = null
+        guia.encerrar(imediato)
+    }
+    Connections {
+        target: janela.fimDaGuia ? janela.fimDaGuia.botao : null
+        function onClicked() { janela.acabarFimDaGuia() }
+        function onVisibleChanged() { if (!janela.botaoAVista(janela.fimDaGuia?.botao)) janela.acabarFimDaGuia() }
     }
     // O destino salvou (satisfeito = true) ou a pessoa desistiu (false).
     function concluirGuia(satisfeito) {
@@ -1323,22 +1609,28 @@ ApplicationWindow {
             requisitoConfirmado = r.dados
         }
         guiaAtiva = null
-        guia.semDestaque()
-        guia.esconder()
         const naPilha = g.origem && pilha.find(item => item === g.origem) !== null
+        // Desistiu: a frase e a luz somem juntas, e não vem frase depois. Resolveu: a frase espera a de fim.
+        if (satisfeito && naPilha)
+            guia.semDestaque()
+        else
+            guia.encerrar()
         if (!naPilha)
             return true
         if (g.mesmaTela) {
             depoisDaTroca(() => {
                 // O3 (BUG-20261118-FXVT): reconfere a presença da origem na pilha antes de restaurar.
-                if (janela.voltandoParaEntrada || !(g.origem && pilha.find(item => item === g.origem) !== null))
+                if (janela.voltandoParaEntrada || !(g.origem && pilha.find(item => item === g.origem) !== null)) {
+                    calarGuia()
                     return
+                }
                 g.origem.restaurarGuiaNaMesmaTela(requisitoConfirmado)
                 finalizarRetornoGuia(g, satisfeito)
             })
             return true
         }
-        pilha.pop(g.origem)
+        if (pilha.currentItem !== g.origem)
+            pilha.pop(g.origem)
         // Só depois que a tela de origem voltou de vez (ela se atualiza ao
         // ficar ativa; a retomada vem em seguida, sem disputar com isso).
         depoisDaTroca(() => finalizarRetornoGuia(g, satisfeito))
@@ -1347,9 +1639,9 @@ ApplicationWindow {
 
     // ---- NCG-1 e NCG-2 (0.9.19-dev.1): validação progressiva guiada no mesmo formulário ----
     // Conduz o usuário campo a campo pelas pendências detectadas ao tentar salvar;
-    // a notificação é persistente (não some por tempo), avança sozinha quando o
-    // campo é corrigido e muda para "Requisito satisfeito — conclua a operação"
-    // sem nunca gravar automaticamente.
+    // a frase não some por tempo, avança sozinha quando o campo é corrigido e, no
+    // fim, leva a luz ao "Salvar" da ficha (`botaoDeSalvar`), sem nunca gravar
+    // automaticamente.
     function iniciarValidacaoProgressiva(telaOrigem, obterPendencias) {
         debounceValidacao.stop()
         if (guiaAtiva || !telaOrigem || typeof obterPendencias !== "function")
@@ -1359,10 +1651,11 @@ ApplicationWindow {
             encerrarValidacaoProgressiva(telaOrigem)
             return false
         }
-        origemDaFaixa = null
+        acabarFimDaGuia()
         validacaoAtiva = {
             tela: telaOrigem,
             obterPendencias: obterPendencias,
+            total: pendencias.length,
             satisfeito: false,
             ultimoCampo: ""
         }
@@ -1378,10 +1671,11 @@ ApplicationWindow {
             p.preparar()
         if (p.item && p.item.erro !== undefined)
             p.item.erro = p.texto || ""
-        const restantes = pendencias.length > 1
-            ? " (1 de " + pendencias.length + " pendências — corrija e avance para a próxima)"
-            : ""
-        guia.mostrar("pendente", p.titulo || "Corrija o campo destacado", (p.texto || "") + restantes, false, true)
+        // O total é o do começo: "Passo 2 de 3", e não uma conta que muda a cada campo.
+        const total = validacaoAtiva.total = Math.max(validacaoAtiva.total, pendencias.length)
+        const passo = total > 1 ? "Passo " + (total - pendencias.length + 1) + " de " + total : ""
+        guia.mostrar("pendente", [passo, p.titulo].filter(t => !!t).join(". "),
+                     p.texto || (p.titulo ? "" : "Confira o campo aceso."), false, true)
         // T077: todos os campos pendentes à vista ficam acesos juntos (os de outra parte da tela não aparecem e
         // ficam de fora sozinhos); o cursor vai para o primeiro.
         const acesos = pendencias.map(x => x.item).filter(x => !!x)
@@ -1429,13 +1723,18 @@ ApplicationWindow {
             _aplicarEtapaValidacao(pendencias)
             return
         }
-        // Todos os requisitos foram satisfeitos: remove destaque, muda a notificação
-        // persistente e aguarda a confirmação explícita do usuário em Salvar (NCG-1 / NCG-2).
+        // Tudo certo: a luz vai ao Salvar, e quem salva é a pessoa (NCG-1 / NCG-2).
+        if (validacaoAtiva.satisfeito)
+            return
         validacaoAtiva.satisfeito = true
         validacaoAtiva.ultimoCampo = ""
-        guia.semDestaque()
-        guia.mostrar("satisfeito", "Requisito satisfeito — conclua a operação",
-                     "Todos os campos pendentes foram corrigidos. Clique em Salvar (F2) para gravar.", false, true)
+        const salvar = validacaoAtiva.tela.botaoDeSalvar
+        if (botaoAVista(salvar)) {
+            apontarBotao(salvar)
+        } else {
+            guia.semDestaque()
+            guia.mostrar("satisfeito", "Pronto. Pode continuar.", "", false, true)
+        }
     }
 
     function reavaliarValidacaoProgressiva(telaOrigem, imediato) {
@@ -1464,20 +1763,38 @@ ApplicationWindow {
         if (telaOrigem && validacaoAtiva.tela !== telaOrigem)
             return
         validacaoAtiva = null
-        if (!guiaAtiva) {
-            guia.semDestaque()
-            guia.esconder()
+        if (!guiaAtiva)
+            guia.encerrar()
+    }
+
+    // Onde o cursor está, com o que está selecionado, para devolvê-lo na volta. Fora das telas (numa janelinha), vale o último
+    // lugar em que ele esteve numa delas.
+    function lerCursor() {
+        const item = _pertenceATela(activeFocusItem, pilha) ? activeFocusItem : focoDaTela
+        const escrito = item && item.cursorPosition !== undefined
+        return { item: item, lugar: escrito ? item.cursorPosition : -1, de: escrito ? item.selectionStart : -1, ate: escrito ? item.selectionEnd : -1 }
+    }
+    function devolverCursor(c) {
+        try {
+            if (!c.item || !c.item.visible || !_pertenceATela(c.item, pilha.currentItem))
+                return
+            c.item.forceActiveFocus()
+            const fim = typeof c.item.text === "string" ? c.item.text.length : c.lugar
+            if (c.de !== c.ate && typeof c.item.select === "function")
+                c.item.select(Math.min(c.de, fim), Math.min(c.ate, fim))
+            else if (c.lugar >= 0)
+                c.item.cursorPosition = Math.min(c.lugar, fim)
+        } catch (e) {
+            // O controle de antes pode ter sido recriado; a tela segue funcional.
         }
     }
 
     // ---- NCG-3 (0.9.19-dev.1): navegação livre com F11 e retorno exato sem banner ----
-    // 016 T081 ("nada se perde", regra permanente do dono, 09/12): TODO atalho que leva a outra tela passa por aqui
-    // antes de sair. Guarda o preenchimento de todas as telas da pilha, não só a de cima, para que um travamento ou uma
-    // queda de energia não percam nada. O que fica guardado aparece nos Rascunhos como "em andamento".
-    function antesDeSairPorAtalho() {
-        return guardarRascunhosDaPilha()
+    // T081. O F11 chama guardarAntesDeSair para proteger o preenchimento da pilha antes de abrir a busca.
+    function buscarDoPainel() {
+        if (estado.usuario && !espera.visible && podeAnotarJanelinhas)
+            abrirBuscaLivreF11()
     }
-
     function abrirBuscaLivreF11(aceitouPerda) {
         const tela = pilha.currentItem
         if (!tela)
@@ -1487,16 +1804,14 @@ ApplicationWindow {
                                        + "enquanto você busca, e só se perde se o computador desligar antes.",
                                        "Abrir sem guardar", () => janela.abrirBuscaLivreF11(true)))
             return
-        const foco = janela.activeFocusItem
+        if (podeAnotarJanelinhas && !janelinhasDaoLugar())
+            return
         const snap = {
             tela: tela,
-            foco: foco,
-            cursor: foco && foco.cursorPosition !== undefined ? foco.cursorPosition : -1,
-            selStart: foco && foco.selectionStart !== undefined ? foco.selectionStart : -1,
-            selEnd: foco && foco.selectionEnd !== undefined ? foco.selectionEnd : -1,
+            cursor: lerCursor(),
             guiaAtiva: guiaAtiva,
             validacaoAtiva: validacaoAtiva,
-            origemDaFaixa: origemDaFaixa,
+            fimDaGuia: fimDaGuia,
             avisoGuia: guia.temAviso ? {
                 estado: guia.estado,
                 titulo: guia.titulo,
@@ -1504,6 +1819,7 @@ ApplicationWindow {
                 persistente: guia.persistente
             } : null,
             alvoDestaque: guia.alvo,
+            aguardandoChegada: guia.aguardandoChegada || guia.chegadaDiretaPendente,
             pecasDestaque: guia.pecas,
             rolagemDestaque: guia.areaRolagem,
             veuLeve: guia.veuLeve
@@ -1513,9 +1829,8 @@ ApplicationWindow {
         // Suspende visualmente a guia/validação sem cancelá-la nem mostrar banner de origem.
         guiaAtiva = null
         validacaoAtiva = null
-        origemDaFaixa = null
-        guia.semDestaque(true)
-        guia.esconder()
+        fimDaGuia = null
+        guia.encerrar(true)
         abrir("TelaPecas")
     }
 
@@ -1533,27 +1848,34 @@ ApplicationWindow {
                 return
             guiaAtiva = topo.guiaAtiva
             validacaoAtiva = topo.validacaoAtiva
-            origemDaFaixa = topo.origemDaFaixa
+            if (topo.fimDaGuia) {
+                if (!topo.fimDaGuia.botao || botaoAVista(topo.fimDaGuia.botao))
+                    mostrarFimDaGuia(topo.fimDaGuia)
+                devolverCursor(topo.cursor)
+                return
+            }
             if (topo.avisoGuia)
                 guia.mostrar(topo.avisoGuia.estado, topo.avisoGuia.titulo, topo.avisoGuia.texto,
                              !topo.avisoGuia.persistente, topo.avisoGuia.persistente)
-            if (topo.alvoDestaque && topo.alvoDestaque.visible)
-                guia.destacar(topo.alvoDestaque, topo.rolagemDestaque, topo.veuLeve, undefined, topo.pecasDestaque)
-            if (topo.foco && topo.foco.visible) {
-                try {
-                    topo.foco.forceActiveFocus()
-                    if (topo.selStart >= 0 && topo.selEnd >= 0 && topo.selStart !== topo.selEnd
-                            && typeof topo.foco.select === "function") {
-                        const lim = typeof topo.foco.text === "string" ? topo.foco.text.length : topo.selEnd
-                        topo.foco.select(Math.min(topo.selStart, lim), Math.min(topo.selEnd, lim))
-                    } else if (topo.cursor >= 0 && topo.foco.cursorPosition !== undefined) {
-                        const lim = typeof topo.foco.text === "string" ? topo.foco.text.length : topo.cursor
-                        topo.foco.cursorPosition = Math.min(topo.cursor, lim)
-                    }
-                } catch (e) {
-                    // O controle focado antes pode ter sido recriado; a tela segue funcional.
-                }
+            const g = topo.guiaAtiva
+            // A busca veio antes de o vão parar: a guia começa agora.
+            if (g && !g.comecou) {
+                if (g.falta && g.levar === undefined)
+                    abrirPedidoDaGuia(g, "")
+                else
+                    quandoOVaoParar(() => comecarGuia(g))
+                return
             }
+            // Uma chegada pode ter sido interrompida ou a lista pode ter recriado a linha.
+            const retomada = topo.guiaAtiva && typeof topo.tela.retomarDestaqueDaGuia === "function"
+                ? topo.tela.retomarDestaqueDaGuia(topo.guiaAtiva, topo.alvoDestaque, topo.aguardandoChegada) : ""
+            if (retomada === "foco")
+                return
+            // Com a luz, o cursor é o último a chegar, como na ida.
+            if (!retomada && topo.alvoDestaque && topo.alvoDestaque.visible)
+                guia.destacar(topo.alvoDestaque, topo.rolagemDestaque, topo.veuLeve, () => devolverCursor(topo.cursor), topo.pecasDestaque)
+            else
+                devolverCursor(topo.cursor)
         })
     }
     // Roda f quando a pilha terminar a troca de telas em andamento.
@@ -1589,6 +1911,8 @@ ApplicationWindow {
             if (p === pedirGerente) {
                 p.desistiu = null
                 p.depois = null
+            } else if (p === resolverAli) {
+                largarGuia()
             }
             p.cancelarAperto()
             p.close()
@@ -1608,6 +1932,9 @@ ApplicationWindow {
         const queriaFechar = eraAPerguntaDeFechar || fecharDepoisDaPergunta
         perguntaDeFechar = null
         fecharDepoisDaPergunta = false
+        // A pilha antiga ainda está ativa durante o fechamento forçado.
+        perguntaDescartarDesativado.aoTerminar = null
+        perguntaDescartarDesativado.aoFechar = null
         encerrarApertosDaTela()
         dialogo.aoConfirmar = null
         dialogo.aoOutro = null
@@ -1615,18 +1942,22 @@ ApplicationWindow {
         pedirGerente.desistiu = null
         pedirGerente.depois = null
         pedirGerente.close()
-        perguntaDescartarDesativado.aoTerminar = null
+        resolverAli.aoAcabar = null
+        resolverAli.close()
         perguntaDescartarDesativado.close()
         escolhaDoRascunho.aoDesistir = null
         escolhaDoRascunho.close()
+        codigoNovo.close()
         saidas.fechar()
         // Num recado só, com uma pergunta por cima da outra: a fila do aviso guarda só 3.
         const perguntas = semResposta.filter(p => p !== dialogo || !eraAPerguntaDeFechar)
-        const titulos = perguntas.map(p => "\"" + p.titulo + "\"").join(" e em ")
+        const titulos = perguntas.map(p => "“" + (p.tituloDeSaida || p.titulo) + "”").join(" e em ")
         if (titulos !== "") {
             // Com uma operação ainda rodando à parte, pode ser a da janelinha: não se promete o que não se sabe. Com algo
             // gravado numa delas, o recado diz o que vale para todas.
-            recadoDasPerguntas = Sistema.ocupado()
+            // Só ele pede uma conferência, e por isso fica até o clique; os outros dois só contam o que houve.
+            recadoDasPerguntasPede = Sistema.ocupado()
+            recadoDasPerguntas = recadoDasPerguntasPede
                 ? "A tela mudou com o Rustinho ainda trabalhando em " + titulos + ". Confira se foi feito antes de repetir."
                 : perguntas.some(p => p.feitoNela)
                   ? "A tela mudou antes de você terminar em " + titulos + ". Nada foi feito além do que você já tinha confirmado."
@@ -1637,7 +1968,12 @@ ApplicationWindow {
         if (queriaFechar)
             Qt.callLater(() => Qt.callLater(() => janela.fecharDepoisDoAviso()))
         // N-1 da re-revisão: as janelinhas das telas que saem não voltam (a pilha inteira vai ser trocada).
-        janelinhasAbertas = []
+        for (const p of janelinhasAbertas.slice()) {
+            if (p && p.visible && p.guardaDoPainel)
+                p.close()
+        }
+        // A que pertence à janela e continua aberta (o código de recuperação) ainda precisa do lugar dela no vão.
+        janelinhasAbertas = janelinhasAbertas.filter(janelinhaViva)
         janelinhasFechando = []
     }
     // As janelinhas abertas que perguntam algo (Painel sem `soInforma`), na ordem em que abriram. Aberta, ainda não teve
@@ -1650,9 +1986,10 @@ ApplicationWindow {
         return p === dialogo && perguntaDeFechar !== null && dialogo.aoConfirmar === perguntaDeFechar
     }
     property string recadoDasPerguntas: ""
+    property bool recadoDasPerguntasPede: false
     function dizerRecadoDasPerguntas() {
         if (recadoDasPerguntas !== "")
-            avisar(recadoDasPerguntas, "info")
+            avisar(recadoDasPerguntas, recadoDasPerguntasPede ? "acao" : "info")
         recadoDasPerguntas = ""
     }
     // A tela de destino saiu por outro caminho (Início, trocar de usuário):
@@ -1661,8 +1998,8 @@ ApplicationWindow {
         if (!guiaAtiva || guiaAtiva !== g)
             return
         guiaAtiva = null
-        guia.semDestaque()
-        guia.esconder()
+        resolverAli.aoAcabar = null
+        guia.encerrar()
     }
 
     // Caso 7 da navegação contextual (dev3.3): a operação com dinheiro foi
@@ -1690,7 +2027,7 @@ ApplicationWindow {
             motivo = (fim >= 0 ? r.erro.slice(0, fim + 1) : r.erro) + " "
         }
         dialogo.perguntar("Registro inconsistente",
-                          motivo + "A operação não foi feita. O gerente decide em Simultaneidade › Caixas, com o registro destacado; depois você volta e conclui.",
+                          motivo + "A operação não foi feita. O gerente decide em Simultaneidade › Caixas, com o registro aceso; depois você volta e conclui.",
                           "Ver o registro", () => {
             // A-1 da revisão: fecha a cadeia inteira de janelinhas abertas (a ficha e a pergunta), guardando o que
             // foi digitado, e reabre na mesma ordem na volta. O fechamento por causa da guia não dispara a ação de
@@ -1777,27 +2114,43 @@ ApplicationWindow {
         }
     }
 
-    // Caso 8 da navegação contextual (0.9.18): a faixa do modo seguro leva a
-    // Configurações › Simultaneidade › Backup. Só navega: escolher o backup,
-    // confirmar e digitar a senha do gerente continuam lá, como sempre; nada
-    // é restaurado nem apagado por aqui. Com Configurações já aberta (sem
-    // guia em andamento), só troca a parte dela, sem empilhar outra.
-    function irParaBackup() {
-        const atual = pilha.currentItem
-        if (atual && typeof atual.mostrarBackup === "function" && !atual.guia) {
-            atual.mostrarBackup()
+    // A restauração encerra a sessão, mas a gravação só volta depois de reabrir e conferir o banco.
+    property bool backupRestaurado: false
+    function pedirReabertura() { backupRestaurado = true }
+    function guiarModoSeguro() {
+        if (backupRestaurado) {
+            close()
             return
         }
-        abrir("TelaConfiguracoes", { secao: "backup" })
+        if (!estado.usuario || !estado.modoSeguro || guiaAtiva)
+            return
+        const origem = pilha.currentItem, pessoa = estado.usuario.id
+        // Uma senha para as três consultas. A confirmação e a gravação continuam por conta do Backup.
+        comGerenteVarias(["configuracoes", "backup", "simultaneidade"], "Simultaneidade", () => {
+            if (pilha.currentItem === origem && estado.usuario?.id === pessoa && estado.modoSeguro && !backupRestaurado)
+                guiar("requisito:modo.seguro")
+        })
     }
 
-    // A3 (0.9.15): banco com defeito de integridade — modo seguro. A faixa
-    // fica sempre à vista, em todas as telas; o núcleo recusa toda gravação.
+    // A3 (0.9.15): banco com defeito de integridade — modo seguro. Enquanto durar, o núcleo recusa toda gravação, e isso é
+    // dito em todas as telas. 023 (dono, 29/12/2026): no abismo, embaixo dos avisos, numa pílula presa que só sai com o defeito.
+    // Sozinha, o vão fica encostado no pé da janela (`noPe`), sem tela embaixo.
+    readonly property bool modoSeguroNoAbismo: !!estado.modoSeguro && abismoServe
+    readonly property bool guiaDoSeguro: guiaAtiva?.id === "modo.seguro"
+    readonly property string fraseDoModoSeguro: backupRestaurado
+        ? "O backup foi restaurado. Feche e abra o Rustinho para voltar a usar este caixa."
+        : guiaDoSeguro && guia.frase ? guia.frase
+        : "O banco de dados deste caixa tem um problema. O Rustinho bloqueou a gravação. "
+          + (estado.usuario?.gerente ? "Restaure um backup bom ou chame o suporte." : "Chame o gerente para restaurar um backup bom.")
+    readonly property string botaoDoSeguro: backupRestaurado ? "Fechar o Rustinho"
+                                            : estado.usuario && !guiaDoSeguro ? "Restaurar um backup" : ""
+
+    // A reserva, para quando o abismo não tem como abrir (veja `abismoServe`).
     // 016 T052 (R4.6, R4.7; D44, Decisão 4b): no cartão rosa das notificações, com o título "Atenção". Não minimiza,
     // não some com o toque e não se arrasta. O botão entra no Tab; com o foco nele, o Esc continua voltando.
     Item {
         id: faixaModoSeguro
-        visible: !!janela.estado.modoSeguro
+        visible: !!janela.estado.modoSeguro && !janela.abismoServe
         anchors { left: parent.left; right: parent.right; top: parent.top }
         height: visible ? cartaoModoSeguro.implicitHeight + 16 : 0
         z: 1500
@@ -1811,18 +2164,18 @@ ApplicationWindow {
             anchors { left: parent.left; right: parent.right; top: parent.top; margins: 8 }
             height: implicitHeight
             titulo: "Atenção"
-            texto: "Modo seguro: o banco de dados deste caixa tem defeito e nada é gravado (vendas, recebimentos, estoque, caixa, troca de dados). Não continue a operar: restaure um backup bom em Configurações › Backup ou chame o suporte."
-            // Só com alguém dentro (na tela de entrada não há o que abrir).
+            texto: janela.backupRestaurado ? janela.fraseDoModoSeguro
+                   : "Modo seguro. " + janela.fraseDoModoSeguro + " Vá a Configurações › Simultaneidade › Backup."
             BotaoCartao {
                 objectName: "botaoRestaurarBackupModoSeguro"
-                visible: !!janela.estado.usuario
-                text: "Restaurar um backup"
+                visible: text !== ""
+                text: janela.botaoDoSeguro
                 // Revisão 26 (achado 3): a faixa fica fora da pilha. Depois de acionado (clique ou Enter), o teclado
                 // volta para as telas: o Esc continua voltando, o Enter não repete a ida e a tela nova recebe o
                 // teclado. (Um focusPolicy só de Tab não mudava nada que se visse: a sabotagem M-101 sobreviveu.)
                 onClicked: {
                     pilha.forceActiveFocus()
-                    janela.irParaBackup()
+                    janela.guiarModoSeguro()
                 }
             }
         }
@@ -1862,10 +2215,22 @@ ApplicationWindow {
             NumberAnimation { property: "opacity"; from: 1; to: 0; duration: Tema.duracaoEsmaecer(100) }
         }
 
-        // Esc volta, pelo mesmo caminho da seta (cada tela pode decidir
-        // antes, com a função aoEsc).
+        // O Esc faz o mesmo que a seta à vista (dono, 07/11/2026): a do vão, quando há algo fixo nele; senão, a da tela, que
+        // pode decidir antes com a função aoEsc. Um aviso não tem seta, e por isso não segura o Esc de quem quer sair da
+        // tela. No Início não há para onde voltar: ali o Esc cuida dos avisos.
         Keys.onEscapePressed: (evento) => {
-            janela.retornar(false)
+            const tela = pilha.currentItem
+            const semSeta = pilha.depth === 1 && !(tela && typeof tela.aoEsc === "function")
+            const noVao = janela.abismoServe && partida.item.aberto && !janela.temJanelinhaAberta
+            if (noVao && janela.temFixo && (guia.frase !== "" || pilha.depth > 1)) {
+                if (!evento.isAutoRepeat)
+                    janela.setaDoVao()
+            } else if (noVao && semSeta) {
+                if (!evento.isAutoRepeat)
+                    partida.item.escapar()
+            } else {
+                janela.retornar(false)
+            }
             evento.accepted = true
         }
         // Android: o "voltar" do celular faz o mesmo que o Esc. Na primeira
@@ -2254,7 +2619,7 @@ ApplicationWindow {
     property bool fecharAoAbrir: false
     // O pedido de fechar refeito na tela nova espera a pessoa ler o aviso que passa sozinho ("Backup restaurado…").
     property bool fecharQuandoOAvisoPassar: false
-    readonly property bool avisoPassando: aviso.ativo && aviso.tipo !== "erro"
+    readonly property bool avisoPassando: (aviso.ativo && !aviso.fica) || filaDoAbismo.passageiros > 0
     onAvisoPassandoChanged: if (fecharQuandoOAvisoPassar) fecharDepoisDoAviso()
     function fecharDepoisDoAviso() {
         fecharQuandoOAvisoPassar = avisoPassando
@@ -2278,7 +2643,7 @@ ApplicationWindow {
         esperaFechar.start()
     }
 
-    function tentarFecharJanela(fechar) {
+    function tentarFecharJanela(fechar, avisouDoCodigo) {
         // 010 (T024b, AQ-14): o "Fechar o Rustinho" da tela de erro fecha na hora, sem backup nem comando (não há
         // serviço aberto). A marca só vale com a tela de erro: com o Rustinho aberto, o fechamento de sempre.
         if (janela.fecharSemBackup && janela.erroGeral !== "") return true
@@ -2295,23 +2660,27 @@ ApplicationWindow {
             return false
         }
         // Revisão 34, B-28: o código de recuperação ainda na tela não se perde sem aviso (ele não aparece outra vez).
-        if (codigoDeRecuperacao.opened && !podeFechar) {
+        if (codigoDeRecuperacao.visible && !podeFechar && avisouDoCodigo !== true) {
             if (fechar)
                 fechar.accepted = false
             confirmar("Você anotou o código de recuperação?",
                       "Ele não aparece outra vez. Se fechar agora sem anotar, ele se perde.",
-                      "Fechar mesmo assim", () => {
-                          // T022: limpos já aqui (a janela fecha logo em seguida) e de novo no onClosed do Painel.
-                          codigoDeRecuperacao.codigo = ""
-                          codigoDeRecuperacao.matriz = []
-                          codigoDeRecuperacao.close()
-                          janela.close()
-                      }, "perigo")
+                      "Fechar mesmo assim", () => janela.tentarFecharJanela(null, true), "perigo")
             perguntaDeFechar = dialogo.aoConfirmar
             return false
         }
-        if (podeFechar || estado.primeiraVez)
+        // Ainda é possível desistir na conferência dos rascunhos ou na falha do backup.
+        // O núcleo entrega o código uma vez só. Limpar apenas quando a janela de fato vai fechar.
+        if (podeFechar || estado.primeiraVez) {
+            if (codigoDeRecuperacao.visible) {
+                codigoDeRecuperacao.codigo = ""
+                codigoDeRecuperacao.matriz = []
+                codigoDeRecuperacao.close()
+            }
+            if (avisouDoCodigo === true)
+                fecharSemLojaAberta()
             return true
+        }
         if (fechar)
             fechar.accepted = false
         const aceitouPerda = perdaAceitaAoFechar
@@ -2372,7 +2741,21 @@ ApplicationWindow {
         id: esperaFechar
         interval: 150
         onTriggered: {
-            Api.chamar("backup_ao_fechar")
+            const r = Api.chamar("backup_ao_fechar")
+            if (!r.ok) {
+                fechando.visible = false
+                const motivo = Sistema.ocupado() ? "Ainda há uma operação em andamento. Aguarde e tente de novo." : r.erro || ""
+                janela.confirmarComOutro("A cópia de segurança não foi feita",
+                    (motivo + " O que você já salvou continua neste computador.").trim(),
+                    "Fechar sem cópia", () => {
+                        if (janela.estado.usuario?.id && !Sistema.ocupado())
+                            Api.chamar("sair")
+                        janela.podeFechar = true
+                        janela.close()
+                    },
+                    "Tentar de novo", () => janela.fecharComBackup(false))
+                return
+            }
             janela.podeFechar = true
             janela.close()
         }
@@ -2388,6 +2771,9 @@ ApplicationWindow {
         Text {
             anchors.centerIn: parent
             text: "Guardando o backup antes de fechar…"
+            width: parent.width - 32
+            wrapMode: Text.WordWrap
+            horizontalAlignment: Text.AlignHCenter
             color: Tema.tinta
             font.family: Tema.titulo
             font.weight: Font.Bold
@@ -2438,8 +2824,10 @@ ApplicationWindow {
     }
     // O despejo diz onde a pessoa vê cada coisa. Só muda alguma conta com o abismo carregado: com ele aberto, o que fica
     // embaixo do corte aparece mais baixo do que está por dentro, e o que o corte atravessa aparece mais alto.
+    // Com uma janelinha no vão, só o que é da tela muda de lugar: `lendoATela` diz que é dela que se fala.
+    property bool lendoATela: false
     function yVisto(y, depois) {
-        return partida.item ? partida.item.visto(y, depois) : y
+        return partida.item ? partida.item.visto(y, depois, lendoATela) : y
     }
     function alturaVista(y, altura) {
         return partida.item ? yVisto(y + altura, true) - yVisto(y) : altura
@@ -2448,7 +2836,7 @@ ApplicationWindow {
         const linhas = []
         // 016 T052: as linhas ACESSIVEL das faixas vão para o fim, depois de todos os textos: elas repetem o título, e
         // os roteiros que procuram um texto pelo começo da lista acham primeiro o texto da tela, não esta linha.
-        if (modoK2) eventoK2("leitura")
+        // @prova leitura
         const acessiveis = []
         function andar(item) {
             if (!item || !item.visible || item.opacity === 0)
@@ -2464,6 +2852,10 @@ ApplicationWindow {
                 const visto = janela.emSegredo(item) ? janela.mascarar(t) : t
                 linhas.push(Math.round(p.x) + "\t" + Math.round(janela.yVisto(p.y)) + "\t"
                             + visto.replace(/\s+/g, " ").trim())
+                // No roteiro de teclado, identificar o rótulo do Campo com foco só pela posição.
+                if (janela.activeFocusItem && item.parent && item.parent.entrada === janela.activeFocusItem
+                        && item !== janela.activeFocusItem && item.parent.rotulo === t)
+                    linhas.push(Math.round(p.x) + "\t" + Math.round(janela.yVisto(p.y)) + "\tTESTE_ROTULO_COM_FOCO")
                 // 016 T011 (rod16b): um texto que um pai com recorte (clip) esconde inteiro, como o item que a lista
                 // deixa pronto abaixo da parte à vista. A linha do texto continua igual; esta só diz que ele não aparece.
                 for (let a = item.parent; a; a = a.parent) {
@@ -2478,7 +2870,7 @@ ApplicationWindow {
             }
             // Itens com nome (a seta de retorno, a busca da Início): onde estão
             // e o tamanho, para os testes conferirem o lugar (0.9.18).
-            if (modoK2 && typeof item.instalarK2 === "function") ligarK2(item)
+            // @prova item
             if (item.objectName !== "") {
                 const q = item.mapToItem(null, 0, 0)
                 const meioVisto = Math.round(janela.yVisto(q.y + item.height / 2))
@@ -2519,6 +2911,23 @@ ApplicationWindow {
                     linhas.push("0\t0\tICONE:" + item.objectName + ":" + String(item.nome !== undefined ? item.nome : item.source)
                                 + "|" + (item.cor !== undefined ? String(item.cor) : "") + "|" + Math.round(item.width) + "|"
                                 + Math.round(item.height))
+                // T-30/31. Medir o quadro e a última linha reais, mesmo sem nome no delegado.
+                if (item instanceof ListView) {
+                    const registrar = (tipo, alvo) => {
+                        const p = alvo.mapToItem(null, 0, 0)
+                        linhas.push("0\t0\tTESTE_" + tipo + ":" + item.objectName + ":"
+                                    + [p.x, janela.yVisto(p.y), alvo.width, janela.alturaVista(p.y, alvo.height)].map(Math.round).join(","))
+                    }
+                    const ultima = item.count ? item.itemAtIndex(item.count - 1) : null
+                    if (ultima && ultima.visible)
+                        registrar("ULTIMA", ultima)
+                    for (let pai = item.parent; pai; pai = pai.parent) {
+                        if (pai instanceof QuadroDaLoja || pai instanceof SuperficieCartao) {
+                            registrar(pai instanceof QuadroDaLoja && pai.compacto ? "COMPACTO" : "QUADRO", pai)
+                            break
+                        }
+                    }
+                }
                 if (item.contentY !== undefined && item.contentHeight !== undefined && item.atYEnd !== undefined)
                     linhas.push("0\t0\tROLAGEM:" + item.objectName + ":"
                                 + [item.contentY, item.contentHeight, item.height, item.originY].map(Math.round).join(",")
@@ -2530,8 +2939,12 @@ ApplicationWindow {
             // recuperação (MatrizQr) sai só no GEO: dele, que diz que ele existe e o tamanho; os módulos não saem.
             if (item.segredoNoDespejo === true)
                 return
+            if (item === janela.contentItem)
+                janela.lendoATela = true
             for (let i = 0; i < item.children.length; i++)
                 andar(item.children[i])
+            if (item === janela.contentItem)
+                janela.lendoATela = false
         }
         // A raiz da janela: as telas e, por cima, as janelinhas (senha do
         // gerente, painéis, janela de arquivos). Sobe até o topo: no Qt 6.8 é o
@@ -2555,19 +2968,24 @@ ApplicationWindow {
         linhas.push("0\t0\tTESTE_CLIQUE_DESCARTADO:" + (janela.descartandoClique ? 1 : 0))
         linhas.push("0\t0\tTESTE_LISTA_MUDOU:" + janela.listasQueMudaram)
         linhas.push("0\t0\tTESTE_TOQUE_DEPOIS_DA_MUDANCA:" + Math.round(janela.toqueDepoisDaMudanca))
-        linhas.push("0\t0\tTESTE_AVISO_FECHADO:" + aviso.fechadoPor)
+        // Com o abismo ligado, é da pílula do aviso mais novo que estas linhas falam.
+        const noAbismo = janela.abismoServe
+        linhas.push("0\t0\tTESTE_AVISO_FECHADO:" + (noAbismo ? filaDoAbismo.fechadoPor : aviso.fechadoPor))
         // 016 T050 (T-40, T-43, T-51; T2-16): o aviso curto. AVISO:x,y,largura,altura|ativo|tipo|opacidade e
         // ACESSIVEL:aviso:papel (o número do Qt; TESTE_PAPEL_ALERTA dá o do AlertMessage)|nome acessível
         {
-            const q = aviso.mapToItem(null, 0, 0)
-            linhas.push("0\t0\tAVISO:" + [q.x, janela.yVisto(q.y), aviso.width, janela.alturaVista(q.y, aviso.height)]
+            const pilulas = noAbismo && partida.item.pilulas ? partida.item.pilulas() : []
+            const quem = pilulas.length > 0 ? pilulas[pilulas.length - 1] : aviso
+            const ativo = noAbismo ? pilulas.length > 0 : aviso.ativo
+            const q = quem.mapToItem(null, 0, 0)
+            linhas.push("0\t0\tAVISO:" + [q.x, janela.yVisto(q.y), quem.width, janela.alturaVista(q.y, quem.height)]
                         .map(Math.round).join(",") + "|"
-                        + (aviso.ativo ? 1 : 0) + "|" + aviso.tipo + "|" + aviso.opacity.toFixed(2))
+                        + (ativo ? 1 : 0) + "|" + quem.tipo + "|" + quem.opacity.toFixed(2))
             // Só com o aviso à vista: o nome guarda o último texto, e os roteiros que esperam um texto sumir da tela
             // (como "Copiado.") o achariam aqui depois do aviso fechado.
-            if (aviso.ativo)
-                linhas.push("0\t0\tACESSIVEL:aviso:" + aviso.Accessible.role + "|"
-                            + String(aviso.Accessible.name || "").replace(/\s+/g, " ").trim())
+            if (ativo)
+                linhas.push("0\t0\tACESSIVEL:aviso:" + quem.Accessible.role + "|"
+                            + String(quem.Accessible.name || "").replace(/\s+/g, " ").trim())
             linhas.push("0\t0\tTESTE_PAPEL_ALERTA:" + Accessible.AlertMessage)
             linhas.push("0\t0\tTESTE_ARTE:" + (papelDeParede.figuraAVista ? 1 : 0) + "|"
                         + (papelDeParede.figuraPronta ? 1 : 0) + "|" + papelDeParede.nomeDaFigura)
@@ -2582,9 +3000,11 @@ ApplicationWindow {
         linhas.push("0\t0\tTESTE_MOVIMENTO_REDUZIDO:" + (Tema.movimentoReduzido ? 1 : 0))
         linhas.push("0\t0\tTESTE_MODO_MOVIMENTO:" + Tema.modoMovimento)
         linhas.push("0\t0\tTESTE_MARGEM:" + Tema.margem)
+        linhas.push("0\t0\tTESTE_GUIA:" + guia.frase)
         linhas.push("0\t0\tTESTE_GUIA_PERSISTENTE:" + (guia.temAviso && guia.persistente ? 1 : 0))
         linhas.push("0\t0\tTESTE_F11_SUSPENSAS:" + janela.pilhaSuspensaoF11.length)
-        linhas.push("0\t0\tTESTE_MOVIMENTO_ATIVO:" + (janela.movimentoAtivo || guia.aguardandoChegada ? 1 : 0))
+        linhas.push("0\t0\tTESTE_MOVIMENTO_ATIVO:" + (janela.movimentoAtivo || guia.aguardandoChegada
+                                                           || guia.chegadaDiretaPendente ? 1 : 0))
         linhas.push("0\t0\tTESTE_DESTAQUE_ATIVO:" + (guia.destacando ? 1 : 0))
         // Decisão 5 (R11, 25/11/2026): o item com o foco do teclado (o nome dele), para os testes do Tab.
         linhas.push("0\t0\tTESTE_FOCO:" + (janela.activeFocusItem && janela.activeFocusItem.objectName
@@ -2734,9 +3154,279 @@ ApplicationWindow {
         }
     }
 
-    // O abismo de notificações (0.9.20), etapa 1: a tela partida, ainda sem aviso nenhum. Só existe nos testes, com
-    // --textos-da-tela e --abismo-de-teste=<altura>[,<onde parte, de 0 a 1>]; Ctrl+Shift+F9 abre e fecha.
-    // Sem as duas opções, nada é criado e o rodapé da janela continua sem nada.
+    // O abismo de notificações (0.9.20, 023): os avisos rápidos aparecem em pílulas dentro de um vão preto que parte a
+    // tela perto do pé (FilaDoAbismo: as regras; Abismo e PilulaDoAviso: o desenho; TelaPartida: o vão).
+    //
+    // A RESERVA: com `abismoLigado` falso, volta o cartão do alto (Aviso.qml), igual ao de antes, e nada disto é criado.
+    // Ele também assume sozinho quando o abismo não tem como abrir: no celular, na janela baixa demais ou se a
+    // TelaPartida não carregar. Nos testes, --textos-da-tela --sem-abismo.
+    property bool abismoLigado: !textosDaTela || !Qt.application.arguments.includes("--sem-abismo")
+    readonly property bool abismoServe: abismoLigado && !Tema.celular && abismoDeTeste === null && height >= 428
+                                        && partida.status === Loader.Ready
+    property alias avisosDoAbismo: filaDoAbismo
+    readonly property Item telaPartida: partida.item
+    FilaDoAbismo {
+        id: filaDoAbismo
+        pessoa: janela.estado.usuario ? janela.estado.usuario.id || "" : ""
+        telaAtual: pilha.currentItem
+        lugar: pilha.currentItem ? pilha.currentItem.nomeNaNavegacao || "" : ""
+        // No Início, o que só informa passa em 5 s; nas outras telas, em 10 s (dono, 21 e 25/12/2026).
+        // Com o pedido de fechar esperando o recado passar, 5 s também: quem mandou fechar não fica esperando mais que antes.
+        prazo: janela.fecharQuandoOAvisoPassar || (pilha.currentItem && pilha.currentItem.objectName === "telaInicio") ? 5000 : 10000
+        onPessoaChanged: Qt.callLater(limparDeOutraPessoa)
+        onTelaAtualChanged: Qt.callLater(() => conferirAutores(t => !!t && pilha.find(i => janela._pertenceATela(t, i)) !== null))
+        onTotalChanged: {
+            Qt.callLater(janela.passarAoCartao)
+        }
+        darLugar: () => janela.janelinhasDaoLugar()
+        onPediuDestino: destino => {
+            const propriedades = {}
+            for (const nome of Object.keys(destino))
+                if (nome !== "funcao")
+                    propriedades[nome] = destino[nome]
+            janela.abrir(destino.funcao, propriedades)
+        }
+        onFalhouAoAgir: janela.avisar("Não deu para continuar daqui. Abra a tela de novo.", "erro")
+    }
+    // O abismo deixou de servir com avisos esperando: eles saem pelo cartão, um de cada vez, e nenhum se perde.
+    onAbismoServeChanged: {
+        Qt.callLater(passarAoCartao)
+        Qt.callLater(_seguirDepoisDoVao)
+    }
+    Connections {
+        target: aviso
+        function onAtivoChanged() { Qt.callLater(janela.passarAoCartao) }
+    }
+    function passarAoCartao() {
+        const chave = filaDoAbismo.vivas()[0]
+        if (abismoServe || aviso.ativo || chave === undefined)
+            return
+        const a = filaDoAbismo.dizer(chave)
+        aviso.mostrar(a.texto, a.tipo)
+        filaDoAbismo.sair(chave, "cartao")
+    }
+
+    // Onde a tela se parte: sempre no mesmo lugar em cada tamanho de janela, perto do pé, com lugar para três avisos e
+    // ainda 72 de tela embaixo (dono, 22/12/2026).
+    readonly property real corteNormal: Math.max(0, Math.min(height * 0.755, height - 308))
+    // Dois casos o mudam: ele não passa pelo meio da luz da guia nem, sem ela, do campo em que a pessoa está digitando (o vão
+    // abre logo abaixo); e, na janela pequena, sobe para a tela ainda continuar embaixo de um vão alto.
+    property real corteDosAvisos: corteNormal
+    // Para a tela se arrumar em volta dele. No pé da janela, o vão não a parte.
+    readonly property real corteParaATela: partida.item && partida.item.noPe ? 0 : corteDosAvisos
+    onCorteNormalChanged: acertarCorteDosAvisos()
+    onActiveFocusItemChanged: {
+        if (_pertenceATela(activeFocusItem, pilha))
+            focoDaTela = activeFocusItem
+        Qt.callLater(acertarCorteDosAvisos)
+    }
+    function acertarCorteDosAvisos() {
+        // A tela ainda rola até o campo: a luz só tem lugar quando ele chegar.
+        if (guia.aguardandoChegada)
+            return
+        const onde = Math.max(0, Math.min(corteNormal, height - 24 - (partida.item ? partida.item.altura : 0)))
+        let certo = onde
+        const entrada = activeFocusItem
+        if (guia.alvo) {
+            certo = abaixoDasLuzes(onde)
+        } else if (entrada && entrada.cursorRectangle !== undefined && _pertenceATela(entrada, pilha)) {
+            let campo = entrada
+            for (let i = entrada.parent; i && i !== pilha; i = i.parent)
+                if (i.entrada === entrada)
+                    campo = i
+            const de = campo.mapToItem(null, 0, 0).y, ate = de + campo.height
+            if (de < certo && ate > certo && campo.height < 200)
+                certo = ate + 8 + 96 + 40 <= height ? ate + 8 : Math.max(0, de - 8)
+        }
+        corteDosAvisos = certo
+    }
+    // O brilho inteiro de cada luz fica do mesmo lado do vão. Conta só o que a rolagem deixa à vista.
+    function abaixoDasLuzes(onde) {
+        const area = guia.recorte, brilho = Tema.buscaAlcance
+        let corte = onde
+        for (const l of Array.from(guia.luzes).sort((a, b) => a.y - b.y)) {
+            const de = Math.max(area.y, l.y - brilho), ate = Math.min(area.y + area.height, l.y + l.height + brilho)
+            if (de < corte && ate > corte)
+                corte = ate
+        }
+        return corte
+    }
+    // Rolando com a mão, o vão espera a lista parar para sair da frente.
+    Timer {
+        id: corteDepoisDaLuz
+        interval: 150
+        onTriggered: janela.acertarCorteDosAvisos()
+    }
+    Connections {
+        target: guia
+        function onLuzesChanged() { corteDepoisDaLuz.restart() }
+        function onChegouAoCampo() { janela.acertarCorteDosAvisos() }
+        // A frase de fim que passa sozinha acabou.
+        function onTemAvisoChanged() {
+            if (!guia.temAviso)
+                janela.fimDaGuia = null
+        }
+    }
+
+    // ---- O vão parado: a tela só muda, rola e acende depois dele ----
+    readonly property bool vaoAndando: !!partida.item && partida.item.movendo
+    readonly property bool vaoParado: !partida.item || (partida.item.assentado && !temJanelinhaAberta && janelinhasFechando.length === 0)
+    property var _depoisDoVao: null
+    // Roda `f` já, e devolve true, ou quando o vão parar. Uma só de cada vez: a última vale, e ela confere se ainda é a hora.
+    function quandoOVaoParar(f) {
+        _depoisDoVao = null
+        if (!abismoServe || vaoParado) {
+            f()
+            return true
+        }
+        _depoisDoVao = f
+        esperaDoVao.faltam = 20
+        esperaDoVao.restart()
+        return false
+    }
+    onVaoParadoChanged: if (vaoParado) Qt.callLater(_seguirDepoisDoVao)
+    function _seguirDepoisDoVao() {
+        const f = _depoisDoVao
+        if (!f || (abismoServe && !vaoParado && esperaDoVao.faltam > 0))
+            return
+        _depoisDoVao = null
+        esperaDoVao.stop()
+        f()
+    }
+    // Se ele não parar nunca, 2 s bastam. Com o dedo na tela, uma janelinha ou uma espera na frente, ele não tem como parar.
+    Timer {
+        id: esperaDoVao
+        property int faltam: 0
+        interval: 100
+        repeat: true
+        onTriggered: {
+            if (partida.item && (partida.item.gesto || partida.item.esperar || janela.temJanelinhaAberta))
+                return
+            --faltam
+            janela._seguirDepoisDoVao()
+        }
+    }
+
+    // ---- As janelinhas dentro do vão (dono, 30/12/2026) ----
+    // Toda janelinha (Painel) abre no vão, logo abaixo do que a pessoa tocou. A de cima de todas diz a altura dele; as outras
+    // esperam, sem aparecer, e voltam como estavam. As pílulas ficam embaixo dela, no mesmo vão.
+    readonly property Item folhaDoVao: abismoServe && partida.item ? partida.item.folha : null
+    readonly property var janelinhaDoVao: folhaDoVao && temJanelinhaAberta ? janelinhasAbertas[janelinhasAbertas.length - 1] : null
+    // Onde a tela se parte, até onde vai o cabeçalho e a altura da linha tocada (veja TelaPartida).
+    property var lugarDoVao: ({ corte: corteNormal, dobra: 0, alto: 0 })
+    readonly property real alturaDasPilulas: partida.item ? partida.item.altura : 0
+    // O que sobra para a janelinha: em cima ficam à vista o título da tela e a linha tocada; embaixo, as pílulas. Na janela
+    // pequena, o cabeçalho sobe com o resto e fica só a linha: senão, da janelinha só caberiam os botões.
+    readonly property real alturaNoVao: {
+        const livre = height - alturaDasPilulas, sobra = livre - Math.max(72, lugarDoVao.dobra + lugarDoVao.alto)
+        return sobra >= 320 ? sobra : livre - Math.max(72, lugarDoVao.alto)
+    }
+
+    // O último gesto na tela: o que a pessoa apertou. Uma tecla o apaga, e vale o campo ou botão que está com o cursor.
+    property var ultimoToque: null
+    property Item focoDaTela: null
+    function anotarToque(x, y) {
+        // Dentro de uma janelinha, a tela não foi tocada. Num menu ou numa lista por cima dela, vale o toque que os abriu.
+        if (temJanelinhaAberta)
+            return
+        // A EntradaPartida entrega o toque por dentro: as pílulas ficam depois da última linha da tela.
+        if (partida.item.aberto && y >= height - partida.item.vao) {
+            ultimoToque = { noAviso: true, tela: pilha.currentItem, quando: Date.now() }
+            return
+        }
+        const camada = partida.item.camada, porCima = camada ? camada.childAt(x, y) : null
+        if (porCima && String(porCima).startsWith("QQuickPopupItem") && ultimoToque)
+            ultimoToque.quando = Date.now()
+        else
+            ultimoToque = { item: itemNoPonto(x, y), y: y, tela: pilha.currentItem, quando: Date.now() }
+    }
+    function acharLugarDoVao() {
+        // Uma por cima da outra, ou logo depois da outra: no mesmo vão.
+        if (!folhaDoVao || temJanelinhaAberta || partida.item.comFolha)
+            return
+        const tela = pilha.currentItem
+        const topo = cabecalhoDe(tela)
+        const de = topo ? topo.mapToItem(null, 0, 0).y : 0, ate = topo ? Math.ceil(de + topo.height) + 4 : 0
+        const dobra = de >= 0 && ate < height * 0.45 ? ate : 0
+        const t = ultimoToque && ultimoToque.tela === tela && Date.now() - ultimoToque.quando < 3000 ? ultimoToque : null
+        if (t && t.noAviso) {
+            lugarDoVao = { corte: dobra || corteDosAvisos, dobra: dobra, alto: 0 }
+            return
+        }
+        const linha = linhaEmVolta(t ? t.item : focoDaTela, tela, t ? t.y : -1)
+        const fim = height - (partida.item ? partida.item.calco.implicitHeight : 0)
+        if (!linha) {
+            lugarDoVao = { corte: corteDosAvisos, dobra: dobra, alto: 0 }
+        } else if (linha.ate <= dobra) {
+            lugarDoVao = { corte: dobra, dobra: dobra, alto: 0 }
+        } else {
+            const corte = Math.min(Math.ceil(linha.ate) + 8, fim)
+            lugarDoVao = { corte: corte, dobra: dobra, alto: corte - Math.floor(Math.max(dobra, linha.de)) + 8 }
+        }
+    }
+    // O topo da tela (TopoComSeta), à vista: o mais perto da raiz dela.
+    function cabecalhoDe(tela) {
+        const fila = tela ? [tela] : []
+        for (let n = 0; n < fila.length && n < 400; ++n) {
+            const i = fila[n]
+            if (i.tamanhoTitulo !== undefined && i.descidaSeta !== undefined)
+                return i
+            for (const f of i.children)
+                if (f.visible && f.height > 0)
+                    fila.push(f)
+        }
+        return null
+    }
+    // De onde a onde vai, na janela, o que a pessoa tocou, inteiro: o botão, o Campo com o título e o erro, a linha da lista
+    // e a faixa em que estão lado a lado. `y`: o lugar do toque, quando não foi em nada disso.
+    function linhaEmVolta(item, tela, y) {
+        const alta = 200
+        let achada = null, rolagem = null
+        for (let i = item; i && i !== tela; i = i.parent) {
+            if (i.flickableDirection !== undefined) {
+                rolagem = i
+                break
+            }
+            if (i.height <= alta && (typeof i.rotulo === "string" || (i.down !== undefined && i.clicked !== undefined)
+                                     || (i.modelData && typeof i.modelData === "object")))
+                achada = i
+        }
+        while (achada && achada.parent !== tela && achada.parent !== rolagem?.contentItem
+               && achada.parent.height <= Math.min(alta, achada.height + 48))
+            achada = achada.parent
+        if (!achada)
+            return y < 0 ? null : { de: y - 24, ate: y + 24 }
+        const de = achada.mapToItem(null, 0, 0).y
+        // Do que a lista esconde, embaixo, a linha não precisa.
+        const pe = rolagem ? rolagem.mapToItem(null, 0, rolagem.height).y : height
+        return { de: de, ate: Math.min(de + achada.height, pe) }
+    }
+
+    // A seta do vão (dono, 30/12/2026): só com o que é fixo, e nenhum aviso sai por causa dela (ele se fecha com o clique). Com uma
+    // janelinha no vão, a seta é a dela (Painel). Vale o primeiro caso:
+    // - a guia: desiste e volta para onde a pessoa estava. Na tela de destino, quem sai é a tela, que pergunta antes de perder o
+    //   que foi digitado;
+    // - a frase de fim da guia, ou a da ficha que não salvou: some junto com a luz, e a pessoa fica onde está;
+    // - o modo seguro: a tela de antes. O vão fica.
+    // A frase que só diz que deu certo, sem botão a apontar, passa sozinha: é temporária como um aviso.
+    readonly property bool temFixo: modoSeguroNoAbismo || guia.frase !== "" && !!(guiaAtiva || validacaoAtiva || fimDaGuia?.botao)
+    readonly property bool soOModoSeguro: modoSeguroNoAbismo && filaDoAbismo.total === 0 && (guiaDoSeguro || guia.saindo || guia.frase === "")
+    function setaDoVao() {
+        const g = guiaAtiva
+        if (g && g.comecou && (g.mesmaTela || pilha.currentItem !== g.origem))
+            retornar(true)
+        else if (g)
+            concluirGuia(false)
+        else if (fimDaGuia)
+            acabarFimDaGuia()
+        else if (validacaoAtiva)
+            encerrarValidacaoProgressiva()
+        else if (modoSeguroNoAbismo && pilha.depth > 1)
+            retornar(true)
+    }
+
+    // A tela partida sem aviso nenhum, para medir: --textos-da-tela e --abismo-de-teste=<altura>[,<onde parte, de 0 a 1>];
+    // Ctrl+Shift+F9 abre e fecha. Com ela, os avisos saem pelo cartão.
     readonly property var abismoDeTeste: {
         if (!textosDaTela)
             return null
@@ -2747,11 +3437,28 @@ ApplicationWindow {
         return { altura: altura || 96, fracao: fracao || 0.755 }
     }
     property bool abismoDeTesteAberto: false
+    property bool abismoVariacao: false
+    property bool preparandoVariacao: false
+    function orientarVariacao(ativa) {
+        if (abismoDeTeste !== null) return
+        if (ativa) preparandoVariacao = true
+        abismoVariacao = ativa
+        if (!ativa && (!partida.item || !partida.item.aberto)) preparandoVariacao = false
+    }
     footer: partida.item ? partida.item.calco : null
     Loader {
         id: partida
-        active: janela.abismoDeTeste !== null
-        sourceComponent: TelaPartida {
+        active: (janela.abismoLigado && !Tema.celular) || janela.abismoDeTeste !== null || janela.preparandoVariacao
+        sourceComponent: telaDoAbismo
+    }
+    LimpezaNaPausa {
+        programa: janela
+        abismoAndando: partida.item?.movendo ?? false
+    }
+    Component {
+        id: telaDoAbismo
+        TelaPartida {
+            id: partidaDoAbismo
             programa: janela
             // O último pai: no Qt 6.12 há um nível a mais que no 6.8.
             raiz: {
@@ -2764,10 +3471,90 @@ ApplicationWindow {
             superficie: janela.contentItem
             larguraDaJanela: janela.width
             alturaDaJanela: janela.height
-            // Sempre no mesmo lugar em cada tamanho de janela, com pelo menos 72 de tela embaixo do abismo.
-            corte: Math.min(janela.height * janela.abismoDeTeste.fracao,
+            corte: janela.abismoDeTeste ? Math.min(janela.height * janela.abismoDeTeste.fracao,
                             janela.height - janela.abismoDeTeste.altura - 72)
-            altura: janela.abismoDeTesteAberto ? janela.abismoDeTeste.altura : 0
+                                       : janela.janelinhaDoVao ? janela.lugarDoVao.corte
+                                       // Uma tira de tela com menos de 24 embaixo não mostra nada: o vão encosta no pé.
+                                       : janela.height - janela.corteDosAvisos - altura < 24 ? janela.height : janela.corteDosAvisos
+            alturaDaFolha: janela.janelinhaDoVao ? janela.janelinhaDoVao.alturaNoVao || 0 : 0
+            dobra: janela.lugarDoVao.dobra
+            alto: janela.lugarDoVao.alto
+            // No pé da janela: a orientação da variação e o modo seguro, quando está sozinho.
+            noPe: janela.abismoDeTeste === null && !janela.janelinhaDoVao && (janela.abismoVariacao || janela.soOModoSeguro)
+            comBorda: janela.abismoLigado && janela.abismoDeTeste === null
+            coberta: fechando.visible
+            // A espera curta pode reabrir a mesma janelinha. Quando a espera aparece inteira, a folha vazia já pode
+            // sair. Os avisos novos esperam, mas a pergunta de fechar precisa abrir mesmo durante a operação.
+            esperar: fechando.visible || janela.janelinhasFechando.length > 0
+                     || (espera.visible && !janela.janelinhaDoVao && (!comFolha || espera.opacity < 1))
+            readonly property real daVariacao: janela.abismoVariacao ? Math.max(62, instrucaoVariacao.implicitHeight + 20) : 0
+            altura: janela.abismoDeTeste ? (janela.abismoDeTesteAberto ? janela.abismoDeTeste.altura : 0)
+                    : daVariacao + (avisos.item ? avisos.item.alturaPedida : 0)
+            onAlturaChanged: Qt.callLater(janela.acertarCorteDosAvisos)
+            onMovendoChanged: if (!movendo) Qt.callLater(janela.acertarCorteDosAvisos)
+            onAbertoChanged: if (!aberto && !janela.abismoVariacao && !janela.abismoDeTeste)
+                // (Com o programa fechando, `janela` já não existe quando a vez chega.)
+                Qt.callLater(() => { if (janela && !janela.abismoVariacao) janela.preparandoVariacao = false })
+            onRodaNoAbismo: (angulo, pontos) => { if (avisos.item) avisos.item.rolar(angulo, pontos) }
+            onApertou: (x, y) => janela.anotarToque(x, y)
+            onTeclou: if (!janela.temJanelinhaAberta) janela.ultimoToque = null
+            onVoltar: janela.setaDoVao()
+            function escapar() { avisos.item.escapar() }
+            function pilulas() { return avisos.item ? avisos.item.pilulasVivas() : [] }
+            function presas() { return avisos.item ? avisos.item.presas() : [] }
+            Loader {
+                id: avisos
+                active: janela.abismoLigado && janela.abismoDeTeste === null
+                y: partidaDoAbismo.daVariacao
+                width: parent.width
+                height: Math.max(0, parent.height - y)
+                sourceComponent: Abismo {
+                    id: doAbismo
+                    fila: filaDoAbismo
+                    comJanelinha: !!janela.janelinhaDoVao
+                    onDevolverFoco: {
+                        const f = janela.focoDaTela
+                        if (f && f.visible && f.enabled && janela._pertenceATela(f, pilha.currentItem))
+                            f.forceActiveFocus()
+                        else
+                            pilha.forceActiveFocus()
+                    }
+                    comSeta: janela.temFixo && !janela.janelinhaDoVao
+                    setaVale: guia.frase !== "" || pilha.depth > 1
+                    onTocado: if (guia.frase !== "" && !janela.temFixo) janela.fimDaGuia ? janela.acabarFimDaGuia() : guia.encerrar()
+                    onVoltar: partidaDoAbismo.voltar()
+                    situacao: janela.modoSeguroNoAbismo ? janela.fraseDoModoSeguro : ""
+                    // Na tela de entrada não há o que abrir: o botão espera alguém entrar. Na menor janela, com outra pílula
+                    // junto, ele espera ela sair: sem isso, sobraria pouca tela em cima do vão.
+                    botaoDaSituacao: janela.soOModoSeguro || !Tema.estreito || janela.height >= 560 ? janela.botaoDoSeguro : ""
+                    onAcionouSituacao: if (janela.janelinhasDaoLugar()) janela.guiarModoSeguro()
+                    fraseDaGuia: janela.guiaDoSeguro || janela.modoSeguroNoAbismo && guia.saindo ? "" : guia.frase
+                    tipoDaGuia: guia.estado === "erro" ? "erro" : guia.estado === "satisfeito" ? "ok" : "acao"
+                    opacidadeDaGuia: guia.opacidadeDaFrase
+                    // Três de uma linha pedem 236, e três de duas, 278: cabem as três, e a tela ainda continua embaixo do vão,
+                    // onde quer que ele se abra, descontadas as presas. No pé, ele não passa de 236. Embaixo de uma janelinha, ou
+                    // com a frase da guia, cabe um aviso de cada vez: a altura é delas. E um sempre cabe. Na janela baixa ficam dois à
+                    // vista, e os outros rolam: com três, não sobraria tela para o total e os botões.
+                    alturaMaxima: Math.max(96 + doAbismo.faixaDaSeta, Math.min(janela.height - 192 - doAbismo.alturaDasPresas, janela.height < 600 ? 180 : janela.height,
+                        janela.janelinhaDoVao || guia.frase !== "" ? 120 + doAbismo.faixaDaSeta : partidaDoAbismo.noPe ? 236
+                        : janela.height - Math.max(janela.corteNormal, janela.corteDosAvisos) - 24 - doAbismo.alturaDasPresas) - partidaDoAbismo.daVariacao)
+                    parado: partidaDoAbismo.aberto && !partidaDoAbismo.movendo && !partidaDoAbismo.gesto
+                    travado: espera.visible || fechando.visible
+                    pausado: espera.visible || janela.visibility === Window.Minimized || janela.visibility === Window.Hidden
+                }
+            }
+            Text {
+                id: instrucaoVariacao
+                visible: janela.abismoVariacao
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: Math.round((partidaDoAbismo.daVariacao - implicitHeight) / 2)
+                width: Math.min(840, janela.width - 40)
+                color: "white"
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.WordWrap
+                font.pixelSize: 16
+                text: "Confira a comissão. Em branco, vale a taxa do vendedor. Com 0%, este item não paga comissão."
+            }
         }
     }
     Shortcut {
@@ -2777,7 +3564,7 @@ ApplicationWindow {
         onActivated: janela.abismoDeTesteAberto = !janela.abismoDeTesteAberto
     }
 
-    // O aviso rápido, no alto: abaixo da faixa do modo seguro e da orientação da guia.
+    // A reserva do abismo: o aviso rápido no alto, abaixo da faixa do modo seguro e da orientação da guia.
     Aviso {
         id: aviso
         topo: faixaModoSeguro.height + guia.alturaNoAlto
@@ -2788,6 +3575,8 @@ ApplicationWindow {
     Guia {
         id: guia
         topo: faixaModoSeguro.height
+        noVao: janela.abismoServe
+        quandoOVaoParar: f => janela.quandoOVaoParar(f)
     }
 
     Dialogo {
@@ -2819,7 +3608,7 @@ ApplicationWindow {
             espera.visible = false
         }
     }
-    Rectangle {
+    Item {
         id: espera
         // Durante o aperto, a espera fica dentro do painel modal (senão o Voltar e o Esc não chegam), mas no item do
         // próprio painel, e não no contentItem, que é um ColumnLayout (parecer 71, M-1).
@@ -2830,9 +3619,9 @@ ApplicationWindow {
         visible: false
         anchors.fill: parent
         z: 1800
-        color: Tema.veu
         // Aparece aos poucos: uma operação rápida nem chega a piscar.
-        opacity: visible ? 1 : 0
+        enabled: !dialogo.visible
+        opacity: visible && enabled ? 1 : 0
         Behavior on opacity { NumberAnimation { duration: Tema.duracaoEsmaecer(220); easing.type: Easing.InQuad } }
         // Segura o teclado enquanto espera e, no fim, devolve o foco a quem
         // tinha (uma janelinha aberta continua respondendo ao Esc).
@@ -2844,7 +3633,11 @@ ApplicationWindow {
             } else if (focoAntes) {
                 const anterior = focoAntes
                 focoAntes = null
-                if (anterior.visible)
+                // Enquanto a operação rodava a pessoa pode ter aberto a pergunta de saída.
+                // Devolver o foco ao campo de trás deixa o Esc fora da pergunta.
+                if (dialogo.opened && dialogo._eDeCima)
+                    dialogo.escolherFoco()
+                else if (anterior.visible)
                     anterior.forceActiveFocus()
             }
         }
@@ -2854,6 +3647,18 @@ ApplicationWindow {
                 Api.desistirDoAperto()
             evento.accepted = true
         }
+    }
+    // Só o desenho sobe para a raiz, acima das tiras e das bordas. O teclado continua na espera da janela
+    // enquanto o vão se fecha, ou no próprio painel durante a conferência da senha.
+    Rectangle {
+        readonly property bool sobreOVao: !!partida.item && partida.item.aberto && !Api.painelDoAperto
+        parent: sobreOVao ? partida.item.raiz : espera
+        anchors.fill: parent
+        z: sobreOVao ? 3000002 : 0
+        visible: espera.visible
+        enabled: espera.enabled
+        opacity: sobreOVao ? espera.opacity : 1
+        color: Tema.veu
         MouseArea { anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.AllButtons; onWheel: (r) => r.accepted = true }
         Timer {
             interval: 300
@@ -2876,7 +3681,8 @@ ApplicationWindow {
                 // texto); faz o mesmo que o Esc. No celular some, como no Painel: lá é o voltar do aparelho.
                 // 016, item 5: o topo comum, com o título à direita da seta (sem a seta, o título à esquerda).
                 TopoComSeta {
-                    comSeta: Api.painelDoAperto !== null
+                    // No vão, a seta é a do canto dele, que continua à vista ao lado da espera.
+                    comSeta: Api.painelDoAperto !== null && !Api.painelDoAperto.noVao
                     titulo: espera.texto
                     tamanhoTitulo: 26
                     tamanhoSeta: Tema.medida.setaJanelinha
@@ -2996,6 +3802,13 @@ ApplicationWindow {
     PerguntaMotivo {
         id: perguntaDescartarDesativado
         property var aoTerminar: null
+        property var aoFechar: null
+        onClosed: {
+            const cb = aoFechar
+            aoFechar = null
+            if (cb)
+                cb()
+        }
         onFeito: {
             const cb = aoTerminar
             aoTerminar = null
@@ -3038,16 +3851,14 @@ ApplicationWindow {
             janela.toqueNoBotao = null
             if (movimento.ativo && movimento.area && !janela._pertenceATela(movimento.area, pilha.currentItem))
                 movimento.cancelar(true)
-            // BUG-20261118-FXVT: a faixa de retorno pertence à tela de origem;
-            // quando ela deixa de ser a tela atual (voltar/substituir/início), some.
-            if (!janela.guiaAtiva && !janela.validacaoAtiva && guia.temAviso
-                    && janela.origemDaFaixa && pilha.currentItem !== janela.origemDaFaixa) {
-                guia.esconder()
-                janela.origemDaFaixa = null
-            }
+            // BUG-20261118-FXVT: a frase do fim da guia pertence à tela de origem; quando ela deixa de ser a tela atual
+            // (voltar, substituir, Início), some.
+            if (janela.fimDaGuia && pilha.currentItem !== janela.fimDaGuia.tela)
+                janela.acabarFimDaGuia(true)
             // Destaque solto (notificação sem guia/validação) não vaza para outra tela,
-            // mas não apaga um destaque que a tela recém-aberta já iniciou para si mesma.
-            if (!janela.guiaAtiva && !janela.validacaoAtiva && (guia.destacando || guia.aguardandoChegada)
+            // mas não apaga um destaque que a tela recém-aberta já iniciou para si mesma. O que já se apaga com a frase
+            // segue no passo dela.
+            if (!janela.guiaAtiva && !janela.validacaoAtiva && !guia.saindo && (guia.destacando || guia.aguardandoChegada)
                     && (!guia.alvo || !janela._pertenceATela(guia.alvo, pilha.currentItem))) {
                 guia.semDestaque(true)
             }
