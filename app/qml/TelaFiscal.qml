@@ -10,7 +10,6 @@ import rustinho
 // é num painel à parte, uma regra de cada vez.
 FocusScope {
     id: tela
-    readonly property var janela: ApplicationWindow.window
     property var dados: null
     property var ufs: []
     // O estado cujas regras aparecem (começa no da loja).
@@ -38,15 +37,15 @@ FocusScope {
     }
 
     function desligarFiscal() {
-        janela.confirmar("Desligar o fiscal neste computador?",
+        ServicosDaTela.confirmar("Desligar o fiscal neste computador?",
                          "O Rustinho deixa de usar o certificado A3 e o emissor fiscal deste computador. O resto continua igual: vender, comprar e trazer o XML das notas.",
                          "Desligar", () => {
             const r = Api.chamar("fiscal_desligar")
             if (r.ok) {
                 liga = r.dados
-                janela.avisar("Fiscal desligado neste computador.", "ok")
+                ServicosDaTela.avisar("Fiscal desligado neste computador.", "ok")
             } else {
-                janela.avisar(r.erro, "erro")
+                ServicosDaTela.avisar(r.erro, "erro")
             }
         })
     }
@@ -67,7 +66,7 @@ FocusScope {
             }
             liga = r.dados.estado
             painelLiga.close()
-            janela.avisar("Fiscal ligado neste computador por " + r.dados.nome + ".", "ok")
+            ServicosDaTela.avisar("Fiscal ligado neste computador por " + r.dados.nome + ".", "ok")
         })
     }
 
@@ -75,7 +74,7 @@ FocusScope {
         carregarLiga()
         if (notas)
             notas.carregar()
-        const c = Api.chamar("config_ler")
+        const c = Api.chamar("ufs_listar")
         if (c.ok)
             ufs = c.dados.ufs
         const q = Api.chamar("requisito_conferir", { id: "loja.uf_cnpj" })
@@ -84,7 +83,7 @@ FocusScope {
         if (r.ok)
             preencher(r.dados)
         else
-            janela.avisar(r.erro, "erro")
+            ServicosDaTela.avisar(r.erro, "erro")
     }
 
     function preencher(d) {
@@ -94,19 +93,28 @@ FocusScope {
     }
 
     function corrigirTodas() {
+        if (!dados || !dados.conflitos.length) return
         const ids = dados.conflitos.map(p => p.id)
-        janela.confirmar("Passar " + ids.length + (ids.length === 1 ? " peça" : " peças") + " para automático?",
-                         "O CSOSN dessas peças passa a seguir a regra do estado (hoje: " + (dados.conflitos[0] ? dados.conflitos[0].sugerido : "") + "). "
-                         + "Quando a regra mudar, elas acompanham sozinhas. Confirme com o contador antes.",
+        const conferidos = dados.conflitos.map(p => ({id:p.id, cest:p.cest, csosn:p.csosn, sugerido:p.sugerido}))
+        const quantidades = new Map()
+        for (const p of dados.conflitos)
+            quantidades.set(p.sugerido, (quantidades.get(p.sugerido) || 0) + 1)
+        const grupos = []
+        quantidades.forEach((n, codigo) => grupos.push("CSOSN " + codigo + " — " + n + (n === 1 ? " peça" : " peças")))
+        ServicosDaTela.confirmar("Passar " + ids.length + (ids.length === 1 ? " peça" : " peças") + " para automático?",
+                         "Pela regra atual do estado, as peças ficam assim\n\n" + grupos.join("\n")
+                         + "\n\nQuando a regra mudar, elas acompanham sozinhas. Confirme com o contador antes.",
                          "Passar para automático", () => {
             // R24 (DP-23, decisão do proprietário de 25/11/2026): mudar o
             // CSOSN das peças pede a senha do gerente.
-            janela.chamarGerente("fiscal_automatico", { ids: ids }, r => {
+            ServicosDaTela.chamarGerente("fiscal_automatico", { ids: ids, conferidos: conferidos }, r => {
                 if (r.ok) {
                     preencher(r.dados.conferencia)
-                    janela.avisar(r.dados.alteradas + (r.dados.alteradas === 1 ? " peça alterada." : " peças alteradas."), "ok")
+                    ServicosDaTela.avisar(r.dados.alteradas + (r.dados.alteradas === 1 ? " peça alterada." : " peças alteradas."), "ok")
                 } else {
-                    janela.avisar(r.erro, "erro")
+                    if (r.campo === "conferidos")
+                        carregar()
+                    ServicosDaTela.avisar(r.erro, "erro")
                 }
             })
         })
@@ -135,7 +143,7 @@ FocusScope {
     function respostaDasRegras(r, mensagem, depois) {
         if (r.ok) {
             preencher(r.dados.conferencia || r.dados)
-            janela.avisar(mensagem, "ok")
+            ServicosDaTela.avisar(mensagem, "ok")
             if (depois)
                 depois()
             return
@@ -146,13 +154,13 @@ FocusScope {
             if (alvo.focar)
                 alvo.focar()
         }
-        janela.avisar(r.erro, "erro")
+        ServicosDaTela.avisar(r.erro, "erro")
     }
 
     function salvarRegra() {
         const dados = formRegra.valores()
         dados.id = editando ? editando.id : ""
-        janela.chamarGerente("fiscal_regra_salvar", dados, r => {
+        ServicosDaTela.chamarGerente("fiscal_regra_salvar", dados, r => {
             respostaDasRegras(r, "Regra de ST salva.", () => {
                 tela.ufRegras = dados.uf
                 painelRegra.close()
@@ -161,24 +169,24 @@ FocusScope {
     }
 
     function encerrarRegra(r) {
-        janela.confirmar("Encerrar esta regra?",
+        ServicosDaTela.confirmar("Encerrar esta regra?",
                          r.uf + ", CEST " + r.cestInicio + ": a regra passa a valer só até ontem e fica no histórico, como encerrada. "
                          + "As vendas de antes continuam com a regra que valia. Confirme com o contador antes.",
                          "Encerrar", () => {
-            janela.chamarGerente("fiscal_regra_encerrar", { id: r.id }, x => respostaDasRegras(x, "Regra encerrada."))
+            ServicosDaTela.chamarGerente("fiscal_regra_encerrar", { id: r.id }, x => respostaDasRegras(x, "Regra encerrada."))
         })
     }
 
     function excluirRegra(r) {
-        janela.confirmar("Excluir esta regra futura?",
+        ServicosDaTela.confirmar("Excluir esta regra futura?",
                          r.uf + ", CEST " + r.cestInicio + ", que começaria em " + r.vigenteDe + ". Ela ainda não valeu, então pode sair.",
                          "Excluir", () => {
-            janela.chamarGerente("fiscal_regra_excluir", { id: r.id }, x => respostaDasRegras(x, "Regra excluída."))
+            ServicosDaTela.chamarGerente("fiscal_regra_excluir", { id: r.id }, x => respostaDasRegras(x, "Regra excluída."))
         }, "perigo")
     }
 
     function aoEsc() {
-        janela.voltar()
+        ServicosDaTela.voltar()
     }
 
     component ListaPecas: ColumnLayout {
@@ -243,9 +251,9 @@ FocusScope {
                 TapHandler {
                     onTapped: p => {
                         if (!pressaoLinha1.clique(p)) return
-                        if (tela.janela)
-                            tela.janela.encerrarValidacaoProgressiva(tela)
-                        tela.janela.abrir("TelaPeca", { produtoId: modelData.id })
+                        if (ServicosDaTela.disponivel)
+                            ServicosDaTela.encerrarValidacaoProgressiva(tela)
+                        ServicosDaTela.abrir("TelaPeca", { produtoId: modelData.id })
                     }
                 }
             }
@@ -320,7 +328,7 @@ FocusScope {
                 Botao {
                     text: "Ir para Loja"
                     tipo: "secundario"
-                    onClicked: tela.janela.guiar("requisito:loja.uf_cnpj", "", ok => tela.carregar())
+                    onClicked: ServicosDaTela.guiar("requisito:loja.uf_cnpj", "", ok => tela.carregar())
                 }
             }
 
@@ -663,7 +671,7 @@ FocusScope {
     }
 
     StackView.onActivated: {
-        if (!janela || !janela.retornandoDeF11)
+        if (!ServicosDaTela.disponivel || !ServicosDaTela.retornandoDeF11)
             carregar()
     }
 
@@ -710,7 +718,7 @@ FocusScope {
     }
 
     // FIS-P5: mudar uma regra (ou criar outra) num painel à parte. Mudar pede a
-    // senha do gerente (janela.chamarGerente), como antes.
+    // senha do gerente (ServicosDaTela.chamarGerente), como antes.
     Painel {
         id: painelRegra
         // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).

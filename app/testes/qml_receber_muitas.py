@@ -44,6 +44,9 @@ CASOS = """
         Tema.oculto = false
         parcelas_ = parcelas(n)
         pagamentos_ = pagamentos(m)
+        // A janela é compartilhada entre casos. A visita anterior pode encerrar a busca.
+        Api.respostas.lembranca_ler = {ok:true, dados:{de:"u1", estado:null}}
+        Api.respostas.lembranca_guardar = d => ({ok:true, dados:{apagado:d.estado === null}})
         if (!_antes)
             _antes = Api.respostas.receber_cliente
         Api.respostas.receber_cliente = d => {
@@ -64,7 +67,12 @@ CASOS = """
         wait(50)
         return lista_()
     }
-    function lista_() { return todos(t, i => i.objectName === "listaDeParcelas")[0] }
+    function lista_() { return findChild(t, t.pagamentos ? "listaDePagamentos" : "listaDeParcelas") }
+    function verPagamentos() {
+        t.verPagamentos(true)
+        wait(150)
+        return lista_()
+    }
     // Fora a que ainda está nascendo, depois do que está à vista (o Qt põe na lista antes de ela ter o que mostrar).
     function linhas() { return Array.from(lista_().contentItem.children).filter(i => i.modelData !== undefined && i.item !== null || i.item !== undefined && i.marcar !== undefined) }
     function dado(i) { return i.modelData !== undefined ? i.modelData : i.item }
@@ -81,7 +89,7 @@ CASOS = """
     }
     // A última linha da conta, inteira à vista, sem nada depois dela que não se alcance.
     function conferirFim(oque) {
-        const l = lista_(), id = pagamentos_.length ? pagamentos_[pagamentos_.length - 1].id : parcelas_[parcelas_.length - 1].id
+        const l = lista_(), id = t.pagamentos ? pagamentos_[pagamentos_.length - 1].id : parcelas_[parcelas_.length - 1].id
         const u = linha(id)
         verify(!!u, oque + ": a última linha (" + id + ") não chegou; no fim está " + linhas().map(i => dado(i).id || "título"))
         const y = u.y - l.contentY
@@ -93,9 +101,13 @@ CASOS = """
     // Arrasta a barra com o mouse, de onde ela está até `ate` (de 0 a 1, ou além da ponta).
     // `passos` 1: de uma vez só, como quem joga a barra para o fim.
     function arrastarBarra(ate, passos = 6) {
+        tryVerify(() => !w.descartandoCliqueNoMovimento && !w.descidaAnimando, 2000,
+                  "a janela não parou para arrastar a barra")
         const b = barra(), x = b.width / 2, y = Math.max(1, Math.min(b.height - 2, (b.position + b.size / 2) * b.height)), fim = ate * b.height
         mousePress(b, x, y)
-        verify(b.pressed, "a barra não pegou o mouse")
+        verify(b.pressed, "a barra não pegou o mouse para " + ate + " em " + b.mapToItem(null, x, y)
+               + " barra " + b.width + "x" + b.height + " posição " + b.position + " tamanho " + b.size
+               + " visível " + b.visible + " ativa " + b.enabled + " descarte " + w.descartandoClique)
         for (let k = 1; k <= passos; ++k) {
             mouseMove(b, x, y + (fim - y) * k / passos)
             wait(16)
@@ -103,6 +115,39 @@ CASOS = """
         wait(60)
         mouseRelease(b, x, fim)
         wait(60)
+    }
+
+    // Joga a barra até a ponta e solta no mesmo instante: o último movimento dela é o de soltar.
+    function jogarBarra(ate) {
+        tryVerify(() => !w.descartandoCliqueNoMovimento && !w.descidaAnimando, 2000, "a janela não parou para jogar a barra")
+        const b = barra(), x = b.width / 2, y = Math.max(1, Math.min(b.height - 2, (b.position + b.size / 2) * b.height))
+        mousePress(b, x, y)
+        mouseMove(b, x, ate * b.height)
+        mouseRelease(b, x, ate * b.height)
+        wait(60)
+    }
+    function test_soltar_no_fim_data() {
+        return [["400x800", 30], ["340x580", 30], ["400x800", 1500], ["1366x768", 300]].map(([z, n]) => ({tag: z + " " + n, z: z, n: n}))
+    }
+    function test_soltar_no_fim(d) {
+        const l = conta(d.n, 0, d.z)
+        for (let k = 0; k < 3; ++k) {
+            jogarBarra(1.3)
+            conferirFim("BARRA solta " + k)
+            jogarBarra(-0.3)
+            compare(primeira(), "k0", "BARRA solta em cima")
+        }
+        // Apertar a barra sem a mover não leva a lista a lugar nenhum. (Na comprida, um ponto da barra vale várias linhas, e o
+        // próprio Qt já acerta a posição no ponto.)
+        if (d.n > 30)
+            return
+        l.contentY = l.originY + 10
+        wait(60)
+        const onde = () => l.contentY - l.originY, y = onde(), b = barra(), meio = (b.position + b.size / 2) * b.height
+        mousePress(b, b.width / 2, meio)
+        mouseRelease(b, b.width / 2, meio)
+        wait(60)
+        fuzzyCompare(onde(), y, 1.5, "BARRA só apertada: a lista andou")
     }
 
     // ---- quantas linhas existem ----
@@ -124,6 +169,25 @@ CASOS = """
             verify(linhas().length <= teto(), "LINHAS no meio: " + linhas().length)
         }
         verify(Math.abs(visto[0] - visto[1]) <= 1, "LINHAS dependem do total: " + visto)
+    }
+    function test_aviso_da_entrada_sem_nome_do_cliente() {
+        conta(4, 0, "1000x700")
+        t.abrirPagamento()
+        const j = janelinhas(t).find(d => d.calc !== undefined && d.avisoRascunho !== undefined)
+        tryVerify(() => j.opened, 3000)
+        const nome = t.conta.nome
+        verify(nome.length > 0 && j.titulo.includes(nome))
+        verify(w.trocarPara("TelaEntrar"))
+        verify(!w.recadoDasPerguntas.includes(nome), "nome do cliente no aviso da entrada")
+        verify(w.recadoDasPerguntas.includes("Receber"))
+    }
+    function test_sem_recebimento_no_primeiro_quadro_da_entrada() {
+        conta(4, 0, "1000x700")
+        t.abrirPagamento()
+        const j = janelinhas(t).find(d => d.calc !== undefined && d.avisoRascunho !== undefined)
+        tryVerify(() => j.opened, 3000)
+        verify(w.trocarPara("TelaEntrar"))
+        verify(!j.visible, "o recebimento ficou sobre a tela de entrada")
     }
     // A janelinha do pagamento diz para onde vai o dinheiro, parcela por parcela, e também só cria as que aparecem.
     function test_quitar_tudo() {
@@ -227,6 +291,18 @@ CASOS = """
         }
         tryVerify(() => !l.moving, 3000)
         conferirFim("RODA")
+        if (d.m) {
+            const p = verPagamentos()
+            if (p.contentHeight > p.height) {
+                arrastarBarra(1.3)
+                conferirFim("BARRA dos pagamentos")
+                arrastarBarra(-0.3)
+                p.forceActiveFocus()
+                keyClick(Qt.Key_End)
+                conferirFim("FIM dos pagamentos")
+            } else
+                verify(linha("r" + (d.m-1)).y + linha("r" + (d.m-1)).height <= p.height)
+        }
     }
 
     // ---- continuar no lugar ----
@@ -337,14 +413,15 @@ CASOS = """
     }
     // No fim da lista, o pagamento que entra e a parcela que sai deixam a pessoa nos pagamentos.
     function test_receber_no_fim() {
-        const l = conta(1500, 3, "1000x700")
+        conta(1500, 40, "1000x700")
+        const l = verPagamentos()
         l.forceActiveFocus()
         keyClick(Qt.Key_End)
-        const y = lugar("r2")
+        const y = lugar("r39")
         parcelas_ = parcelas_.slice(1)
         t.atualizarTudo()
         wait(200)
-        verify(Math.abs(lugar("r2") - y) <= 1, "RECEBER_NO_FIM: o último pagamento estava em " + y + " e foi para " + lugar("r2"))
+        verify(Math.abs(lugar("r39") - y) <= 1, "RECEBER_NO_FIM: o último pagamento estava em " + y + " e foi para " + lugar("r39"))
         parcelas_ = []
         t.atualizarTudo()
         wait(200)
@@ -352,7 +429,9 @@ CASOS = """
         conferirFim("SEM_PARCELAS")
         keyClick(Qt.Key_Home)
         wait(100)
-        const nada = todos(l, i => i.text === "Nada em aberto." && aVista(i)), titulo = todos(l, i => String(i.text).toLowerCase() === "pagamentos" && aVista(i))
+        t.verPagamentos(false)
+        wait(100)
+        const nada = todos(t, i => i.text === "Nada em aberto." && aVista(i)), titulo = todos(t, i => String(i.text).toLowerCase() === "pagamentos" && aVista(i))
         compare(nada.length + " " + titulo.length, "1 1", "SEM_PARCELAS: o recado e o título")
         verify(nada[0].mapToItem(l, 0, nada[0].height).y <= titulo[0].mapToItem(l, 0, 0).y, "SEM_PARCELAS: o recado por cima dos pagamentos")
     }
@@ -360,9 +439,12 @@ CASOS = """
     // ---- o teclado ----
     // O Tab entra na caixa de cada parcela e nos botões de cada pagamento, na ordem, e a linha dele está sempre à vista.
     function test_tab_de_linha_em_linha() {
-        const l = conta(60, 2, "1366x768")
+        const parcelas = conta(60, 2, "1366x768")
+        for (const l of [parcelas, findChild(t,"listaDePagamentos")]) {
+        if (l !== parcelas) verPagamentos()
         const daLinha = () => { for (let i = w.activeFocusItem; i; i = i.parent) if (i.parent === l.contentItem) return i; return null }
-        const primeiraCaixa = todos(linha("k0"), i => i.checked !== undefined && i.toggled !== undefined)[0]
+        const primeiraCaixa = l === parcelas ? todos(linha("k0"), i => i.checked !== undefined && i.toggled !== undefined)[0]
+                                             : todos(linha("r0"), i => i.text === "Recibo" && i.clicked)[0]
         primeiraCaixa.forceActiveFocus(Qt.TabFocusReason)
         const vistas = []
         for (let k = 0; k < 200 && daLinha(); ++k) {
@@ -374,10 +456,10 @@ CASOS = """
             keyClick(Qt.Key_Tab)
             wait(5)
         }
-        const esperadas = parcelas_.map(p => p.id).concat(pagamentos_.map(p => p.id))
+        const esperadas = (l === parcelas ? parcelas_ : pagamentos_).map(p => p.id)
         compare(vistas.join(" "), esperadas.join(" "), "TAB")
         // E volta, na ordem contrária.
-        const ultimo = todos(linha("r1"), i => i.tipo !== undefined && i.activeFocusOnTab && aVista(i))[0]
+        const ultimo = todos(linha(esperadas[esperadas.length - 1]), i => i.activeFocusOnTab && aVista(i))[0]
         ultimo.forceActiveFocus(Qt.TabFocusReason)
         const volta = []
         for (let k = 0; k < 200 && daLinha(); ++k) {
@@ -388,6 +470,7 @@ CASOS = """
             wait(5)
         }
         compare(volta.join(" "), esperadas.reverse().join(" "), "SHIFT_TAB")
+        }
     }
 
     // ---- o que se lê ----
@@ -401,7 +484,8 @@ CASOS = """
             for (const i of linhas()) {
                 const p = dado(i), x = todos(i, x => x.text !== undefined && x.truncated !== undefined && x.text.replace(/\\s+/g, " ").endsWith(" · " + p.parcela) && x.visible)
                 compare(x.length, 1, "NUMERO_DA_PARCELA " + p.parcela + " em " + d.z + ": " + todos(i, x => x.text !== undefined && x.truncated !== undefined).map(x => x.text + (x.truncated ? " (cortado)" : "")).join(" | "))
-                compare(x[0].truncated, false, "NUMERO_DA_PARCELA cortado: " + x[0].text)
+                // A linha pode ainda estar nascendo (a lista cria aos poucos): o texto só se mede quando ela termina.
+                tryCompare(x[0], "truncated", false, 1000, "NUMERO_DA_PARCELA cortado: " + x[0].text)
                 verify(x[0].contentWidth <= x[0].width + 0.5 && x[0].lineCount <= 2, "NUMERO_DA_PARCELA passa da linha: " + x[0].text)
                 const texto = x[0].text.replace(/\\s+/g, " ")
                 verify(texto.indexOf(p.descricao.slice(0, 5)) === 0, "a descrição sumiu: " + texto)
@@ -426,7 +510,8 @@ CASOS = """
     // nada por cima de nada.
     function test_pagamento_inteiro_data() { return ["340x580", "360x720", "400x800", "760x700", "1000x700", "1366x768"].map(z => ({tag: z, z: z})) }
     function test_pagamento_inteiro(d) {
-        const l = conta(30, 3, d.z)
+        conta(30, 3, d.z)
+        const l = verPagamentos()
         l.forceActiveFocus()
         for (let k = 0; k < 3; ++k) {
             l.positionViewAtIndex(l.count - 3 + k, ListView.Beginning)
@@ -446,7 +531,9 @@ CASOS = """
                     verify(a === b || a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, "PAGAMENTO: " + a.t + " por cima de " + b.t)
             }
             const meio = t => { const c = caixas.filter(c => c.t === t)[0]; return c.y + c.h / 2 }
-            fuzzyCompare(meio("R$ " + p.valor), meio("Recibo"), 1.5, "PAGAMENTO: o valor e o Recibo desencontrados")
+            if (l.width < Tema.medida.janelinhaMaxima)
+                verify(meio("R$ " + p.valor) < meio("Recibo"), "valor antes das ações")
+            else fuzzyCompare(meio("R$ " + p.valor), meio("Recibo"), 1.5, "PAGAMENTO: o valor e o Recibo desencontrados")
         }
     }
     // Com a pergunta aberta, a janela encolhe, e a linha que perguntou deixa de existir: a resposta vale do mesmo jeito.
@@ -458,8 +545,10 @@ CASOS = """
         return r
     }
     function test_pergunta_e_a_janela_encolhe(d) {
-        const feitos = [], tirar = d.oque === "Tirar", l = conta(tirar ? 60 : 0, tirar ? 0 : 60, d.de)
-        parcelas_ = parcelas_.map(p => Object.assign({}, p, {situacao: "aberta", manual: true, vendaId: ""}))
+        const feitos = [], tirar = d.oque === "Tirar", parcelas = conta(tirar ? 60 : 0, tirar ? 0 : 60, d.de)
+        const l = tirar ? parcelas : verPagamentos()
+        // Tirar só existe para dívida manual sem nenhum recebimento.
+        parcelas_ = parcelas_.map(p => Object.assign({}, p, {situacao: "aberta", manual: true, vendaId: "", pago: "0,00", saldo: p.valor}))
         pagamentos_ = pagamentos_.map(p => Object.assign({}, p, {estornado: false, estornavel: true}))
         Api.respostas[tirar ? "conta_cancelar" : "recebimento_estornar"] = x => { feitos.push(x); return {ok: true, dados: {}} }
         t.carregarConta()
@@ -470,14 +559,19 @@ CASOS = """
         const alvo = vistas[vistas.length - 1], id = dado(alvo).id
         verify(vistas.length > 4, "poucas linhas à vista: " + vistas.length)
         const botao = todos(alvo, i => i.text === d.oque && typeof i.clicked === "function" && aVista(i))[0]
-        verify(botao, "sem o botão " + d.oque)
+        verify(botao, "sem o botão " + d.oque + " em " + id + " pago " + dado(alvo).pago
+               + " situação " + dado(alvo).situacao + " manual " + dado(alvo).manual)
         mouseClick(botao)
         tryVerify(() => ServicosDaTela.janelinhasAbertas.length === 1 && ServicosDaTela.janelinhasAbertas[0].opened, 2000, "a pergunta não abriu")
         const pergunta = ServicosDaTela.janelinhasAbertas[0]
         wait(300)
         for (const letra of "Engano") keyClick(letra)
         w.width = Number(d.ate.split("x")[0]); w.height = Number(d.ate.split("x")[1])
-        tryVerify(() => linha(id) === null, 3000, "a linha continua criada: a prova não prova nada")
+        // A trave mantém a linha atual viva mesmo fora da vista. Tirar a trave força a destruição que queremos provar.
+        l.currentIndex = -1
+        l.positionViewAtEnd()
+        tryVerify(() => linha(id) === null, 3000, "a linha continua criada: a prova não prova nada, " +
+                  id + " em " + lugar(id) + " para lista de " + l.height + " e folga de " + l.cacheBuffer)
         wait(200)
         verify(pergunta.opened)
         mouseClick(todos(pergunta.contentItem, i => i.text === d.oque && typeof i.clicked === "function")[0])
@@ -519,14 +613,16 @@ CASOS = """
         const l = conta(1, 0, d.z)
         parcelas_ = [Object.assign({}, parcelas_[0], {descricao: "Caderno", parcela: "1/1"})]
         t.carregarConta()
-        wait(100)
+        tryVerify(() => !w.descartandoClique && !w.descidaAnimando && !w.conferindoLinhaDoToque, 3000)
+        waitForRendering(l)
         const x = todos(l, i => String(i).startsWith("TextoComFim") && i.visible)
         compare(x.length, 1)
         compare(x[0].text.replace(/\\s+/g, " ").trim(), "Caderno · 1/1")
         const p = x[0].mapToItem(l, 0, 0)
         compare(t.marcadas.length, 0)
         mouseClick(l, p.x - 12 - 15, p.y + x[0].height / 2)
-        compare(t.marcadas.length, 1, "a caixinha não está à esquerda do título")
+        tryVerify(() => t.marcadas.length === 1, 1000, "a caixinha não está à esquerda do título")
+        compare(t.marcadas[0], parcelas_[0].id)
     }
     // "limite R$ 15.000,00 (livre R$ 2.550,00)" no alto da conta: a linha nunca quebra entre o "R$" e o valor.
     function test_limite_no_alto_data() { return ["340x580", "360x720", "400x800", "760x700", "1000x700"].map(z => ({tag: z, z: z})) }
@@ -586,7 +682,10 @@ if __name__ == "__main__":
         raise SystemExit(0)
     # As gravações do gerente passam pelo `comResumo` do Api.
     api = bancada.API.rstrip()[:-1] + "    function comResumo(cmd, dados) { return dados }\n}\n"
-    codigo = bancada.rodar(raiz, cortes.cena(CASOS), api=api, casos=["Cortes024::" + c for c in argumentos[1:]], tempo=900)
+    api = api.rstrip()[:-1] + "    signal conferirConsultas()\n}\n"
+    sistema = bancada.SISTEMA.rstrip()[:-1] + "    signal salvou(int pedido, string resposta)\n    function ocupado() { return false }\n}\n"
+    codigo = bancada.rodar(raiz, cortes.cena(CASOS), api=api, extras={"Sistema": sistema},
+                           casos=["Cortes024::" + c for c in argumentos[1:]], tempo=900)
     # O roteiro da guia do Receber acha a linha da parcela pelo tipo do título: ninguém mais o usa.
     donos = [f.stem for f in sorted((raiz / "app/qml").glob("*.qml")) if "TextoComFim {" in f.read_text(encoding="utf-8")]
     if donos != ["LinhaParcela"]:

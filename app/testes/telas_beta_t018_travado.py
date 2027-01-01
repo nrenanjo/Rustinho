@@ -82,6 +82,8 @@ def ficha_travada(loja, fotos, logs, conferir):
         rr.entrar("Ana")
         t = d.esperar(rr, lambda x: d.tem_texto(x, "Ana"), 30)
         abriu = clicar_abaixo_de(rr, "Ana", "Usuários", comeca=True)
+        d.esperar(rr, lambda x: d.tem_texto(x, "Alterar nome"), 15)
+        abriu = abriu and rr.clicar("Alterar nome")
         t = d.esperar(rr, lambda x: d.tem_texto(x, NOTA_FICHA), 15)
         rr.foto("-1-ficha")
         nota = vezes(t, NOTA_FICHA)
@@ -109,7 +111,7 @@ def ficha_travada(loja, fotos, logs, conferir):
 def gerente_novo_ativo(loja, fotos, logs, conferir):
     """T5 (parecer 77, B-8): no formulário de usuário novo, desmarcar "Ativo" e depois marcar "Tornar gerente" marca
     "Ativo" de novo; a Bia é criada gerente e ativa (sem isso, o núcleo recusaria o gerente inativo)."""
-    rr = u.Rustinho(loja, "TelaUsuarios", {}, fotos, "t018_novo")
+    rr = u.Rustinho(loja, "TelaUsuarios", {"comecarNovo": True}, fotos, "t018_novo")
     logs.append(rr.saida)
     try:
         rr.entrar("Ana")
@@ -158,8 +160,11 @@ def mapa_travado(loja, fotos, logs, conferir):
         nota = d.tem_texto(t, NOTA_MAPA)
         clicou = clicar_abaixo_de(rr, "Ana", "Quem é gerente")
         time.sleep(0.5)
-        salvou = d.trazer_a_vista(rr, "Salvar") and rr.clicar("Salvar")
-        t = d.esperar(rr, lambda x: d.tem_texto(x, RECUSA_MAPA), 6)
+        # O botão só aparece se algo mudou. F2 regrava a parte à vista mesmo sem alteração.
+        intacto = not d.tem_texto(rr.textos(), "Não salvo")
+        u.base.xdo("key", "F2")
+        t = d.esperar(rr, lambda x: d.tem_texto(x, RECUSA_MAPA) or "Salvo." in d.textos_limpos(x), 10)
+        salvou = intacto and "Salvo." in d.textos_limpos(t)
         rr.foto("-2-depois")
         recusa = d.tem_texto(t, RECUSA_MAPA)
         linha = linha_da_ana(loja)

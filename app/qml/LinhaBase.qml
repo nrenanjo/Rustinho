@@ -36,6 +36,7 @@ FocusScope {
     default property alias conteudoDaLinha: miolo.data
     // À direita, só ação diferente de abrir. Eles entram no Tab quando a linha é a atual.
     property alias botoesDaLinha: botoes.data
+    property alias espacoDasColunas: miolo.spacing
     // O lugar deles. Quando nem toda linha tem os mesmos, a tela diz a largura: as colunas não andam de uma para a outra.
     property real larguraDosBotoes: botoes.implicitWidth
     // Clique, toque, Enter ou Espaço (no interruptor, menos o Enter).

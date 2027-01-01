@@ -166,30 +166,31 @@ fn t004_o_que_pede_acao_volta_em_45_minutos() {
     assert_eq!(l.onde(ACAO), "fora");
 }
 
+/// Decisão do dono (25/12/2026, T161): o lembrete do dia volta em 45 minutos, como tudo o que continua por resolver. A
+/// virada do dia não encurta nem alonga esse tempo.
 #[test]
-fn t004_o_do_dia_so_volta_amanha() {
+fn t161_o_do_dia_volta_em_45_minutos() {
     let mut l = loja_com_avisos();
     assert_eq!(l.dispensar(DIA), true);
     assert_eq!(l.onde(DIA), "guardado");
-    // Quase o dia todo depois (o começo de hoje, no relógio daqui): ainda hoje.
-    l.sql(
-        "UPDATE aviso_dispensado SET dispensado_em =
-             strftime('%Y-%m-%dT%H:%M:%SZ', 'now', 'localtime', 'start of day', 'utc');",
-    );
-    assert_eq!(l.onde(DIA), "guardado", "não é em 45 minutos: só amanhã");
-    // A dispensa foi ontem, seja qual for a ocorrência gravada nela.
-    l.sql(
-        "UPDATE aviso_dispensado SET dispensado_em =
-             strftime('%Y-%m-%dT%H:%M:%SZ', 'now', 'localtime', 'start of day', '-1 second', 'utc');",
-    );
-    assert_eq!(l.onde(DIA), "na tela", "um segundo antes da meia-noite já é ontem");
+    l.passou("-44 minutes");
+    assert_eq!(l.onde(DIA), "guardado", "44 minutos: ainda não volta");
+    l.passou("-45 minutes");
+    assert_eq!(l.onde(DIA), "na tela", "45 minutos: volta, sem esperar o dia seguinte");
+    // Dispensado antes da meia-noite: a ocorrência é a de ontem, e o prazo continua o mesmo.
+    assert_eq!(l.dispensar(DIA), true);
+    l.sql("UPDATE aviso_dispensado SET marca = date(marca, '-1 day');");
+    l.passou("-44 minutes");
+    assert_eq!(l.onde(DIA), "guardado", "a meia-noite não o traz antes da hora");
+    l.passou("-45 minutes");
+    assert_eq!(l.onde(DIA), "na tela", "e não o segura depois dela");
+    // Fechar e abrir não muda a conta.
     l.dispensar(DIA);
-    // O dia virou: a dispensa é de ontem.
-    l.sql(
-        "UPDATE aviso_dispensado SET marca = date(marca, '-1 day'),
-             dispensado_em = strftime('%Y-%m-%dT%H:%M:%SZ', dispensado_em, '-1 day');",
-    );
-    assert_eq!(l.onde(DIA), "na tela", "amanhã ele volta");
+    l.passou("-10 minutes");
+    l.reabrir("Ana");
+    assert_eq!(l.onde(DIA), "guardado");
+    l.passou("-45 minutes");
+    assert_eq!(l.onde(DIA), "na tela");
 }
 
 /// A notícia (no clique) e a que só informa (quando os 5 segundos passam) não voltam naquela ocorrência: nem em 45

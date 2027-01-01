@@ -3,132 +3,99 @@ import QtQuick.Layouts
 import rustinho
 
 // Uma conta a pagar (parcela) na lista do Financeiro.
-Rectangle {
+LinhaBase {
     id: linha
     property var item: ({})
     property int indice: 0
+    property alias botaoPagar: botao
 
     signal abrir()
     signal pagar()
 
     readonly property bool fechada: item.situacao === "paga" || item.situacao === "cancelada"
-    readonly property var cores: ({ vencida: Tema.rosa, hoje: Tema.amarelo, aberta: Tema.papel,
-                                    paga: Tema.verde, cancelada: Tema.roxo ? Tema.papel : Tema.sombra(0.08) })
     readonly property var nomes: ({ vencida: "Vencida", hoje: "Vence hoje", aberta: "Em aberto", paga: "Paga", cancelada: "Tirada" })
 
-    radius: Tema.raio
-    color: sobre.hovered ? Qt.darker(corBase, 1.04) : corBase
-    palette.window: Tema.superficie(color)
-    // Faixas alternadas (V-6): no roxo, clara e escura com o texto invertido.
-    readonly property bool par: (indice + 1) % 2 === 0
-    readonly property color corBase: Tema.faixa(par)
-    implicitHeight: Math.max(64, conteudoConta.implicitHeight + 14)
+    property real vencimento: Tema.medida.linhaDupla + Tema.medida.linha
+    property real categoria: Tema.medida.linhaDupla * 2
+    property real saldo: vencimento
+    property real situacao: vencimento
+    readonly property bool compacta: width < Tema.medida.janelinhaMaxima
+    readonly property string atraso: item.diasAtraso > 0 ? item.diasAtraso + (item.diasAtraso === 1 ? " dia" : " dias") + " atrasada" : ""
+    readonly property string valor: Tema.valor(fechada ? item.valor : item.saldo, "financeiro")
+    readonly property string parcial: !fechada && item.pago !== "0,00" && item.pago ? "de R$ " + Tema.valor(item.valor, "financeiro") : ""
+    readonly property string descricao: Tema.sigiloTexto(item.descricao || "", "financeiro")
+    readonly property string documento: Tema.mascaraGrupo(item.documento, "financeiro")
+    readonly property string parcela: item.parcela && item.parcela !== "1/1" ? "parcela " + item.parcela : ""
+    readonly property string fornecedor: item.fornecedor && item.descricao.indexOf(item.fornecedor) < 0 ? item.fornecedor : ""
+    readonly property string estado: nomes[item.situacao] || ""
+    readonly property color erro: Tema.tintaNo(corDoFundo, Tema.vermelho)
 
-    RowLayout {
-        id: conteudoConta
-        anchors.fill: parent
-        anchors.leftMargin: Tema.estreito ? 12 : 18
-        anchors.rightMargin: 14
-        spacing: 14
+    ordemDaLinha: indice
+    duasLinhas: true
+    nomeDaLinha: [descricao, fornecedor, documento, parcela, item.vencimento, atraso,
+                  item.categoria, valor, parcial, estado].filter(Boolean).join(", ")
+    onAbriuLinha: abrir()
 
-        ColumnLayout {
-            visible: !Tema.estreito
-            spacing: 0
-            Layout.preferredWidth: 96
-            Text {
-                text: linha.item.vencimento || ""
-                textFormat: Text.PlainText
-                color: linha.item.situacao === "vencida" ? Tema.vermelhoDaFaixa(linha.par) : Tema.tintaDaFaixa(linha.par)
-                font.family: Tema.texto
-                font.weight: Font.DemiBold
-                font.pixelSize: 15
-            }
-            Text {
-                text: linha.item.diasAtraso > 0 ? linha.item.diasAtraso + (linha.item.diasAtraso === 1 ? " dia" : " dias") + " atrasada" : (linha.item.parcela !== "1/1" ? "parcela " + linha.item.parcela : "")
-                textFormat: Text.PlainText
-                visible: text !== ""
-                color: linha.item.diasAtraso > 0 ? Tema.vermelhoDaFaixa(linha.par) : Tema.tintaSuaveDaFaixa(linha.par)
-                font.family: Tema.texto
-                font.pixelSize: 12
-            }
+    ColunaDaLoja {
+        visible: !linha.compacta
+        largura: linha.vencimento
+        titulo: linha.item.vencimento || ""
+        apoio: linha.atraso
+        tinta: linha.item.situacao === "vencida" ? linha.erro : linha.corDoTexto
+        secundaria: linha.erro
+    }
+    ColumnLayout {
+        Layout.fillWidth: true
+        Layout.preferredWidth: 0
+        spacing: 0
+        ColunaDaLoja {
+            titulo: linha.descricao
+            apoio: linha.compacta ? [linha.estado, linha.parcela, "R$ " + linha.valor, linha.parcial].filter(Boolean).join(" · ")
+                                 : [linha.fornecedor, linha.documento, linha.parcela].filter(Boolean).join(" · ")
+            quebrar: linha.compacta
         }
-
-        ColumnLayout {
-            spacing: 0
+        // Quando falta largura, a linha quebra em vez de cortar a data.
+        TextoEmPedacos {
+            pedacos: ["vence " + (linha.item.vencimento || "") + (linha.atraso ? " (" + linha.atraso + ")" : ""),
+                      linha.fornecedor, linha.item.categoria, linha.documento]
+            visible: linha.compacta
+            // Largura inicial independente do texto enquanto a janela muda de tamanho.
+            width: Tema.medida.janelinha / 2
+            color: linha.item.situacao === "vencida" ? linha.erro : linha.corDoApoio
+            font: Tema.letra.apoio
             Layout.fillWidth: true
-            Text {
-                text: linha.item.descricao || ""
-                textFormat: Text.PlainText
-                color: Tema.tintaDaFaixa(linha.par)
-                font.family: Tema.fonteLinha
-                font.weight: Font.Bold
-                font.pixelSize: 20
-                elide: Text.ElideRight
-                Layout.fillWidth: true
-            }
-            // Quando falta largura, a linha quebra em vez de cortar a data.
-            TextoEmPedacos {
-                pedacos: [Tema.estreito ? "vence " + (linha.item.vencimento || "") + (linha.item.diasAtraso > 0 ? " (" + linha.item.diasAtraso + (linha.item.diasAtraso === 1 ? " dia" : " dias") + " atrasada)" : "") : "",
-                          linha.item.fornecedor && linha.item.descricao.indexOf(linha.item.fornecedor) < 0 ? linha.item.fornecedor : "",
-                          linha.item.categoria, linha.item.documento]
-                visible: text !== ""
-                // Sem nada para mostrar, o Layout não lhe dá largura, e ela seguia o texto, que depende dela: quando a janela
-                // estreitava e o vencimento vinha para cá, um esperava pelo outro.
-                width: 300
-                color: Tema.estreito && linha.item.situacao === "vencida" ? Tema.vermelhoDaFaixa(linha.par) : Tema.tintaSuaveDaFaixa(linha.par)
-                font.family: Tema.serifa
-                font.italic: true
-                font.pixelSize: 13
-                maximumLineCount: 3
-                Layout.fillWidth: true
-            }
-        }
-
-        Chip {
-            visible: !Tema.estreito && texto !== ""
-            texto: linha.nomes[linha.item.situacao] || ""
-            color: linha.cores[linha.item.situacao] || Tema.papel
-            corTexto: linha.item.situacao === "vencida" ? Tema.vermelho : Tema.tinta
-        }
-
-        ColumnLayout {
-            spacing: 0
-            Layout.preferredWidth: Tema.estreito ? -1 : 120
-            Text {
-                text: "R$ " + (linha.fechada ? linha.item.valor : linha.item.saldo)
-                textFormat: Text.PlainText
-                color: Tema.tintaDaFaixa(linha.par)
-                font.family: Tema.texto
-                font.weight: Font.Bold
-                font.pixelSize: 17
-                Layout.alignment: Qt.AlignRight
-            }
-            Text {
-                visible: !linha.fechada && linha.item.pago !== "0,00"
-                text: "de R$ " + linha.item.valor
-                textFormat: Text.PlainText
-                color: Tema.tintaSuaveDaFaixa(linha.par)
-                font.family: Tema.texto
-                font.pixelSize: 12
-                Layout.alignment: Qt.AlignRight
-            }
-        }
-
-        Item {
-            Layout.preferredWidth: Math.max(pagar.implicitWidth, Tema.estreito ? 64 : 84)
-            implicitHeight: 36
-            Botao {
-                id: pagar
-                anchors.fill: parent
-                visible: !linha.fechada
-                text: "Pagar"
-                tipo: "secundario"
-                onClicked: linha.pagar()
-            }
+            Layout.preferredWidth: 0
         }
     }
-
-    HoverHandler { id: sobre; cursorShape: Qt.PointingHandCursor }
-    PressaoLinha { id: pressaoLinha1 }
-    TapHandler { onTapped: p => { if (pressaoLinha1.clique(p)) linha.abrir() } }
+    ColunaDaLoja {
+        visible: !linha.compacta
+        largura: linha.categoria
+        titulo: linha.item.categoria || ""
+    }
+    ColunaDaLoja {
+        visible: !linha.compacta
+        largura: linha.saldo
+        direita: true
+        titulo: linha.valor
+        apoio: linha.parcial
+    }
+    Item {
+        visible: !linha.compacta
+        Layout.preferredWidth: linha.situacao
+        implicitHeight: selo.height
+        Chip {
+            id: selo
+            texto: linha.estado
+            funcao: ({ vencida: "erro", hoje: "atencao", paga: "certo" })[linha.item.situacao] || "neutro"
+        }
+    }
+    larguraDosBotoes: compacta ? botao.implicitWidth : Tema.medida.linhaDupla + Tema.e5
+    botoesDaLinha: Botao {
+        id: botao
+        visible: !linha.fechada
+        text: "Pagar"
+        pequeno: true
+        tipo: "secundario"
+        onClicked: linha.pagar()
+    }
 }

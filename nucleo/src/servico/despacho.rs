@@ -63,7 +63,7 @@ pub const COMANDOS_DE_DINHEIRO: &[(&str, &str)] = &[
     ("pagar_alterar", "pagar::alterar"),
     ("pagar_cancelar", "pagar::cancelar"),
     ("compra_atualizar", "compras::atualizar"),
-    ("compra_lancar", "compras::lancar"),
+    ("compra_lancar", "compras::lancar_com_parcelas"),
     ("compra_estornar", "compras::estornar"),
     ("devolucao_desfazer", "devolucoes::desfazer"),
     ("movimento_estornar", "financeiro::estornar_movimento"),
@@ -96,6 +96,9 @@ pub enum Classe {
     /// "simultaneidade" ou "gerente"): o gerente, quem a loja liberou, ou a
     /// consulta da tela com a senha do gerente.
     ConsultaDoGerente(&'static str),
+    /// Mesma permissão de consulta. Registra no banco as tentativas de senha
+    /// e por isso não pode rodar depois de uma falha interna grave.
+    ConsultaComTentativas(&'static str),
     /// Grava, e é de uma ação do gerente: o gerente, quem a loja liberou, ou
     /// a senha do gerente digitada para esta gravação.
     Gerente(&'static str),
@@ -109,7 +112,7 @@ impl Classe {
     /// A ação do gerente que o comando exige, se exige.
     pub fn acao(self) -> Option<&'static str> {
         match self {
-            Classe::ConsultaDoGerente(a) | Classe::Gerente(a) => Some(a),
+            Classe::ConsultaDoGerente(a) | Classe::ConsultaComTentativas(a) | Classe::Gerente(a) => Some(a),
             _ => None,
         }
     }
@@ -146,6 +149,11 @@ pub struct Comando {
 /// serviço, com a regra de sempre (senhas do gerente digitadas, ações que a
 /// loja liberou, consulta da tela).
 pub trait Acesso {
+    /// Releia a conta conectada na reserva de escrita. Um leitor sem sessão de gravação não confirma.
+    fn conferir_sessao_ativa(&self, _conn: &Connection) -> Resultado<()> {
+        Err(Erro::campo("sessao", "Entre de novo para salvar."))
+    }
+
     /// Pode fazer esta ação do gerente sem senha? (é gerente, ou a loja
     /// liberou a ação para todos na pílula Gerente.)
     fn pode_sem_senha(&mut self, conn: &Connection, acao: &str) -> Resultado<bool>;
@@ -160,6 +168,15 @@ pub trait Acesso {
     /// de uma vez os preços já cadastrados). Quem não sabe da senha recusa.
     fn exigir_senha(&mut self, _conn: &Connection, acao: &str) -> Resultado<()> {
         Err(erro_confirme_com_a_senha(acao))
+    }
+
+    /// Reler o cargo e a autorização depois de reservar a gravação.
+    fn gerente_atual(&mut self, conn: &Connection) -> Resultado<bool> {
+        self.pode_sem_senha(conn, "gerente")
+    }
+
+    fn gerente_autorizou(&mut self, tx: &rusqlite::Transaction<'_>, gerente: bool) -> Resultado<bool> {
+        Ok((gerente && self.gerente_atual(tx)?) || self.exigir_senha(tx, "gerente").is_ok())
     }
 }
 
@@ -183,6 +200,8 @@ pub(crate) fn erro_confirme_com_a_senha(acao: &str) -> Erro {
 /// comando, como sempre foi.
 pub struct Pedido<'a> {
     pub conn: &'a mut Connection,
+    /// A origem é a autorização visual da sessão, nunca um valor do JSON.
+    pub(crate) financeiro_visivel: bool,
     /// Este caixa (`dispositivo_id`).
     pub disp: &'a str,
     /// Quem está conectado.
@@ -194,7 +213,9 @@ pub struct Pedido<'a> {
     /// R0 (QT-1): a operação de `NAO_REPETIR` desta chamada (a chave que a tela mandou). O atendente a
     /// marca como feita DENTRO da própria transação, antes do `commit` (veja [`marcar_feita`]).
     pub operacao: Option<crate::operacoes::Operacao>,
-    acesso: &'a mut dyn Acesso,
+    // Para validar novamente uma autorização dentro da transação que faz a gravação.
+    pub(crate) acesso: &'a mut dyn Acesso,
+    pub(crate) recuo_observado: Option<crate::cadastros::sem_uso::relogio::Observacao>,
 }
 
 impl<'a> Pedido<'a> {
@@ -207,7 +228,18 @@ impl<'a> Pedido<'a> {
         defeito: Option<&'a str>,
         acesso: &'a mut dyn Acesso,
     ) -> Pedido<'a> {
-        Pedido { conn, disp, usuario_id, gerente, modo_seguro, defeito, operacao: None, acesso }
+        Pedido {
+            conn,
+            disp,
+            usuario_id,
+            gerente,
+            modo_seguro,
+            defeito,
+            operacao: None,
+            acesso,
+            recuo_observado: None,
+            financeiro_visivel: false,
+        }
     }
 
     /// R0: o mesmo pedido, levando a operação desta chamada.
@@ -236,9 +268,7 @@ impl<'a> Pedido<'a> {
         self.acesso.exigir_senha(self.conn, acao)
     }
 
-    /// Pode ver custo e % de lucro das peças (D-09): quem vê os resultados
-    /// (a mesma regra de `Servico::ve_custos`). Na consulta de uma tela de
-    /// resultados com a senha do gerente, o cadastro não abre (é outra tela).
+    /// Custos dos relatórios e das tabelas. A ficha usa custos_ficha.
     pub fn ve_custos(&mut self) -> Resultado<bool> {
         self.pode_sem_senha("resultados")
     }

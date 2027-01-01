@@ -62,6 +62,7 @@ TELA = u.TELA
 ESPERADAS = {}  # J3–J6 (H24) saíram com a correção do passo 7.2
 PERGUNTA = "Desistir de juntar este caixa?"
 TITULO_JUNTAR = "Juntar este caixa"
+TITULO_RECEBENDO = "Recebendo os dados da loja"
 # 0.9.19 (protocolo 4): um convite bem formado e um endereço onde não há loja
 # (a porta 9 do próprio computador: a conexão é recusada na hora).
 CONVITE_SEM_LOJA = "ABCDE-FGHJK-LMNPQ-RSTUV-WXYZ2-3"
@@ -100,7 +101,11 @@ def na_tela(textos, texto):
 
 
 def boas_vindas(textos):
-    return any(base.simples(t).startswith("ja uso o rustinho") for t in sem_textos_especiais(textos))
+    return any(base.simples(t).startswith("juntar este computador") for t in sem_textos_especiais(textos))
+
+
+def sem_resposta(textos):
+    return na_tela(textos, "O outro computador não respondeu. Veja se ele está ligado e na mesma rede.")
 
 
 def pergunta(textos):
@@ -156,7 +161,7 @@ def sem_dado(como, fotos, logs, conferir):
     rr = abrir(pasta, fotos, f"{codigo.lower()}_sem_dado_{como}", logs)
     try:
         t = esperar(rr, boas_vindas)
-        if not boas_vindas(t) or not rr.clicar("Já uso o Rustinho", comeca=True):
+        if not boas_vindas(t) or not rr.clicar("Juntar este computador", comeca=True):
             conferir(codigo, f"sem dado chegado, {nome} desiste sem perguntar", False,
                      f"não medido: as boas-vindas não apareceram (veja {rr.saida})")
             return
@@ -177,11 +182,13 @@ def sem_dado(como, fotos, logs, conferir):
                      "não medido: sem o botão \"Entrar na loja\"")
             return
         # A conexão é recusada na hora: a tela mostra o erro no convite e continua.
-        t = esperar(rr, lambda x: any("rede" in base.simples(tx) and "falha" in base.simples(tx)
-                                       for tx in sem_textos_especiais(x)), 15)
-        time.sleep(1.0)
+        t = esperar(rr, sem_resposta, 15)
         antes = banco(pasta)
         rr.foto("-1-nao-achou")
+        if not sem_resposta(t):
+            conferir(codigo, f"sem dado chegado, {nome} desiste sem perguntar", False,
+                     "não apareceu o aviso do computador que não respondeu")
+            return
         if antes["tentativa"] != 0 or antes["troca_ligada"] != 0 or antes["de_outro_caixa"] != 0:
             conferir(codigo, f"sem dado chegado, {nome} desiste sem perguntar", False,
                      f"a entrada que não achou a loja deixou rastro: {antes}")
@@ -208,10 +215,10 @@ def com_dado(como, modelo, fotos, logs, conferir):
     rr = abrir(pasta, fotos, f"com_dado_{como}", logs)
     vista = None
     try:
-        t = esperar(rr, lambda x: na_tela(x, TITULO_JUNTAR))
+        t = esperar(rr, lambda x: na_tela(x, TITULO_RECEBENDO))
         antes = banco(pasta)
         rr.foto("-1-juntar")
-        if not na_tela(t, TITULO_JUNTAR) or antes["de_outro_caixa"] == 0 or antes["usuarios"] != 0:
+        if not na_tela(t, TITULO_RECEBENDO) or antes["de_outro_caixa"] == 0 or antes["usuarios"] != 0:
             for c in (("J3", "J4", "J6") if como == "seta" else ("J5", "J4")):
                 conferir(c + ("" if c != "J4" else f"-{como}"), "com dado chegado", False,
                          f"não medido: a tela de juntar com dado chegado não abriu ({antes}; veja {rr.saida})")
@@ -221,7 +228,7 @@ def com_dado(como, modelo, fotos, logs, conferir):
         rr.foto("-2-pergunta")
         vista = pergunta(t)
         meio = banco(pasta)
-        aberta = vista is not None and na_tela(t, TITULO_JUNTAR) and meio == antes
+        aberta = vista is not None and na_tela(t, TITULO_RECEBENDO) and meio == antes
         if como == "seta":
             conferir("J3", "com dado chegado, a seta pergunta antes de desistir (e nada sai com a pergunta aberta)",
                      aberta, f"pergunta {vista}; antes {antes}; com a pergunta {meio}; "
@@ -240,7 +247,7 @@ def com_dado(como, modelo, fotos, logs, conferir):
         rr.foto("-3-pergunta-fechada")
         fechada = banco(pasta)
         conferir(f"J4-{como}", f"{'a seta da pergunta' if como == 'seta' else 'o Esc'} fecha a pergunta sem desistir",
-                 pergunta(t) is None and na_tela(t, TITULO_JUNTAR) and not boas_vindas(t) and fechada == antes,
+                 pergunta(t) is None and na_tela(t, TITULO_RECEBENDO) and not boas_vindas(t) and fechada == antes,
                  f"pergunta {pergunta(t)}; antes {antes}; depois {fechada}")
         if como == "seta":
             # J6: de novo a seta e, agora, "Desistir".

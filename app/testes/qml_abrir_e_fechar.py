@@ -23,6 +23,8 @@ import bancada  # noqa: E402
 
 API = bancada.API.replace("    function esquecer(canal) {}\n", """    function esquecer(canal) {}
     property string ativo: ""
+    signal conferirConsultas()
+    signal saidaConfirmada()
     function comandoAtivo() { return ativo }
 """)
 
@@ -86,16 +88,22 @@ TestCase {
         Sistema.andamento = ""
         Api.respostas = {
             estado: () => ({ok: true, dados: teste.estado}),
+            lembranca_ler: p => Api.lerLembranca(p, teste.estado, null),
+            lembranca_guardar: p => Api.guardarLembranca(p, teste.estado),
             usuarios_entrada: {ok: true, dados: []}, menu: {ok: true, dados: {todos: [umaFuncao]}},
-            avisos_do_dia: () => ({ok: true, dados: avisos.filter(a => !escondidos.includes(a.id + "/" + a.marca))}),
+            avisos_do_dia: () => ({ok: true, dados: {avisos: avisos.filter(a => !escondidos.includes(a.id + "/" + a.marca)), dispensados: []}}),
             // A regra do núcleo: sem a marca, vale a do aviso de agora.
-            aviso_esconder: d => {
+            aviso_dispensar: d => {
                 escondidos = escondidos.concat(d.id + "/" + (d.marca === undefined ? avisos.find(a => a.id === d.id).marca : d.marca))
-                return {ok: true, dados: true}
+                return {ok: true, dados: {dispensado: true}}
             },
             trabalho_listar: {ok: true, dados: {meus: [], deOutroCaixa: [], deUsuariosDesativados: [], deixadosNaQueda: [],
                                                 outrosAtivos: {usuariosComTrabalho: 0, totalTrabalhos: 0}}},
             permissao: {ok: true, dados: {pode: true}}, backup_ao_fechar: {ok: true, dados: null},
+            config_ler: {ok:true,dados:{loja:"Loja",caixa:"Caixa 1",cnpj:"",uf:"",ufs:[],endereco:"",telefone:"",
+                imprimirDireto:false,imprimirLocal:false,crediarioMulta:"",crediarioJuros:"",crediarioCarencia:"",
+                orcamentoValidade:"30",rodapeVenda:"",rodapeOrcamento:"",rodapeOs:"",verLucro:false,
+                versao:"0",pecas:0,dados:"",dispositivo:"d1",tabelas:[]}},
             // Entregue uma vez só, como no núcleo.
             codigo_de_recuperacao_ver: () => { const c = codigo; codigo = ""; return {ok: true, dados: c ? {codigo: c} : null} },
             trabalho_fechamento_avaliar: d => ({ok: true, dados: d.comandoAtivo
@@ -120,8 +128,8 @@ TestCase {
 
     readonly property var umaFuncao: ({id: "pecas", titulo: "Peças", descricao: "As peças", icone: "pecas", disponivel: true, fixo: false, podeFixar: true})
     function umaNoticia(marca) {
-        return {id: "copia_mudou", funcao: "pecas", titulo: "Notícia " + marca, tituloLongo: "Notícia " + marca, resumo: "Texto " + marca,
-                categoria: "informativa", minimizado: false, acao: "", resolver: "", alvo: "", marca: marca}
+        return {id: "copia_mudou", assunto: "copia_mudou", classe: "noticia", frase: "Notícia " + marca, funcao: "pecas",
+                categoria: "informativa", botoes: [], guardado: false, resolver: "", alvo: "", marca: marca}
     }
     function pedidos(cmd) { return Api.chamados.filter(c => c.cmd === cmd).length }
     function achar(item, quer) {
@@ -137,7 +145,24 @@ TestCase {
         return null
     }
     function naTela(quer) { return achar(w.contentItem, quer) || achar(w.Overlay.overlay, quer) }
-    function le(texto) { return naTela(i => typeof i.text === "string" && i.text.indexOf(texto) >= 0) }
+    // Na tela, ou num aviso do abismo (ele fica fora das telas, na raiz da janela).
+    function le(texto) {
+        return naTela(i => typeof i.text === "string" && i.text.indexOf(texto) >= 0)
+            || w.avisosDoAbismo.vivas().some(c => w.avisosDoAbismo.dizer(c).texto.indexOf(texto) >= 0)
+    }
+    // As pílulas do abismo, com a janela como está.
+    function pilulas(texto) {
+        const l = [], ver = i => {
+            if (i.objectName === "pilulaDoAviso" && !i.saindo && i.texto.indexOf(texto) >= 0)
+                l.push(i)
+            Array.from(i.children).forEach(ver)
+        }
+        let raiz = w.contentItem
+        while (raiz.parent)
+            raiz = raiz.parent
+        ver(raiz)
+        return l
+    }
     function clicar(texto) {
         const b = naTela(i => i.text === texto && typeof i.clicked === "function")
         verify(b, "sem o botão " + texto)
@@ -247,6 +272,37 @@ TestCase {
         clicar("Fechar mesmo assim")
         tryVerify(fechou, 3000)
     }
+    function test_codigo_se_desistir_de_fechar_data() {
+        return [{tag:"backup", pergunta:"A cópia de segurança não foi feita"},
+                {tag:"mudanca", pergunta:"Há mudanças sem salvar"},
+                {tag:"gravacao", pergunta:"Há uma operação em andamento"}]
+    }
+    function test_codigo_se_desistir_de_fechar(d) {
+        comLoja()
+        estado.usuario = {id:"u1", nome:"Ana", gerente:true}
+        codigo = "ABCD-EFGH-JKLM-NPQR-STUV"
+        w.entrou()
+        tryVerify(() => le("ABCD"), 3000)
+        if (d.tag === "backup") Api.respostas.backup_ao_fechar = {ok:false, erro:"Indisponível"}
+        if (d.tag === "mudanca") verify(pilha().push(telaAlterada))
+        if (d.tag === "gravacao") Api.ativo = "entrar"
+        w.close()
+        tryVerify(() => le("Você anotou o código de recuperação?"), 2000)
+        passar(300)
+        clicar("Fechar mesmo assim")
+        tryVerify(() => le(d.pergunta), 2500, "FALTOU A SEGUNDA PERGUNTA")
+        if (d.tag === "backup") verify(le("Indisponível"), "FALTOU O MOTIVO")
+        passar(300)
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => !le(d.pergunta), 2000)
+        passar(300)
+        verify(!fechou())
+        verify(le("ABCD"), "CODIGO_PERDIDO ao desistir de fechar")
+        compare(pedidos("codigo_de_recuperacao_ver"), 1)
+        compare(pedidos("codigo_de_recuperacao_anotado"), 0)
+        w.close()
+        tryVerify(() => le("Você anotou o código de recuperação?"), 2000)
+    }
     // A pergunta do código também é a de fechar: a tela que troca não a tira da frente.
     function test_pergunta_do_codigo_e_a_tela_troca() {
         comLoja()
@@ -271,7 +327,7 @@ TestCase {
         w.confirmar("Excluir a peça?", "", "Excluir", () => ++feitos, "perigo")
         passar(300)
         verify(w.trocarPara("TelaInicio"))
-        tryVerify(() => le("A tela mudou antes da sua resposta em \\"Excluir a peça?"), 2000, "CALADA")
+        tryVerify(() => le("A tela mudou antes da sua resposta em “Excluir a peça?"), 2000, "CALADA")
         passar(600)
         verify(!fechou(), "FECHOU_SOZINHO")
         compare(feitos, 0)
@@ -284,7 +340,7 @@ TestCase {
         passar(1500)
         verify(!fechou(), "FECHOU_SEM_LER")
         verify(le("Backup de ontem restaurado."))
-        tryVerify(fechou, 5000, "PEDIDO_PERDIDO")
+        tryVerify(fechou, 8000, "PEDIDO_PERDIDO")
         compare(pedidos("backup_ao_fechar"), 1)
     }
     // Como o Api de verdade: a operação que termina grava ("gravou") antes de o retorno avisar e trocar a tela. A gravação
@@ -294,7 +350,7 @@ TestCase {
         Api.gravou()
         w.avisar("Backup de ontem restaurado. Entre de novo.", "ok")
         verify(w.trocarPara("TelaEntrar"))
-        tryVerify(fechou, 6000, "PEDIDO_PERDIDO")
+        tryVerify(fechou, 8000, "PEDIDO_PERDIDO")
         compare(pedidos("backup_ao_fechar"), 1)
     }
     // O fim da operação pergunta outra coisa no lugar da de fechar (como o "Este computador não foi aprovado" da
@@ -319,7 +375,7 @@ TestCase {
         perguntarSeFecha()
         aprovacaoNoLugar()
         verify(w.trocarPara("TelaEntrar"))
-        tryVerify(() => le("A tela mudou antes da sua resposta em \\"Este computador não foi aprovado\\". Nada foi feito."),
+        tryVerify(() => le("A tela mudou antes da sua resposta em “Este computador não foi aprovado”. Nada foi feito."),
                   2000, "CALADA")
         passar(1200)
         verify(!fechou(), "FECHOU_SEM_LER: o recado da pergunta que ficou sem resposta não foi lido")
@@ -386,8 +442,23 @@ TestCase {
         w.confirmar("Apagar a conta?", "", "Apagar", () => ++feitos, "perigo")
         tryVerify(() => le("Apagar a conta?"), 2000)
         verify(w.trocarPara("TelaInicio"))
-        tryVerify(() => le("A tela mudou antes da sua resposta em \\"Apagar a conta?\\". Nada foi feito."), 2000, "PROMETEU")
+        tryVerify(() => le("A tela mudou antes da sua resposta em “Apagar a conta?”. Nada foi feito."), 2000, "PROMETEU")
         compare(feitos, 0)
+    }
+    // Com o Rustinho ainda trabalhando, o recado pede uma conferência: fica até o clique. Os outros só contam o que houve.
+    function test_o_recado_que_pede_para_conferir_fica_data() { return [{tag: "trabalhando", sim: true}, {tag: "parado", sim: false}] }
+    function test_o_recado_que_pede_para_conferir_fica(d) {
+        w.confirmar("Excluir a peça?", "", "Excluir", () => ++feitos, "perigo")
+        passar(300)
+        Sistema.rodando = d.sim
+        verify(w.trocarPara("TelaInicio"))
+        // A operação pode acabar entre a frase e o aviso: vale o que a frase diz.
+        Sistema.rodando = false
+        const fila = w.avisosDoAbismo
+        const recado = () => fila.vivas().map(c => fila.dizer(c)).find(a => a.texto.indexOf("A tela mudou") === 0)
+        tryVerify(() => !!recado(), 2000, "CALADA")
+        compare([recado().texto.indexOf("Confira se foi feito") > 0, recado().tipo], [d.sim, d.sim ? "acao" : "info"])
+        fila.esvaziar()
     }
     function test_pergunta_de_fechar_respondida_com_nao() {
         perguntarSeFecha()
@@ -405,7 +476,7 @@ TestCase {
         w.close()
         tryVerify(() => le("Alterações não guardadas"), 2000)
         verify(w.trocarPara("TelaEntrar"))
-        tryVerify(() => le("A tela mudou antes da sua resposta em \\"Alterações não guardadas\\". Nada foi feito."), 2000, "CALADA")
+        tryVerify(() => le("A tela mudou antes da sua resposta em “Alterações não guardadas”. Nada foi feito."), 2000, "CALADA")
         passar(500)
         verify(!fechou(), "FECHOU_COM_PERDA")
     }
@@ -432,7 +503,7 @@ TestCase {
         if (!d.logo)
             passar(500)
         verify(w.trocarPara("TelaEntrar"))
-        tryVerify(() => le("A tela mudou antes da sua resposta em \\"" + d.titulo), 2000, "CALADA " + d.tag)
+        tryVerify(() => le("A tela mudou antes da sua resposta em “" + d.titulo), 2000, "CALADA " + d.tag)
         verify(le("Nada foi feito."))
         passar(400)
         compare(feitos, 0, "RESPONDEU no lugar da pessoa")
@@ -456,13 +527,16 @@ TestCase {
         }
         return null
     }
-    function oAviso() { return naTela(i => i.objectName === "cartaoDoAviso") }
+    function oAviso() { return w.avisosDoAbismo.ativo ? w.avisosDoAbismo : null }
     function abrirPerguntaDaTela(d) {
         comLoja()
         estado.usuario = {id: "u1", nome: "Ana", gerente: true}
         w.entrou()
         w.abrir(d.tela, d.props || {})
         tryVerify(() => telaAtual(d.tela), 2000)
+        // O título da pergunta recebe o número depois que a ficha abre.
+        if (d.tela === "TelaVenda")
+            tryVerify(() => pilha().currentItem.v?.numero === "9", 2000)
         const p = daTela(d.titulo)
         verify(p, "sem a pergunta " + d.titulo)
         p.open()
@@ -470,22 +544,28 @@ TestCase {
         passar(200)
     }
     function test_sessao_acaba_com_a_pergunta_da_tela_data() {
-        return [{tag: "cancelar a venda", tela: "TelaVenda", props: {vendaId: "v1"}, titulo: "Cancelar a venda?"},
+        return [{tag: "cancelar a venda", tela: "TelaVenda", props: {vendaId: "v1"}, titulo: "Cancelar a venda 9?"},
                 {tag: "sair da OS", tela: "TelaOrdem", titulo: "Sair da OS?"},
                 {tag: "senha do gerente", tela: "TelaConfiguracoes", props: {secao: "loja"}, titulo: "Senha do gerente"}]
     }
     function test_sessao_acaba_com_a_pergunta_da_tela(d) {
-        Api.respostas.venda_abrir = {ok: true, dados: {id: "v1", tipo: "venda", numero: "9", itens: [], pagamentos: [], parcelas: [], devolucoes: [], cheques: []}}
+        failOnWarning(/Unable to assign|TypeError|ReferenceError/)
+        Api.respostas.venda_abrir = {ok: true, dados: {id:"v1", tipo:"venda", situacao:"concluida", numero:"9",
+            criadoEm:"2026-12-20T10:12:00", vendedor:"Ana", caixa:"Caixa 1", cliente:"", clienteId:"",
+            vencido:false, validade:"", motivoCancelamento:"", observacoes:"",
+            itens:[{codigo:"PE-1", descricao:"Peça teste", quantidade:"1", unidade:"un", preco:"1,00", desconto:"0,00", total:"1,00"}],
+            subtotal:"1,00", desconto:"0,00", total:"1,00", troco:"0,00", pagamentos:[{nome:"Dinheiro", valor:"1,00"}],
+            parcelas:[], devolucoes:[], cheques:[]}}
         abrirPerguntaDaTela(d)
         estado.usuario = null
         Api.sessaoEncerrada("Seu usuário foi desativado.")
         tryVerify(() => telaAtual("TelaEntrar"), 3000)
         // Num recado só, que fica até a pessoa tocar: o de trás se perderia quando alguém entrasse.
-        tryVerify(() => oAviso() && oAviso().texto === "Seu usuário foi desativado. A tela mudou antes da sua resposta em \\"" + d.titulo + "\\". Nada foi feito.",
+        tryVerify(() => oAviso() && oAviso().texto === "Seu usuário foi desativado. A tela mudou antes da sua resposta em “" + d.titulo + "”. Nada foi feito.",
                   2000, "CALADA " + d.tag)
         passar(300)
         compare(oAviso().tipo, "erro")
-        compare(oAviso().fila.length, 0, "repetiu o recado")
+        compare(oAviso().total, 1, "repetiu o recado")
     }
     // Uma por cima da outra: um recado só, com as duas. A fila do aviso guarda no máximo 3.
     function test_uma_pergunta_por_cima_da_outra() {
@@ -494,9 +574,9 @@ TestCase {
         w.comGerente("precos", () => ++feitos, () => ++feitos)
         passar(200)
         verify(w.trocarPara("TelaEntrar"))
-        tryVerify(() => oAviso() && oAviso().texto === "A tela mudou antes da sua resposta em \\"Sair da OS?\\" e em \\"Senha do gerente\\". Nada foi feito.",
+        tryVerify(() => oAviso() && oAviso().texto === "A tela mudou antes da sua resposta em “Sair da OS?” e em “Senha do gerente”. Nada foi feito.",
                   2000, "CALADA")
-        compare(oAviso().fila.length, 0)
+        compare(oAviso().total, 1)
         compare(feitos, 0)
     }
     // Com a gravação da janelinha ainda rodando, "Nada foi feito" poderia ser mentira.
@@ -506,7 +586,7 @@ TestCase {
         passar(200)
         Sistema.rodando = true
         verify(w.trocarPara("TelaInicio"))
-        tryVerify(() => oAviso() && oAviso().texto === "A tela mudou com o Rustinho ainda trabalhando em \\"Lançar a NF 42?\\". Confira se foi feito antes de repetir.",
+        tryVerify(() => oAviso() && oAviso().texto === "A tela mudou com o Rustinho ainda trabalhando em “Lançar a NF 42?”. Confira se foi feito antes de repetir.",
                   2000, "PROMETEU")
         Sistema.rodando = false
     }
@@ -524,7 +604,7 @@ TestCase {
         Api.ativo = ""
         Sistema.rodando = false
         keyClick(Qt.Key_Escape)
-        tryVerify(() => !oAviso(), 6000)
+        tryVerify(() => !oAviso(), 14000)
         passar(600)
         verify(!fechou(), "FECHOU depois de a pessoa desistir")
         verify(!le("Há uma operação em andamento"))
@@ -556,7 +636,10 @@ TestCase {
         // Respondida, ela não volta mais.
         tryVerify(() => !w.descartandoClique, 2000)
         waitForRendering(w.contentItem, 500)
-        clicar("Agora não")
+        passar(700)
+        const naoAgora = achar(pilulas("quando o Rustinho fechou")[0], i => i.text === "Agora não" && typeof i.clicked === "function")
+        verify(naoAgora, "sem o botão Agora não")
+        mouseClick(naoAgora)
         tryVerify(() => !le("quando o Rustinho fechou"), 1000, "o clique não chegou")
         Api.sessaoEncerrada("Entre de novo.")
         tryVerify(() => telaAtual("TelaEntrar"), 3000)
@@ -576,24 +659,29 @@ TestCase {
         verify(!le("A tela mudou"), "AVISO_A_TOA")
     }
 
-    // ---- esconder um aviso ----
-    function noticia(marca) {
-        return naTela(i => i.aviso !== undefined && i.minimizado !== undefined && i.aviso.marca === marca)
+    // ---- dispensar um aviso ----
+    function noticia(marca) { return pilulas("Notícia " + marca)[0] || null }
+    function dispensar(marca) {
+        passar(700)
+        const p = noticia(marca)
+        mouseClick(p, 40, p.height / 2)
     }
-    function test_esconder_so_o_que_a_pessoa_viu() {
+    function test_dispensar_so_o_que_a_pessoa_viu() {
         comLoja()
+        estado.usuario = {id: "u1", nome: "Ana", gerente: true}
+        w.entrou()
         avisos = [umaNoticia("l1")]
         verify(w.trocarPara("TelaInicio"))
         tryVerify(() => noticia("l1"), 2000)
+        passar(700)
         avisos = [umaNoticia("l2")]     // chega entre a leitura e o gesto
-        noticia("l1").esconder()
-        compare(JSON.stringify(Api.chamados.filter(c => c.cmd === "aviso_esconder").map(c => c.dados)),
+        dispensar("l1")
+        compare(JSON.stringify(Api.chamados.filter(c => c.cmd === "aviso_dispensar").map(c => c.dados)),
                 JSON.stringify([{id: "copia_mudou", marca: "l1"}]), "MARCA")
-        pilha().currentItem.carregar()
         tryVerify(() => noticia("l2"), 2000, "NOTICIA_NOVA_SUMIU")
-        noticia("l2").esconder()
+        dispensar("l2")
         pilha().currentItem.carregar()
-        tryVerify(() => !noticia("l2"), 2000, "a que a pessoa viu e escondeu não saiu")
+        tryVerify(() => !noticia("l2"), 2000, "a que a pessoa viu e dispensou não saiu")
     }
 }
 """

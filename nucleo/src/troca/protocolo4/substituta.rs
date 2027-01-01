@@ -1,18 +1,7 @@
-//! 017 (T008; desenho v2 §3, v2.1 N-7 e N-8, v2.2 A2 e A11): a conta que substitui a perdida.
-//!
-//! Ninguém troca a senha de um gerente (M-17). Quem a esqueceu, e não tem o código de recuperação, ganha uma conta **nova**,
-//! criada por outro gerente ([`criar_substituta`]):
-//!
-//! - A conta nova diz qual substitui ("substitui", no item assinado). O único efeito na antiga é deixar de contar para "a
-//!   loja nunca fica sem gerente": ela continua entrando com a senha dela, e só a própria pessoa a tira (M-16).
-//! - A conta nova fica num cadastro novo, com o nome. O cadastro antigo passa a se chamar "Nome (antiga)" na mesma
-//!   gravação, e nada mais muda nele: o que a pessoa vendeu e fez continua no cadastro que o fez.
-//! - Quem entra na conta antiga lê, uma vez, quem criou a nova ([`aviso_na_entrada`]): se não foi a pedido da pessoa, ela
-//!   fica sabendo.
-//!
-//! O nome também viaja como qualquer mudança do cadastro, e quem corrige a ficha da antiga já grava o "(antiga)"
-//! (`usuarios::alterar_com`). Se ele perder para outra mudança da mesma linha, a
-//! `usuarios::resolver_nomes_repetidos` põe o "(antiga)" de volta em todos os computadores ([`nomes_das_contas`]).
+//! Recuperação assistida por outro gerente quando a pessoa perdeu a senha e o código.
+//! A nova credencial substitui a perdida no mesmo cadastro. A senha e o código
+//! anteriores deixam de valer para a loja. Vendas, autorizações e rascunhos
+//! conservam o mesmo identificador. Cópias já feitas não são regravadas.
 
 use std::collections::BTreeSet;
 
@@ -43,11 +32,8 @@ pub const CHAVE_AVISO_ANTIGA: &str = "aviso_antiga:";
 /// O que a criação gravou.
 #[derive(Debug, Clone)]
 pub struct Substituicao {
-    /// O cadastro novo, que ficou com o nome.
     pub nova: Usuario,
-    /// O cadastro antigo, antes e depois de receber o "(antiga)".
     pub antes: Usuario,
-    pub antiga: Usuario,
 }
 
 /// O cadastro da conta `antiga`, se a conta que age pode criar outra no lugar dela.
@@ -65,12 +51,10 @@ fn conferir(estado: &EstadoDasContas, acao: &AcaoDeGerente, antiga: &Resumo) -> 
     Ok(conta.usuario_id.clone())
 }
 
-/// Cria a conta de gerente que substitui a `antiga`, num cadastro novo com o `nome` e a senha que a pessoa digitou. Custa
-/// como qualquer criação de gerente. Dentro da transação de quem chama: ou tudo é gravado, ou nada.
+/// Substitui o acesso perdido dentro do cadastro existente, conservando os vínculos.
 pub fn criar_substituta(
     conn: &Connection,
     acao: &AcaoDeGerente,
-    dispositivo: &str,
     antiga: &Resumo,
     nome: &str,
     senha_nova: &str,
@@ -79,20 +63,21 @@ pub fn criar_substituta(
     let cadastro = conferir(&estado, acao, antiga)?;
     let nomes = nomes_do_estado(conn, &estado)?;
     let antes = usuarios::buscar(conn, &cadastro)?;
-    // N-8: a renomeação vem antes, para o nome ficar livre, e vai ao registro das alterações como qualquer outra.
-    let antiga_agora = usuarios::marcar_antiga(conn, &cadastro, &nomes)?;
-    let nova = usuarios::criar_gerente_da_beta(conn, dispositivo, nome, senha_nova, true, &nomes)?;
-    // É a mesma pessoa: a comissão combinada com ela continua.
-    usuarios::definir_comissao(conn, &nova.id, &antes.comissao)?;
-    acao::criar_conta_no_lugar(conn, acao, &nova.id, senha_nova, *antiga)?;
-    usuarios::definir_gerente(conn, &nova.id, true)?;
-    Ok(Substituicao { nova: usuarios::buscar(conn, &nova.id)?, antes, antiga: antiga_agora })
+    if !antes.gerente || !antes.ativo || guardado::cargo_pendente(conn, &estado, &cadastro)?.is_some() {
+        return Err(Erro::campo("contaAntiga", "Confira o cargo desta pessoa em Usuários."));
+    }
+    // O nome na tela identifica quem receberá o acesso. A recuperação não edita a ficha.
+    if usuarios::validar_nome(conn, nome, Some(&cadastro), &nomes)? != antes.nome {
+        return Err(Erro::campo("contaAntiga", "O nome mudou. Abra Usuários novamente e confira a pessoa."));
+    }
+    acao::criar_conta_no_lugar(conn, acao, &cadastro, senha_nova, *antiga, None)?;
+    Ok(Substituicao { nova: usuarios::buscar(conn, &cadastro)?, antes })
 }
 
 /// A conta do cadastro `usuario_id` que outro gerente pode substituir agora. `None` para quem não é gerente e para quem já
 /// foi substituído. Com duas (só numa corrida ou num ataque), uma de cada vez.
 pub fn conta_a_substituir(estado: &EstadoDasContas, usuario_id: &str) -> Option<Resumo> {
-    estado.contas_que_entram(usuario_id).map(|c| c.id).find(|id| estado.conta_ativa(id))
+    estado.conta_da_senha(usuario_id).filter(|id| estado.conta_ativa(id))
 }
 
 /// Toda conta que ainda entra neste cadastro tem outra no lugar dela?
@@ -103,6 +88,8 @@ pub fn cadastro_antigo(estado: &EstadoDasContas, usuario_id: &str) -> bool {
 fn nomes_do_estado(conn: &Connection, estado: &EstadoDasContas) -> Resultado<NomesDasContas> {
     // 0.9.20: quem saiu por falta de uso também deixa o nome livre.
     let mut nomes = NomesDasContas { sairam: acao::quem_saiu_sem_uso(conn, estado)?, ..NomesDasContas::default() };
+    // E o cadastro que foi reunido a outro.
+    nomes.sairam.extend(estado.vinculos.keys().cloned());
     for conta in estado.contas.values() {
         let id = &conta.usuario_id;
         if estado.situacao_da_linha(id) == SituacaoDaLinha::SaiuDaLoja {
@@ -137,7 +124,9 @@ pub fn quem_saiu(conn: &Connection) -> BTreeSet<String> {
         crate::registro::anotar(&format!("quem saiu da loja: {e}"));
         NomesDasContas::default()
     });
-    nomes.sairam
+    // Quem teve os cadastros reunidos continua na loja.
+    let reunidos = acao::estado_em_memoria(conn).ok().flatten();
+    nomes.sairam.into_iter().filter(|id| reunidos.as_ref().is_none_or(|e| !e.vinculos.contains_key(id))).collect()
 }
 
 /// Na entrada pela conta antiga: quem criou outra no lugar dela. Cada conta nova é dita uma vez neste computador.

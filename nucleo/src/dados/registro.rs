@@ -86,7 +86,11 @@ pub fn anotar(texto: &str) {
         // O motivo técnico aparece junto da falha do teste (a saída de quem passa não é mostrada).
         eprintln!("registro: {texto}");
     }
-    let Some(pasta) = PASTA.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return };
+    let agora = crate::tempo::agora();
+    // Manter a mesma trava da medição até o fechamento do arquivo. Assim outra
+    // tarefa não troca o arquivo recém-criado nem escreve no meio desta linha.
+    let destino = PASTA.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(pasta) = destino.as_deref() else { return };
     let arquivo = pasta.join("rustinho.log");
     if std::fs::metadata(&arquivo).map(|m| m.len() > TAMANHO_MAXIMO).unwrap_or(false) {
         for n in (1..ANTIGOS).rev() {
@@ -98,11 +102,12 @@ pub fn anotar(texto: &str) {
     let novo = !arquivo.exists();
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&arquivo) {
         if novo {
-            if let Err(texto) = crate::protecao::so_do_usuario(&arquivo, "registro") {
-                anotar(&texto);
+            if let Err(aviso) = crate::protecao::so_do_usuario(&arquivo, "registro") {
+                // A trava já está tomada. Registrar o aviso sem entrar de novo em anotar.
+                let _ = writeln!(f, "{agora} v{} {}", crate::VERSAO, curto(&aviso));
             }
         }
-        let _ = writeln!(f, "{} v{} {}", crate::tempo::agora(), crate::VERSAO, curto(texto));
+        let _ = writeln!(f, "{agora} v{} {}", crate::VERSAO, curto(texto));
     }
 }
 
@@ -275,6 +280,23 @@ mod testes {
 
     #[test]
     fn grava_e_troca_o_arquivo() {
+        // A pasta e o gancho de pânico são globais. Outros testes abrem lojas próprias.
+        // Conservar a concorrência real entre os escritores, sem trocar a pasta por baixo deles.
+        const FILHO: &str = "RUSTINHO_TESTE_REGISTRO_FILHO";
+        if std::env::var_os(FILHO).is_none() {
+            let saida = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "dados::registro::testes::grava_e_troca_o_arquivo"])
+                .env(FILHO, "1")
+                .output()
+                .unwrap();
+            let relatorio = String::from_utf8_lossy(&saida.stdout);
+            assert!(
+                saida.status.success() && relatorio.contains("1 passed"),
+                "{relatorio} {}",
+                String::from_utf8_lossy(&saida.stderr)
+            );
+            return;
+        }
         let pasta = std::env::temp_dir().join(format!("rustinho-registro-{}", crate::tempo::novo_id()));
         iniciar(&pasta);
         anotar("comando x: erro interno de teste");
@@ -293,6 +315,40 @@ mod testes {
         for segredo in ["segredo123", "529.982.247-25", "Fulano"] {
             assert!(!t.contains(segredo), "{segredo} vazou: {t}");
         }
+        // O registro é compartilhado por todas as tarefas. Ao passar do limite, apenas
+        // a primeira deve trocar o arquivo e cada mensagem deve ocupar uma linha inteira.
+        let arquivo = pasta.join("registro/rustinho.log");
+        let cheio = vec![b'b'; (TAMANHO_MAXIMO + 1) as usize];
+        std::fs::write(&arquivo, &cheio).unwrap();
+        const TAREFAS: usize = 2;
+        const LINHAS: usize = 24;
+        let largada = std::sync::Barrier::new(TAREFAS);
+        std::thread::scope(|s| {
+            for id in 0..TAREFAS {
+                let barreira = &largada;
+                s.spawn(move || {
+                    for n in 0..LINHAS {
+                        barreira.wait();
+                        anotar(&format!("tarefa-{id}-mensagem-{n}"));
+                    }
+                });
+            }
+        });
+        assert!(std::fs::read(pasta.join("registro/rustinho.log.1")).unwrap() == cheio, "rotação em dobro");
+        let log = std::fs::read_to_string(&arquivo).unwrap();
+        let mut lidas = log
+            .lines()
+            .map(|linha| {
+                let (_, texto) = linha.split_once(' ').expect("hora e mensagem");
+                texto.to_owned()
+            })
+            .collect::<Vec<_>>();
+        let mut esperadas = (0..TAREFAS)
+            .flat_map(|id| (0..LINHAS).map(move |n| format!("v{} tarefa-{id}-mensagem-{n}", crate::VERSAO)))
+            .collect::<Vec<_>>();
+        lidas.sort();
+        esperadas.sort();
+        assert_eq!(lidas, esperadas, "mensagens ausentes, repetidas ou misturadas");
         let _ = std::fs::remove_dir_all(&pasta);
     }
 }

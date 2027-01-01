@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """P6 (0.9.19-dev.1-D): provas determinísticas de `Movimento.qml`, `Tema.qml` e barreira `T-02` (`Main.qml`).
 
-Roda no `qmltestrunner` do Qt 6 (offscreen, sem janela) nas duas cópias (`app` e `android`), provando:
+Roda no `qmltestrunner` do Qt 6 (offscreen, sem janela) na cópia para computador, provando:
   1. A2: rolagem de distância média ocorre em múltiplos passos (250..450 ms planejados), chegando ao destino exato.
   2. A3: grande distância (> 3 alturas da área) usa esmaecimento (opacity <= 0.25) + salto para perto + rolagem curta final.
   3. A8: interrupção manual (mudança de contentY durante o movimento) interrompe no mesmo quadro, restaura opacity=1 e NÃO puxa de volta.
@@ -367,6 +367,8 @@ def main():
         ("app", "app/base", "app/qml"),
         ("android", "android/rust/base", "android/rust/qml"),
     ):
+        if copia != "app":  # Android suspenso na 0.9.20.
+            continue
         main_txt = open(os.path.join(RAIZ, qml_dir, "Main.qml"), encoding="utf-8").read()
         if "onAfterSynchronizing:" not in main_txt or "_entregaSincronizadaNoQuadro" not in main_txt:
             print(f"✘ {copia}: Main.qml sem barreira T-02")
@@ -379,10 +381,13 @@ def main():
             shutil.copy(os.path.join(RAIZ, base_dir, "Tema.qml"), os.path.join(mod, "Tema.qml"))
             if copia == "app":
                 shutil.copy(os.path.join(RAIZ, base_dir, "Paleta019.qml"), os.path.join(mod, "Paleta019.qml"))
+                shutil.copy(os.path.join(RAIZ, base_dir, "ServicosDaTela.qml"), mod)
             shutil.copy(os.path.join(RAIZ, qml_dir, "Movimento.qml"), os.path.join(mod, "Movimento.qml"))
             with open(os.path.join(mod, "qmldir"), "w", encoding="utf-8") as f:
                 f.write("module rustinho\nsingleton Tema 1.0 Tema.qml\nMovimento 1.0 Movimento.qml\n"
                         + ("Paleta019 1.0 Paleta019.qml\n" if copia == "app" else ""))
+                if copia == "app":
+                    f.write("singleton ServicosDaTela 1.0 ServicosDaTela.qml\n")
             arquivo = os.path.join(pasta, f"tst_p6_{copia}.qml")
             with open(arquivo, "w", encoding="utf-8") as f:
                 f.write(TESTE.replace("%COPIA%", copia))
@@ -397,7 +402,7 @@ def main():
                 falhou.append(copia)
         finally:
             shutil.rmtree(pasta, ignore_errors=True)
-    print("RESULTADO:", "reprovou em " + ", ".join(falhou) if falhou else "as duas cópias passaram")
+    print("RESULTADO:", "reprovou em " + ", ".join(falhou) if falhou else "a cópia do computador passou")
     sys.exit(1 if falhou else 0)
 
 

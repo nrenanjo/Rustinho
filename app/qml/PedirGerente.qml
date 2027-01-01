@@ -15,6 +15,7 @@ Painel {
     // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
     titulo: "Senha do gerente"
     property string acao: ""
+    signal senhaDeConsulta(int geracao)
     property var acoes: []
     property string comando: ""
     property var dados: null
@@ -28,6 +29,8 @@ Painel {
     // O que vai abrir e até quando (024, 02e §15.7). O núcleo diz a ação assim: "Só o gerente pode: apagar uma peça. Peça
     // para o gerente digitar a senha."; outra frase dele fica como veio.
     readonly property string fraseDoPedido: {
+        if (pedido.acao === "olho")
+            return "Mostrar os dados protegidos. Depois de 15 segundos sem usar o Rustinho, eles ficam cobertos de novo."
         const comeco = pedido.oQue !== "" ? pedido.oQue + ": autorize" : "Autorize"
         if (pedido.tela !== "")
             return comeco + " o acesso. Vale até sair desta tela."
@@ -98,21 +101,30 @@ Painel {
                                        : pedido.acoes.length > 0 ? { acoes: pedido.acoes } : { acao: pedido.acao })
         if (!dados)
             return
+        const consulta = !pedido.comando && !pedido.tela && !Tema.oculto
+        const geracao = consulta ? Tema.geracaoOlho : 0
+        if (geracao > 0)
+            dados.olho = geracao
         Api.chamarAperto(pedido, "gerente_liberar", dados, r => {
             if (!r.ok) {
                 bloco.recusarSenha(r)
                 return
             }
             const f = pedido.depois
+            const senhadeConsulta = geracao > 0 && pedido.acao !== "olho"
             pedido.depois = null
             pedido.desistiu = null
             pedido.close()
+            if (senhadeConsulta)
+                pedido.senhaDeConsulta(geracao)
             if (f)
                 f()
         })
     }
     onClosed: {
         const f = desistiu
+        // O pedido de cadastro pode conter a senha de quem está sendo cadastrado.
+        dados = null
         desistiu = null
         depois = null
         if (f)
@@ -125,7 +137,7 @@ Painel {
             Text {
                 text: pedido.fraseDoPedido
                 textFormat: Text.PlainText
-                color: Tema.tinta
+                color: Tema.tintaNo(palette.window)
                 font: Tema.letra.corpo
                 wrapMode: Text.WordWrap
                 Layout.fillWidth: true

@@ -22,10 +22,22 @@ ColumnLayout {
     property string erro: ""
     property bool numerico: false
     property bool senha: false
-    // Dado sensível (custo, lucro, CPF): fica em "•••" enquanto o olho estiver
-    // fechado. Ao clicar no campo para mudar, aparece.
+    // Dados comuns mantêm a edição pelo foco. Para um grupo do olho, o foco
+    // por si só nunca libera o texto, nem se a autorização vencer ao digitar.
     property bool sensivel: false
-    readonly property bool escondido: sensivel && Tema.oculto && !entrada.activeFocus
+    property string grupoPrivado: ""
+    // Só para a contagem manual que começa vazia. O conteúdo continua mascarado.
+    property bool aceitaDigitacaoCoberta: false
+    readonly property bool privadoCoberto: grupoPrivado !== "" && Tema.ocultarGrupo(grupoPrivado)
+    readonly property bool escondido: grupoPrivado !== "" ? privadoCoberto : sensivel && Tema.oculto && !entrada.activeFocus
+    onPrivadoCobertoChanged: {
+        if (privadoCoberto) {
+            if (entrada)
+                entrada.deselect()
+            if (lista && lista.visible)
+                lista.close()
+        }
+    }
     property bool somenteLeitura: false
     property bool maiusculas: false
     property string prefixo: ""
@@ -61,8 +73,8 @@ ColumnLayout {
     readonly property bool busca: icone === "busca" || colarCopiar
     readonly property bool cabeAcoesFormulario: !busca && !semAcoesTexto && !numerico
                                                 && entrada.width >= (conferir !== "" ? 260 : 220)
-    readonly property bool mostrarColar: busca || podeColar || (!senha && !somenteLeitura && cabeAcoesFormulario)
-    readonly property bool mostrarCopiar: busca || (!senha && !escondido && cabeAcoesFormulario)
+    readonly property bool mostrarColar: !privadoCoberto && (busca || podeColar || (!senha && !somenteLeitura && cabeAcoesFormulario))
+    readonly property bool mostrarCopiar: !privadoCoberto && (busca || (!senha && !escondido && cabeAcoesFormulario))
     readonly property real ladoBotaoInterno: busca ? (Tema.celular ? 48 : 40) : (Tema.celular ? 40 : 30)
     // H01 (7.1): os controles da direita ficam lado a lado, cada um no seu
     // espaço, da borda para dentro: Copiar, a câmera (ou o botão de ação), o
@@ -78,10 +90,8 @@ ColumnLayout {
 
     // ---- Os seis estados do campo (0.9.18, ordem visual §6) ----
     // normal, focado, preenchido, inválido, desabilitado e validado. Validado:
-    // a tela diz (valido: true) ou o campo confere sozinho o que dá para
-    // conferir sem o núcleo (conferir: "documento" = CPF ou CNPJ, "cpf",
-    // "cnpj", "gtin" = código de barras), com as mesmas contas do núcleo
-    // (base/src/documento.rs e gtin.rs, CNPJ alfanumérico incluído). Fica
+    // a tela diz (valido: true) ou a ponte confere o texto no núcleo sem abrir
+    // o banco ("documento" = CPF ou CNPJ, "cpf", "cnpj" ou "gtin"). Fica
     // verde só quando o número está completo e certo; o núcleo continua
     // conferindo ao salvar (o erro dele aparece como sempre). O código de
     // barras é a exceção (T087): o que não é GTIN é aceito, e a ficha mostra
@@ -95,53 +105,12 @@ ColumnLayout {
         : validoAgora ? "valido"
         : entrada.text !== "" ? "preenchido" : "normal"
 
-    function _limpo(t) { return String(t).replace(/[^0-9A-Za-z]/g, "").toUpperCase() }
-    function _todosIguais(s) { return s.split("").every(c => c === s[0]) }
-    function cpfValido(t) {
-        const s = _limpo(t)
-        if (!/^[0-9]{11}$/.test(s) || _todosIguais(s))
-            return false
-        const d = s.split("").map(Number)
-        const dv = n => {
-            let soma = 0
-            for (let i = 0; i < n; i++)
-                soma += d[i] * (n + 1 - i)
-            const resto = (soma * 10) % 11
-            return resto === 10 ? 0 : resto
-        }
-        return dv(9) === d[9] && dv(10) === d[10]
-    }
-    function cnpjValido(t) {
-        const s = _limpo(t)
-        if (!/^[0-9A-Z]{12}[0-9]{2}$/.test(s) || _todosIguais(s))
-            return false
-        const v = c => c.charCodeAt(0) - 48
-        const dv = n => {
-            let soma = 0
-            for (let i = 0; i < n; i++)
-                soma += v(s[i]) * ((n - 1 - i) % 8 + 2)
-            const resto = soma % 11
-            return resto < 2 ? 0 : 11 - resto
-        }
-        return dv(12) === v(s[12]) && dv(13) === v(s[13])
-    }
-    function gtinValido(t) {
-        const s = String(t).replace(/\s/g, "")
-        if (!/^[0-9]+$/.test(s) || [8, 12, 13, 14].indexOf(s.length) < 0)
-            return false
-        let soma = 0
-        for (let i = s.length - 2, k = 0; i >= 0; i--, k++)
-            soma += Number(s[i]) * (k % 2 === 0 ? 3 : 1)
-        return (10 - soma % 10) % 10 === Number(s[s.length - 1])
-    }
-    function confere(t) {
-        switch (conferir) {
-        case "documento": return cpfValido(t) || cnpjValido(t)
-        case "cpf": return cpfValido(t)
-        case "cnpj": return cnpjValido(t)
-        case "gtin": return gtinValido(t)
-        }
-        return false
+    function cpfValido(t) { return confere(t, "cpf") }
+    function cnpjValido(t) { return confere(t, "cnpj") }
+    function gtinValido(t) { return confere(t, "gtin") }
+    function confere(t, tipo) {
+        return typeof Sistema !== "undefined" && typeof Sistema.conferir_campo === "function"
+               && Sistema.conferir_campo(tipo || conferir, t)
     }
 
     // Botão redondo dentro do campo (colar e copiar — busca e campos de preenchimento P-ICO).
@@ -203,12 +172,14 @@ ColumnLayout {
         Accessible.name: dica
     }
 
+    // As barras comuns já são buscas. Seletores de texto sem lupa podem declarar a mesma função.
+    property bool pesquisa: false
+    readonly property bool pesquisaDeTexto: busca || pesquisa
     property string corretor: ""
     property alias moduloCorretor: modulo
     function _teclaDoCorretor(evento, sondar) {
-        try {
-            return !!(modulo.item && modulo.item.tecla(evento.key, evento.modifiers, sondar))
-        } catch (e) { return false }
+        return !!modulo.item && typeof PreferenciasCorretor !== "undefined"
+            && PreferenciasCorretor.tratarTecla(modulo.item, evento, sondar)
     }
     property var valorEnviado: null
     property bool participa: visible
@@ -343,7 +314,7 @@ ColumnLayout {
     // número já escrito não ganha, sem a pessoa ver, um algarismo a mais. Se não couber ou o campo não puder receber, nada
     // muda: nem o texto, nem o lugar do cursor, nem a tela é avisada.
     function receberNumero(n) {
-        if (!visible || !enabled || somenteLeitura || _janelinhaPorCima() || (!numerico && entrada.length > 0) || n.length > maximo)
+        if (!visible || !enabled || entrada.readOnly || _janelinhaPorCima() || (!numerico && entrada.length > 0) || n.length > maximo)
             return false
         entrada.forceActiveFocus()
         if (numerico)
@@ -356,7 +327,7 @@ ColumnLayout {
 
     // P-ICO: reutiliza a mesma função real de colar e copiar na busca e nos campos editáveis.
     function colar() {
-        if (campo.somenteLeitura || (campo.senha && !campo.podeColar))
+        if (entrada.readOnly || (campo.senha && !campo.podeColar))
             return
         // T023 (parecer 122 M-5): sem nada copiado, o campo fica como está (selecionar tudo e colar nada o apagaria).
         if (!entrada.canPaste) {
@@ -407,7 +378,7 @@ ColumnLayout {
 
     function filtrar() {
         const t = semAcento(entrada.text.trim())
-        if (t === "" || !campo.sugestoes || campo.sugestoes.length === 0) {
+        if (privadoCoberto || t === "" || !campo.sugestoes || campo.sugestoes.length === 0) {
             lista.close()
             return
         }
@@ -425,7 +396,7 @@ ColumnLayout {
                 break
         }
         campo.filtradas = inicio.concat(meio).slice(0, 8)
-        if (campo.filtradas.length > 0) {
+        if (campo.filtradas.length > 0 && !lista.foraDaTela) {
             vista.currentIndex = -1
             lista.open()
         } else {
@@ -434,6 +405,8 @@ ColumnLayout {
     }
 
     function escolher(valor) {
+        if (privadoCoberto)
+            return
         entrada.text = valor
         lista.close()
         campo.erro = ""
@@ -474,11 +447,13 @@ ColumnLayout {
         selectedTextColor: Tema.tintaAtual
         echoMode: (campo.senha && !campo.senhaAberta) || campo.escondido ? TextInput.Password : TextInput.Normal
         // A senha à vista continua sendo segredo: não vai para o despejo dos textos da tela.
-        readonly property bool segredoNoDespejo: campo.senhaAberta
+        readonly property bool segredoNoDespejo: campo.senhaAberta || campo.privadoCoberto
+        Accessible.passwordEdit: campo.senha || campo.privadoCoberto
+        passwordMaskDelay: campo.privadoCoberto ? 0 : Qt.styleHints.passwordMaskDelay
         passwordCharacter: "•"
         horizontalAlignment: campo.numerico ? TextInput.AlignRight : TextInput.AlignLeft
         verticalAlignment: TextInput.AlignVCenter
-        readOnly: campo.somenteLeitura
+        readOnly: campo.somenteLeitura || (campo.privadoCoberto && !campo.aceitaDigitacaoCoberta)
         maximumLength: campo.maximo
         readonly property bool temIconeVisivel: campo.icone !== "" && campo.icone !== "busca"
         leftPadding: (campo.mostrarColar && temIconeVisivel ? campo.larguraColar + 32
@@ -491,10 +466,14 @@ ColumnLayout {
                       + campo.larguraCopiar
                       + (marcaValido.visible ? 26 : 0)
         // A senha à vista não se seleciona com o mouse: no Linux, só selecionar já copia.
-        selectByMouse: !campo.senhaAberta
+        selectByMouse: !campo.senhaAberta && !campo.privadoCoberto
+        onSelectedTextChanged: {
+            if (campo.privadoCoberto && selectionStart !== selectionEnd)
+                deselect()
+        }
         // E soltar o botão do mouse copia o que estiver selecionado, mesmo pelo teclado: à vista, nada fica selecionado.
         onReleased: {
-            if (campo.senhaAberta)
+            if (campo.senhaAberta || campo.privadoCoberto)
                 deselect()
         }
         // Celular: sem "texto previsto" (o teclado manda cada letra direto;
@@ -503,6 +482,7 @@ ColumnLayout {
                           | (campo.numerico ? Qt.ImhPreferNumbers : Qt.ImhNone)
                           | (campo.maiusculas ? Qt.ImhPreferUppercase : Qt.ImhNone)
                           | (campo.senha ? Qt.ImhSensitiveData | Qt.ImhNoAutoUppercase : Qt.ImhNone)
+                          | (campo.privadoCoberto ? Qt.ImhSensitiveData | Qt.ImhHiddenText : Qt.ImhNone)
 
         background: MolduraCampo {
             id: moldura
@@ -689,8 +669,8 @@ ColumnLayout {
         Loader {
             id: modulo
             anchors.fill: parent
-            readonly property bool usar: campo.corretor.trim() !== "" && !entrada.readOnly && !campo.numerico && !campo.senha && !campo.sensivel
-                && !campo.busca && !campo.conferir
+            readonly property bool usar: (campo.pesquisaDeTexto || campo.corretor.trim() !== "")
+                && !entrada.readOnly && !campo.numerico && !campo.senha && !campo.sensivel && !campo.grupoPrivado && !campo.conferir
             property bool pronto: false
             function ajustar() {
                 if (!pronto)
@@ -714,17 +694,17 @@ ColumnLayout {
             }
             // P-ICO: em senhas e PINs, bloqueia também atalhos de teclado (copiar/recortar sempre;
             // colar bloqueado salvo onde `podeColar` é verdadeiro: convite e código do caixa novo).
-            if (campo.senha && (evento.matches(StandardKey.Copy) || evento.matches(StandardKey.Cut))) {
+            if ((campo.senha || campo.privadoCoberto) && (evento.matches(StandardKey.Copy) || evento.matches(StandardKey.Cut))) {
                 evento.accepted = true
                 return
             }
-            if (campo.senha && !campo.podeColar && evento.matches(StandardKey.Paste)) {
+            if ((campo.privadoCoberto || (campo.senha && !campo.podeColar)) && evento.matches(StandardKey.Paste)) {
                 evento.accepted = true
                 return
             }
             // No Linux, o Ctrl+U apaga a linha e, antes, a copia; à vista, a senha iria inteira para a área de transferência.
             // Aqui ele e o Ctrl+K (apagar até o fim) só apagam.
-            if (campo.senha) {
+            if (campo.senha || campo.privadoCoberto) {
                 const comCtrl = tecla => Qt.platform.os === "linux" && evento.key === tecla && evento.modifiers === Qt.ControlModifier
                 const tudo = evento.matches(StandardKey.DeleteCompleteLine) || comCtrl(Qt.Key_U)
                 if (tudo || evento.matches(StandardKey.DeleteEndOfLine) || comCtrl(Qt.Key_K)) {
@@ -789,8 +769,35 @@ ColumnLayout {
 
     Popup {
         id: lista
-        // Logo abaixo do desenho do campo (no celular, a área de toque é maior).
-        y: entrada.y + (entrada.height + campo.altura) / 2 + 4
+        readonly property bool foraDaTela: entrada.activeFocus && campo.filtradas.length > 0
+                                            && !ServicosDaTela.cursorNaTela(entrada)
+        onForaDaTelaChanged: if (foraDaTela) close()
+        // Logo abaixo do desenho do campo (no celular, a área de toque é maior). Sem lugar embaixo, acima dele; e, se nem ali
+        // couberem todas, elas rolam.
+        readonly property real meio: entrada.y + entrada.height / 2
+        readonly property Item camada: visible ? campo.Overlay.overlay : null
+        readonly property rect lugar: camada ? ServicosDaTela.lugarParaAbrir(camada) : Qt.rect(0, 0, 0, 0)
+        // Pela soma, e não por mapToItem: muda também quando algo em volta rola.
+        readonly property real meioNaJanela: {
+            let y = meio
+            if (camada) {
+                let p = campo
+                while (p) {
+                    y += p.y
+                    p = p.parent
+                }
+            }
+            return y
+        }
+        readonly property real acima: meioNaJanela - campo.altura / 2 - 4 - lugar.y - 8
+        readonly property real abaixo: lugar.y + lugar.height - meioNaJanela - campo.altura / 2 - 4 - 8
+        // A15: no celular, cada sugestão com 48 dp de altura.
+        readonly property real cada: Math.max(34, Tema.toqueMinimo)
+        readonly property real folgas: topPadding + bottomPadding
+        readonly property bool paraCima: camada !== null && campo.filtradas.length * cada + folgas > abaixo && acima > abaixo
+        // Sempre sugestões inteiras.
+        height: Math.min(campo.filtradas.length, camada ? Math.max(1, Math.floor(((paraCima ? acima : abaixo) - folgas) / cada)) : 8) * cada + folgas
+        y: paraCima ? meio - campo.altura / 2 - 4 - height : meio + campo.altura / 2 + 4
         x: entrada.x
         width: Math.max(entrada.width, 220)
         padding: 4
@@ -807,18 +814,23 @@ ColumnLayout {
                 ArrastoLista { id: arrastoLista1 }
                 id: vista
                 anchors.fill: parent
+                clip: true
                 implicitHeight: contentHeight
                 model: campo.filtradas
                 currentIndex: -1
                 boundsBehavior: Flickable.StopAtBounds
+                // À vista desde o começo quando há mais do que cabe.
+                ScrollBar.vertical: ScrollBar {
+                    policy: ScrollBar.AlwaysOn
+                    visible: vista.contentHeight > vista.height + 1
+                }
                 delegate: ItemDelegate {
                     PointHandler { onGrabChanged: (t, p) => arrastoLista1.observar(t, p) }
                     id: sugestao
                     required property var modelData
                     required property int index
                     width: vista.width
-                    // A15: no celular, cada sugestão com 48 dp de altura.
-                    height: Math.max(34, Tema.toqueMinimo)
+                    height: lista.cada
                     text: modelData
                     font.family: Tema.texto
                     font.pixelSize: 15

@@ -21,8 +21,8 @@ TopoComSeta {
     // faz o mesmo, pelo mesmo caminho (Keys.onBackPressed → janela.retornar,
     // no Main). O computador continua com ela.
     comSeta: mostrarVoltar
-    // Tela com CPF/CNPJ, custo, lucro ou saldos: mostra o olho junto dos botões.
-    property bool sensivel: false
+    // Um controle por cabeçalho, sempre ligado ao mesmo olho da sessão.
+    property bool sensivel: true
 
     // V-2/V-3 (0.9.18): a seta faz o mesmo que o Esc, pelo mesmo caminho
     // (janela.retornar): a tela decide com aoEsc, se tiver; senão, volta.
@@ -51,6 +51,9 @@ TopoComSeta {
         // vai para esta, e não para a janelinha.
         Popup {
             id: camadaDoOlho
+            // Uma nota pode abrir por cima da lista. A camada já estava
+            // aberta, por isso a ordem de abertura sozinha não basta.
+            z: cabecalho._janelinhaDoOlho ? cabecalho._janelinhaDoOlho.z + 1 : 0
             x: 0
             y: 0
             width: lugarDoOlho.width
@@ -67,6 +70,16 @@ TopoComSeta {
     }
 
     property var _janelinhaDoOlho: null
+    readonly property var janelaAtiva: {
+        const abertas = ServicosDaTela.janelinhasAbertas
+        return visible && sensivel && abertas && abertas.length ? abertas[abertas.length - 1] : null
+    }
+    onJanelaAtivaChanged: {
+        if (janelaAtiva)
+            levarOlho(janelaAtiva)
+        else if (_janelinhaDoOlho)
+            devolverOlho()
+    }
     Binding {
         target: olho
         property: "parent"
@@ -82,6 +95,11 @@ TopoComSeta {
         camadaDoOlho.open()
     }
     function devolverOlho() {
+        // O fechamento da nota ainda pode deixar a lista aberta.
+        if (janelaAtiva) {
+            levarOlho(janelaAtiva)
+            return
+        }
         cabecalho._janelinhaDoOlho = null
         camadaDoOlho.close()
     }

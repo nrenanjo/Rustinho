@@ -17,6 +17,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent / "bancada024"))
 import bancada  # noqa: E402
 
+API = bancada.API.replace("    function esquecer(canal) {}", "    signal conferirConsultas()\n    function esquecer(canal) {}")
+SISTEMA = bancada.SISTEMA.replace("signal aberto", "signal salvou(int pedido, string resposta)\n    signal aberto")
+
 CENA = """
 import QtQuick
 import QtQuick.Controls.Basic
@@ -379,6 +382,9 @@ Item {
     // ---- no programa inteiro ----
     function abrirPrograma() {
         Api.respostas = {
+            lembranca_ler: () => ({ok:true, dados:{de:w.estado.usuario.id, estado:null}}),
+            lembranca_guardar: d => d.de === w.estado.usuario.id
+                ? {ok:true, dados:{guardado:d.estado!==null, apagado:d.estado===null}} : {ok:false},
             menu: {ok: true, dados: {todos: [{id: "pecas", titulo: "Peças", icone: "chave", disponivel: true, fixo: false, podeFixar: true}]}},
             avisos_do_dia: {ok: true, dados: []}, trabalho_listar: {ok: true, dados: []},
             produtos_buscar: {ok: true, dados: {itens: [], total: 0, temMais: false}},
@@ -395,8 +401,36 @@ Item {
         verify(w.trocarPara("TelaInicio"))
         passar(300)
     }
-    function cleanup() { if (w) { w.visible = false; w.destroy(); w = null; wait(20) } }
+    function cleanup() { if (w) { w.visible = false; w.destroy(); wait(20); w = null } }
     function telaAtual() { return String(todos(w.contentItem, i => typeof i.pop === "function" && i.depth !== undefined)[0].currentItem).split("_")[0] }
+    function test_r13_f12_com_a_confirmacao_de_compra_aberta() {
+        abrirPrograma()
+        let confirmou = false
+        for (const oculto of [true, false]) {
+            Tema.oculto = oculto
+            const aviso = "Compra de R$ 725,50. As parcelas somam R$ 370,00 a mais. Confira com o gerente."
+            w.confirmar("Lançar no estoque?", aviso, "Lançar", () => confirmou = true)
+            const texto = () => todos(w.Overlay.overlay, i => i.visible && typeof i.text === "string" &&
+                                     i.text.startsWith("Compra de R$ "))[0]?.text || ""
+            tryCompare(w, "active", true)
+            tryVerify(() => texto() === Tema.sigiloTexto(aviso), 2000, "T121_TEXTO_DA_CONFIRMACAO")
+            passar(300)
+            keyClick(Qt.Key_F12)
+            passar(100)
+            compare(Tema.oculto, !oculto, "T121_F12_NA_CONFIRMACAO")
+            compare(texto(), Tema.sigiloTexto(aviso))
+            compare(texto().includes("725,50"), oculto)
+            compare(texto().includes("370,00"), oculto)
+            verify(!confirmou && w.janelinhasAbertas.length > 0)
+            keyClick(Qt.Key_F12)
+            passar(100)
+            compare(Tema.oculto, oculto)
+            compare(texto(), Tema.sigiloTexto(aviso))
+            keyClick(Qt.Key_Escape)
+            tryVerify(() => w.janelinhasAbertas.length === 0, 2000, "Esc não fechou")
+            verify(!confirmou)
+        }
+    }
     function test_esc_igual_a_seta_e_f12() {
         abrirPrograma()
         for (const jeito of ["esc", "seta", "teclado"]) {
@@ -448,4 +482,4 @@ if __name__ == "__main__":
     if mudos:
         print("REPROVADO: ESTADO_SEM_DIZER (falta `readonly property bool estadoDoTopo`): " + ", ".join(mudos))
     casos = ["Cabecalho024::" + c for c in sys.argv[2:]]
-    raise SystemExit(max(bancada.rodar(raiz, CENA, casos=casos, escala=e) for e in ("1", "1.5")) or bool(mudos))
+    raise SystemExit(max(bancada.rodar(raiz, CENA, api=API, extras={"Sistema": SISTEMA}, casos=casos, escala=e) for e in ("1", "1.5")) or bool(mudos))

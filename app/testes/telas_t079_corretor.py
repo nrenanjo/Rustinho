@@ -24,8 +24,24 @@ def exigir(ok, marca):
         raise AssertionError(marca)
 
 
-def esperar(r, cond, marca):
-    fim = time.monotonic() + 14
+# O programa carrega os dicionários em segundo plano ao abrir, e até lá não há balão nem onda. No programa de teste (sem
+# otimização) a carga leva uns 15 s com a máquina ocupada, e chegou a 48 s (medido em 30/12/2026): a primeira resposta do
+# corretor espera por ela, contada da abertura. Tudo o mais continua com os 14 s de sempre.
+CARGA_DOS_DICIONARIOS = 90
+
+
+def esperar_corretor(r, cond, marca):
+    """Espera o corretor responder: os 14 s de sempre, depois de os dicionários terem tido tempo de carregar."""
+    if getattr(r, "corretor_pronto", False):
+        return esperar(r, cond, marca)
+    t = esperar(r, cond, marca, max(14, r.aberto_em + CARGA_DOS_DICIONARIOS - time.monotonic()))
+    print(f"MEDIDA: o corretor respondeu {time.monotonic() - r.aberto_em:.1f} s depois de abrir ({marca})", flush=True)
+    r.corretor_pronto = True
+    return t
+
+
+def esperar(r, cond, marca, segundos=14):
+    fim = time.monotonic() + segundos
     while time.monotonic() < fim:
         t = r.textos()
         if cond(t):
@@ -47,10 +63,19 @@ def geo(t, nome):
 def abrir(tag, usuario="Ana", produto=None, config=False):
     tela = "TelaConfiguracoes" if config else "TelaPeca"
     props = {"produtoId": produto} if produto else {}
+    aberto_em = time.monotonic()
     r = u.Rustinho(loja, tela, props, str(fotos), tag)
+    r.aberto_em = aberto_em
     try:
         r.entrar(usuario)
-        esperar(r, lambda t: tem(t, "Aparência" if config else "Salvar"), "abrir " + tag)
+        t = esperar(r, lambda t: tem(t, "Aparência" if config else "Salvar"), "abrir " + tag)
+        if config and usuario == "Bia":
+            # Dono, 29/12/2026: o Corretor é de cada pessoa e abre para o caixa sem a senha do gerente. O que é da loja, não.
+            time.sleep(1)
+            t = r.textos()
+            exigir(tem(t, "Corretor") and not any("autorize a consulta" in s for _, _, s in t), "o Corretor pediu a senha")
+            exigir(tem(t, "Senha do gerente") and not any(tem(t, s) for s in ("Loja", "Vendas", "Simultaneidade", "Fiscal")),
+                   "sem a senha, apareceu uma parte da loja")
         time.sleep(.7)
         if config:
             exigir(r.clicar("Corretor"), "T079_SEM_SECAO")
@@ -67,6 +92,18 @@ def texto(s):
     xdo("type", "--delay", "35", s)
 
 
+def conferir_ponta(t, modo, lado):
+    g = u.geos(t)
+    x, _, w, _ = g["balaoCorretor"]
+    px, _, pw, _ = g["pontaCorretor"]
+    # O GEO mede a origem transformada. Espelhada, a ponta começa na direita.
+    centro = px - pw / 2 if lado == "direita" else px + pw / 2
+    proporcao = (centro - x) / w
+    print("T079", modo, lado, "ponta", round(proporcao, 3))
+    exigir(0 < proporcao < .5 if lado == "esquerda" else .5 < proporcao < 1,
+           "ponta fora do lado esperado " + modo + " " + lado)
+
+
 def consultar(sql):
     with closing(sqlite3.connect(Path(loja) / "rustinho.db")) as db:
         return db.execute(sql).fetchone()[0]
@@ -77,19 +114,97 @@ def preferencia(chave):
                      "' ORDER BY ordem DESC, id DESC LIMIT 1")
 
 
+def prateleira(filtro):
+    # Duas fontes de sugestão reais no mesmo campo, uma do cadastro e outra do corretor.
+    import telas_navegacao_casos as nav
+    nav.por_fora(loja, "UPDATE produto SET local = 'Auto teste' WHERE id = '" + filtro.replace("'", "''") + "'")
+    with abrir("prateleira") as r:
+        janela = sp.check_output(["xdotool", "search", "--onlyvisible", "--pid", str(r.p.pid)],
+                                 env=dict(os.environ, DISPLAY=base.TELA), text=True).split()[0]
+        xdo("windowsize", janela, "1280", "540")
+        xdo("windowmove", janela, "0", "0")
+        time.sleep(1)
+
+        def rolar(sentido):
+            xdo("mousemove", "45", "410", "click", "--repeat", "16", "--delay", "50", sentido)
+            time.sleep(.8)
+
+        def local(t):
+            return next(((x, y) for x, y, s in t if s == "Ex.: A-03"
+                         and 135 < y < 510), None)
+
+        rolar("5")
+        esperar(r, local, "local na prateleira visível")
+        # Na ficha em duas colunas o local cabe mesmo no topo. Em uma coluna a roda o tira do recorte.
+        xdo("windowsize", janela, "800", "540")
+        time.sleep(.8)
+        rolar("5")
+        t = esperar(r, local, "local na prateleira visível em uma coluna")
+        xdo("mousemove", *map(str, r.ponto(*local(t))), "click", "1")
+        texto("aut")
+        esperar_corretor(r, lambda t: geo(t, "balaoCorretor") and tem(t, "Auto teste"), "duas sugestões")
+        r.foto("-duas")
+        rolar("4")
+        t = esperar(r, lambda t: not geo(t, "balaoCorretor"), "corretor fora da ficha")
+        r.foto("-fora")
+        exigir(any(s == "aut" and y > 540 for _, y, s in t), "o local ainda está no recorte")
+        exigir(not tem(t, "Auto teste"), "sugestão da prateleira ficou solta")
+        xdo("key", "Tab")
+        time.sleep(.6)
+        rolar("5")
+        esperar(r, lambda t: tem(t, "aut"), "Tab fora do recorte alterou o local")
+        r.foto("-tab")
+
+
+def barras_de_busca():
+    for tela, digitado, esperado in (("TelaInicio", "pneum", None),
+                                     ("TelaPecas", "rolam", "rolamento"),
+                                     ("TelaVender", "paraf", "parafuso")):
+        nome = "busca-" + tela
+        barra = "buscaDaInicio" if tela == "TelaInicio" else "campoDeBusca"
+        inicio = time.monotonic()
+        r = u.Rustinho(loja, tela, {}, str(fotos), nome)
+        r.aberto_em = inicio
+        try:
+            r.entrar("Ana")
+            t = esperar(r, lambda t: geo(t, barra), nome + " abriu")
+            r.clicar_em(u.geos(t)[barra])
+            texto(digitado)
+            t = esperar_corretor(r, lambda t: geo(t, "balaoCorretor") and tem(t, digitado), nome)
+            if esperado:
+                exigir(tem(t, esperado), nome + " oferece " + esperado)
+            r.foto_janela("-sugestao")
+            texto("1234567890123")
+            esperar(r, lambda t: tem(t, "1234567890123"), nome + " número")
+            time.sleep(.6)
+            t = r.textos()
+            exigir(not geo(t, "balaoCorretor") and not geo(t, "ondaCorretor"), nome + " código intacto")
+            print("T079_BUSCA_TELA_OK", tela, digitado, flush=True)
+        finally:
+            r.fechar()
+        log = Path(r.saida).read_text(errors="replace")
+        exigir(not any(e in log for e in ("TypeError", "ReferenceError", "Binding loop", "is not a type")), nome)
+
+
 def prova():
     filtro, _, oleo = base.montar_loja(loja)
+    barras_de_busca()
+    prateleira(filtro)
     with abrir("acesso", "Bia", config=True) as r:
         exigir(tem(r.textos(), "Inglês (EUA)"), "caixa")
     for modo in tema.MODOS:
         tema.gravar_tema(loja, "tela_tema", modo)
         with abrir(modo) as r:
             texto("Juvinho, aut")
-            t = esperar(r, lambda t: geo(t,"balaoCorretor") and geo(t,"ondaCorretor"), modo)
+            t = esperar_corretor(r, lambda t: geo(t,"balaoCorretor") and geo(t,"ondaCorretor"), modo)
             exigir(any(s.startswith("TESTE_FUNDO:") and s.endswith("|" + modo) for _,_,s in t), modo)
-            exigir(1 <= sum(s.startswith("GEO:sugestao") for _,_,s in t) <= 3, "limite")
+            exigir(sum(s.startswith("GEO:sugestao") for _,_,s in t) == 4, "quatro opções para aut")
+            opcoes = [s.casefold() for _, _, s in t]
+            for palavra in ["automóvel", "automático", "automação", "autor"]:
+                exigir(palavra in opcoes, f"R12 {modo} faltou {palavra} para aut")
             from PIL import Image
             foto = Image.open(r.foto_janela("-balao")).convert("RGB")
+            conferir_ponta(t, modo, "esquerda")
             x,y,w,h = map(round,u.geos(t)["ondaCorretor"])
             tinta = tema.rgb(tema.cores_da_paleta(modo)["erro"])
             xs = {i for i in range(x+5,x+w-5) for j in range(y+h//2,y+h-4)
@@ -97,6 +212,19 @@ def prova():
             exigir(len(xs) >= 15,"T079_FOTO_ONDA " + modo)
             xdo("key","Down")
             esperar(r, lambda t: not geo(t,"balaoCorretor") and tem(t,"Juvinho, aut"), "fechar")
+            longo = ("Suporte do conjunto do motor dianteiro com anel de vedacao e parafusos "
+                     "para montagem do modelo aut")
+            texto(longo)
+            t = esperar_corretor(r, lambda t: tem(t, longo) and geo(t, "pontaCorretor"), "sugestão na direita")
+            r.foto_janela("-balao-direita")
+            conferir_ponta(t, modo, "direita")
+            xdo("key", "Down")
+            esperar(r, lambda t: not geo(t, "balaoCorretor") and tem(t, longo), "fechar na direita")
+            texto("Kit Rolam")
+            t = esperar_corretor(r, lambda t: geo(t, "balaoCorretor") and tem(t, "Rolamento"), "R12 Rolamento " + modo)
+            r.foto_janela("-rolamento")
+            xdo("key", "Tab")
+            esperar(r, lambda t: tem(t, "Kit Rolamento") and not geo(t, "balaoCorretor"), "R12 Tab " + modo)
         with abrir(modo + "-config", config=True) as r:
             exigir(any("2 vezes" in s for _,_,s in r.textos()), "vazio")
             r.foto("-idiomas")
@@ -107,18 +235,23 @@ def prova():
             y, x = max((y,x) for x,y,s in t if s == atual)
             xdo("mousemove", *map(str,r.ponto(x,y)), "click","1")
             texto("Juvinho, " + str(n))
-            esperar(r, lambda t: geo(t,"ondaCorretor"), "ainda desconhecida")
+            esperar_corretor(r, lambda t: geo(t,"ondaCorretor"), "ainda desconhecida")
             xdo("key","F2")
             esperar(r, lambda t: tem(t,"Nova peça"), "gravação")
             exigir(consultar("SELECT count(DISTINCT documento) FROM vocabulario_uso "
                              "WHERE chave='juvinho' AND documento LIKE 'produto_salvar:%'") == n, "usos")
     with abrir("aprendeu") as r:
         texto("Juvinho, juv")
-        t = esperar(r, lambda t: geo(t,"balaoCorretor") and tem(t,"Juvinho"), "aprendida")
-        exigir(not geo(t,"ondaCorretor"), "sublinhado persistiu")
+        t = esperar_corretor(r, lambda t: geo(t,"balaoCorretor") and tem(t,"Juvinho"), "aprendida")
+        # Com o balão aberto, a onda indica também o trecho que será completado.
+        exigir(geo(t,"ondaCorretor"), "faltou indicar o trecho a completar")
         r.foto("-aprendida")
         xdo("key","Tab")
         esperar(r, lambda t: tem(t,"Juvinho, Juvinho"), "Tab")
+        time.sleep(.8)
+        t = r.textos()
+        exigir(not geo(t,"balaoCorretor") and not geo(t,"ondaCorretor"), "sublinhado persistiu")
+        r.foto("-sem-onda")
     with abrir("lista-bia", "Bia", config=True) as r:
         exigir(not tem(r.textos(),"Juvinho"), "vocabulário misturado")
     with abrir("lista", config=True) as r:
@@ -130,7 +263,7 @@ def prova():
         esperar(r, lambda t: preferencia("en_us") == "0", "gravar idioma")
     with abrir("idioma") as r:
         texto("received,")
-        esperar(r, lambda t: geo(t,"ondaCorretor"), "inglês desativado")
+        esperar_corretor(r, lambda t: geo(t,"ondaCorretor"), "inglês desativado")
         texto("Juvinho,")
         time.sleep(.8)
         exigir(geo(r.textos(),"ondaCorretor"), "esquecida")
@@ -151,7 +284,7 @@ def prova():
                 t = r.textos()
                 exigir(not geo(t,"ondaCorretor") and not geo(t,"balaoCorretor"), "desligado")
             else:
-                esperar(r, lambda t: geo(t,"ondaCorretor") and geo(t,"balaoCorretor"), "outro usuário")
+                esperar_corretor(r, lambda t: geo(t,"ondaCorretor") and geo(t,"balaoCorretor"), "outro usuário")
     print("T079_TELA_OK")
 
 

@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 
 use crate::despacho::{Classe, Comando, Pedido};
 use crate::erro::Resultado;
-use crate::troca::protocolo4::{acao, contas::SituacaoDaLinha, hex, substituta};
+use crate::troca::protocolo4::{acao, contas::SituacaoDaLinha, guardado, hex, substituta};
 use crate::usuarios;
 
 pub const COMANDOS: &[Comando] = &[
@@ -89,7 +89,9 @@ mod testes {
     }
 }
 
-fn usuarios_listar(p: &mut Pedido, _dados: Value) -> Resultado<Value> {
+fn usuarios_listar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
+    let revisar = dados.get("revisarCadastros").and_then(Value::as_bool) == Some(true) && p.pode_ler("usuarios")?;
+    // A listagem também alimenta telas que precisam apenas dos nomes.
     let lista = usuarios::listar(p.conn, false)?;
     // 010 (T018; desenho A §8.2 e §8.4, R10b): quantas contas de gerente ativas cada linha tem, pelo estado das contas
     // (na memória). Com conta, a tela trava "Ativo" (ninguém desativa um gerente da Beta pelo cadastro); com mais de
@@ -103,17 +105,30 @@ fn usuarios_listar(p: &mut Pedido, _dados: Value) -> Resultado<Value> {
     let sem_uso =
         estado.as_ref().ok().and_then(Option::as_ref).map(|e| acao::quem_saiu_sem_uso(p.conn, e)).transpose()?;
     let sem_uso = sem_uso.unwrap_or_default();
+    let mut por_nome = std::collections::BTreeMap::<String, Vec<Value>>::new();
+    let mut origens = std::collections::BTreeMap::<String, String>::new();
+    if revisar {
+        let mut q = p.conn.prepare("SELECT id,nome_origem FROM usuario WHERE nome_origem IS NOT NULL")?;
+        origens = q.query_map([], |l| Ok((l.get(0)?, l.get(1)?)))?.collect::<Result<_, _>>()?;
+        for u in lista.iter().filter(|u| u.ativo && !sem_uso.contains(&u.id)) {
+            por_nome
+                .entry(usuarios::nome_para_conferencia(origens.get(&u.id).unwrap_or(&u.nome)))
+                .or_default()
+                .push(json!({"id":u.id,"nome":u.nome,"gerente":u.gerente}));
+        }
+    }
     Ok(json!(lista
         .into_iter()
         .map(|u| {
             let voce = u.id == p.usuario_id;
             let mut v = json!(u);
+            v["comissao"] = Value::Null;
             v["voce"] = json!(voce);
             // Só o gerente vê quem está com senha fora da política.
             let fraca = p.gerente && matches!(acao::situacao_senha(p.conn, &u.id), Ok(Some(Some(_))));
             v["senhaFraca"] = json!(fraca);
             v["contasDeGerente"] = json!(match &estado {
-                Ok(e) => e.as_ref().map_or(0, |e| e.contas_ativas_na_linha(&u.id)),
+                Ok(e) => usize::from(e.as_ref().is_some_and(|e| e.conta_da_senha(&u.id).is_some())),
                 Err(()) => usize::from(u.gerente),
             });
             // 017 (T004; desenho v2.1, N-1 e N-13): quem saiu da loja não volta por esta ficha (o núcleo recusa); e um
@@ -121,13 +136,29 @@ fn usuarios_listar(p: &mut Pedido, _dados: Value) -> Resultado<Value> {
             let situacao = estado.as_ref().ok().and_then(Option::as_ref).map(|e| e.situacao_da_linha(&u.id));
             let saiu = situacao == Some(SituacaoDaLinha::SaiuDaLoja) || sem_uso.contains(&u.id);
             v["saiuDaLoja"] = json!(saiu);
+            if revisar && u.ativo && !saiu {
+                if let Some(grupo) = por_nome
+                    .get(&usuarios::nome_para_conferencia(origens.get(&u.id).unwrap_or(&u.nome)))
+                    .filter(|g| g.len() > 1)
+                {
+                    v["possiveisDuplicatas"] = json!(grupo.iter().filter(|x| x["id"] != u.id).collect::<Vec<_>>());
+                }
+            }
             // 017 (T008; v2.1, N-7 e N-8): o nome de quem saiu pode estar com outro cadastro: a lista diz qual é qual. A
             // conta que outro gerente pode substituir, só para um gerente e nunca a dele.
             v["nomeNaLista"] = json!(substituta::nome_na_lista(&u.nome, saiu));
             let contas = estado.as_ref().ok().and_then(Option::as_ref);
+            let pendente =
+                !u.gerente && contas.is_some_and(|e| matches!(guardado::cargo_pendente(p.conn, e, &u.id), Ok(Some(_))));
+            if pendente {
+                v["contasDeGerente"] = json!(0);
+                if revisar {
+                    v["cargoPendente"] = json!(true);
+                }
+            }
             v["antiga"] = json!(contas.is_some_and(|e| substituta::cadastro_antigo(e, &u.id)));
             v["contaParaSubstituir"] = json!(contas
-                .filter(|_| p.gerente && !voce)
+                .filter(|_| p.gerente && !voce && u.gerente)
                 .and_then(|e| substituta::conta_a_substituir(e, &u.id))
                 .map(|id| hex(&id)));
             v["semSenha"] =

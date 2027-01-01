@@ -101,6 +101,15 @@ fn chaves(lista: Vec<Aprendida>) -> Vec<String> {
 }
 
 #[test]
+fn t079_ate_quatro_sugestoes_no_campo_sem_repetir() {
+    let (a, ana, _) = um_caixa();
+    let lista = sugestoes(&sugerir(&a.conn, &ana, "aut", Some(3)).unwrap());
+    assert_eq!(lista.len(), 4);
+    let distintas: std::collections::HashSet<_> = lista.iter().map(|s| &s.0).collect();
+    assert_eq!(distintas.len(), 4);
+}
+
+#[test]
 fn t079_aprende_no_segundo_documento_e_passa_a_sugerir() {
     fora_do_dicionario("Juvinho");
     let (a, ana, _) = um_caixa();
@@ -273,8 +282,32 @@ fn t079_expressao_aprendida_e_sugerida_com_o_contexto() {
     fora_do_dicionario("Juvinho");
     let (a, ana, _) = um_caixa();
     aprender(&a.conn, &ana, "os-1", &textos(&["Revisão Juvinho do Fusca"])).unwrap();
+    let r = sugerir(&a.conn, &ana, "Peça do Juvinho do Fus", Some(22)).unwrap();
+    let lista = r["sugestoes"].as_array().unwrap();
+    assert_eq!(lista.len(), 4, "{r}");
+    assert_eq!(lista[0]["texto"], "Fusível", "{r}");
+    assert!(lista.iter().all(|s| s["inicio"] == 19 && s["fim"] == 22), "{r}");
+
     let novas = aprender(&a.conn, &ana, "os-2", &textos(&["Juvinho do Fusca, pago"])).unwrap();
     assert!(novas.contains(&"Juvinho do Fusca".to_string()), "{novas:?}");
+    let com_contexto = sugerir(&a.conn, &ana, "Peça do Juvinho do Fus", Some(22)).unwrap();
+    let opcoes = com_contexto["sugestoes"].as_array().unwrap();
+    assert_eq!(opcoes.len(), 4, "{com_contexto}");
+    assert_eq!(opcoes[..3], lista[..3], "{com_contexto}");
+    assert_eq!(
+        opcoes[3],
+        json!({"texto": "Juvinho do Fusca", "inicio": 8, "fim": 22, "aprendida": true, "chave": "juvinho do fusca"})
+    );
+
+    // Depois de aprender "Fus" também, a expressão passa para a primeira vaga.
+    let portugues = |ligado| {
+        salvar_escolhas(&a.conn, &ana, &EscolhasEntrada { pt_br: Some(ligado), ..Default::default() }).unwrap();
+    };
+    portugues(false);
+    for doc in ["os-3", "os-4"] {
+        aprender(&a.conn, &ana, doc, &textos(&["Fus"])).unwrap();
+    }
+    portugues(true);
     let r = sugerir(&a.conn, &ana, "Peça do Juvinho do Fus", Some(22)).unwrap();
     let s = &r["sugestoes"][0];
     assert_eq!(s["texto"], "Juvinho do Fusca", "{r}");
@@ -365,6 +398,133 @@ fn ok(s: &mut Servico, comando: &str, dados: Value) -> Value {
     let v = chamar(s, comando, dados.clone());
     assert_eq!(v["ok"], true, "{comando} {dados}: {v}");
     v["dados"].clone()
+}
+
+#[test]
+fn pesquisa_preserva_codigo_anterior_em_expressao_aprendida() {
+    let mut s = Servico::em_memoria().unwrap();
+    ok(
+        &mut s,
+        "configurar_inicio",
+        json!({
+            "loja":"Loja de teste", "caixa":"Balcão", "nome":"Teste",
+            "senha":"balcao-azul-2026", "senha2":"balcao-azul-2026"
+        }),
+    );
+    for doc in ["os-1", "os-2"] {
+        ok(&mut s, "corretor_aprender", json!({"documento":doc,"textos":["Juvinho do Fusca"]}));
+    }
+    let mut peca = ok(&mut s, "produto_novo", json!({}));
+    peca["nome"] = json!("Peça de teste");
+    peca["custo"] = json!("5");
+    peca["codigo"] = json!("JUVINHO");
+    ok(&mut s, "produto_salvar", peca);
+    let texto = "JUVINHO do Fus";
+    let pedir = |s: &mut Servico, pesquisa| {
+        ok(s, "corretor_sugerir", json!({"texto":texto,"cursor":texto.len(),"pesquisa":pesquisa}))
+    };
+    let ficha = pedir(&mut s, false);
+    assert!(ficha["sugestoes"].as_array().unwrap().iter().any(|x| x["inicio"] == 0), "{ficha}");
+    let busca = pedir(&mut s, true);
+    let lista = busca["sugestoes"].as_array().unwrap();
+    assert!(!lista.is_empty() && lista.iter().all(|x| x["inicio"] == 11), "{busca}");
+
+    let mut fornecedor = ok(&mut s, "pessoa_nova", json!({"papel":"fornecedor"}));
+    fornecedor["nome"] = json!("Fornecedor de teste");
+    let id = ok(&mut s, "pessoa_salvar", fornecedor)["id"].clone();
+    let mut peca = ok(&mut s, "produto_novo", json!({}));
+    peca["nome"] = json!("Porca de teste");
+    peca["custo"] = json!("5");
+    peca["codigo"] = json!("PNEUM-CD");
+    peca["codigosFornecedor"] =
+        json!([{"fornecedorId":id,"fornecedor":"Fornecedor de teste","codigo":"AB-ROLAM","antes":""}]);
+    ok(&mut s, "produto_salvar", peca);
+    for (t, cursor) in [("porca AB rolam", 14), ("porca AB rolam teste", 12), ("porca pneum CD", 11)] {
+        let r = ok(&mut s, "corretor_sugerir", json!({"texto":t,"cursor":cursor,"pesquisa":true}));
+        assert!(r["palavra"].is_null() && r["sugestoes"] == json!([]), "{t}: {r}");
+    }
+    let r = ok(&mut s, "corretor_sugerir", json!({"texto":"porca rolam","cursor":11,"pesquisa":true}));
+    assert!(!r["sugestoes"].as_array().unwrap().is_empty(), "uma palavra fora do código segue livre");
+}
+
+#[test]
+fn corretor_da_busca_obedece_as_escolhas_e_nao_toca_em_codigos() {
+    let mut s = Servico::em_memoria().unwrap();
+    ok(
+        &mut s,
+        "configurar_inicio",
+        json!({
+            "loja":"Loja de teste", "caixa":"Balcão", "nome":"Teste",
+            "senha":"balcao-azul-2026", "senha2":"balcao-azul-2026"
+        }),
+    );
+    let pedir = |s: &mut Servico, t: &str| {
+        ok(s, "corretor_sugerir", json!({"texto": t, "cursor": t.encode_utf16().count(), "pesquisa":true}))
+    };
+    for t in ["pneum", "rolam", "paraf"] {
+        let r = pedir(&mut s, t);
+        eprintln!("{t}: {}", r["sugestoes"]);
+        assert!(r["sugestoes"].as_array().is_some_and(|l| !l.is_empty()), "{t}: {r}");
+    }
+    let mut fornecedor = ok(&mut s, "pessoa_nova", json!({"papel":"fornecedor"}));
+    fornecedor["nome"] = json!("Fornecedor de teste");
+    let id = ok(&mut s, "pessoa_salvar", fornecedor)["id"].clone();
+    let mut peca = ok(&mut s, "produto_novo", json!({}));
+    peca["nome"] = json!("Peça de teste");
+    peca["custo"] = json!("5");
+    peca["codigo"] = json!("RO-LAM");
+    peca["codigosFornecedor"] =
+        json!([{"fornecedorId":id,"fornecedor":"Fornecedor de teste","codigo":"PAR-AF","antes":""}]);
+    let salva = ok(&mut s, "produto_salvar", peca);
+    assert_eq!(salva["codigo"], "RO-LAM");
+    for t in ["rolam", "paraF", "RO-LAM", "par-af", "texto paraf", "RO LAM", "porca,rolam", "🚙:paraf", "kit/rolam"] {
+        let r = pedir(&mut s, t);
+        assert!(r["palavra"].is_null() && r["sugestoes"] == json!([]), "{t}: {r}");
+    }
+    let comum = ok(&mut s, "corretor_sugerir", json!({"texto":"rolam","cursor":5}));
+    assert!(!comum["sugestoes"].as_array().unwrap().is_empty(), "outros campos permanecem iguais");
+    for t in ["1234567890123", "PARAF-123", "123-pneum", "ROLAM/042", "C01-0001"] {
+        let r = pedir(&mut s, t);
+        assert_eq!(r["sugestoes"], json!([]), "{t}: {r}");
+        assert_eq!(r["erradas"], json!([]), "{t}: {r}");
+        assert!(r["palavra"].is_null(), "{t}: {r}");
+    }
+    ok(&mut s, "corretor_salvar", json!({"ligado":false,"ptBr":true,"enUs":true}));
+    assert_eq!(pedir(&mut s, "pneum")["ligado"], false);
+}
+
+#[test]
+fn r12_campo_cheio_busca_correcao_que_preserva_o_fim() {
+    let mut s = Servico::em_memoria().unwrap();
+    ok(
+        &mut s,
+        "configurar_inicio",
+        json!({ "loja": "Loja Teste", "caixa": "Caixa 1", "nome": "Ana", "senha": "balcao-azul-2026", "senha2": "balcao-azul-2026" }),
+    );
+    ok(&mut s, "corretor_salvar", json!({ "ptBr": false, "enUs": true }));
+    for maximo in [12, 11, 12] {
+        let dados = json!({ "texto": "🚗 flie end", "cursor": 7, "maximo": maximo });
+        let r = ok(&mut s, "corretor_sugerir", dados);
+        let esperado = if maximo == 11 { "file" } else { "flier" };
+        assert_eq!(
+            r["sugestoes"][0],
+            json!({"texto": esperado, "inicio": 3, "fim": 7, "aprendida": false, "chave": null}),
+            "{r}"
+        );
+        for t in r["sugestoes"].as_array().unwrap() {
+            assert!(t["texto"].as_str().unwrap().encode_utf16().count() + 7 <= maximo, "{r}");
+        }
+    }
+    for doc in ["a", "b"] {
+        let r = ok(&mut s, "corretor_aprender", json!({"documento": doc, "textos": ["fließ", "fliezq"]}));
+        if doc == "b" {
+            assert_eq!(r["aprendidas"], json!(["fließ", "fliezq"]));
+        }
+    }
+    let dados = json!({"texto":"flie", "cursor":4, "maximo":5, "maiusculas":true});
+    let r = ok(&mut s, "corretor_sugerir", dados);
+    assert_eq!(r["sugestoes"][0]["texto"], "flier", "{r}");
+    assert!(r["sugestoes"].as_array().unwrap().iter().all(|s| s["aprendida"] == false), "{r}");
 }
 
 #[test]

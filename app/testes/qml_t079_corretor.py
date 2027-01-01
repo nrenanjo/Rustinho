@@ -7,10 +7,13 @@ import subprocess as sp
 import sys
 import tempfile
 
-def campos(s):
+def campos(s, com_corpo=False):
     s = re.sub(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/',
                lambda m: m[0] if m[0][0] == '"' else ' ', s, flags=re.S)
-    for m in re.finditer(r'\b(Campo|AreaTexto)\s*\{', s):
+    tipos = "Campo|AreaTexto|BuscaDaLista"
+    if com_corpo:
+        tipos += "|TextField|TextInput|TextEdit|TextArea|SearchField|ComboBox"
+    for m in re.finditer(r'\b(' + tipos + r')\s*\{', s):
         nivel, topo = 1, []
         for t in re.finditer(r'"(?:\\.|[^"\\])*"|[{}]|[^"{}]+', s[m.end():]):
             v = t[0]
@@ -20,11 +23,11 @@ def campos(s):
             if nivel == 1:
                 topo.append(v)
         corpo = "".join(topo)
-        ident = re.search(r'\bid:\s*(\w+)', corpo)
+        ident = re.search(r'\bid\s*:\s*(\w+)', corpo)
         obj = re.search(r'\bobjectName:\s*"(\w+)"', corpo)
         nome = ident[1] if ident else "@" + obj[1] if obj else "?"
         valores = re.findall(r'\bcorretor\s*:\s*([^;\n]+)', corpo)
-        yield m[1], nome, valores
+        yield (m[1], nome, valores, corpo) if com_corpo else (m[1], nome, valores)
 
 
 def tabela(mapa):
@@ -36,15 +39,21 @@ def tabela(mapa):
 
 fixo = """AjusteEstoque quantidade motivo
 BlocoDaSenha campoDaSenha
+BuscaDaLista campo
 CampoNumero campoNumero
+ComissaoConfiguracoes inicio fim taxa excecao
 DescartarPendencia motivo
 EscolherPeca busca
 EscolherUnidade sigla_ descricao
-JanelaDaSaida senhaDela novaDela novaDela2 senha operador operador2
+GiroDoEstoque busca
+JanelaCodigoNovo senha
+JanelaDaSaida senhaDela novaDela novaDela2 senha
+JanelaEsqueciASenha nome codigo senhaNova senhaNova2
 JanelaOfertasDePermissoes senha
 LinhaAplicacao campoMontadora campoModelo campoMotor campoAnoInicio campoAnoFim
 LinhaCarrinho quantidade preco desconto
 LinhaEquivalente campoMarca campoCodigo
+LinhaFornecedorPeca nome codigo
 LinhaItemCompra fator
 LinhaPreco lucro preco
 LinhaRegraSt campoCest campoDe campoAte campoDescricao campoFonte campoDispositivo
@@ -53,41 +62,45 @@ MetasDre valor
 PainelCheques numero banco quantidade bomPara
 PendenciasDaImportacao busca nome codigo unidade barras
 PerguntaMotivo campo
+ResolverAli campo
 SecaoBackup pasta hora dias senhaOutra
-SecaoCheques busca dMotivo
+SecaoCheques busca filtroRepasse dMotivo
 SecaoComissoes de ate vencimento
-SecaoComprar busca dias
+SecaoComprar dias busca
 SecaoContas cNome cInicial mDescricao mValor mData tValor tData tDescricao real
 SecaoEncomendas busca nCliente nTelefone nPeca nQtd nObs
 SecaoFluxo de ate
 SecaoIndicadores busca
 SecaoNotasFiscais campoBusca confirmaProducao senhaTroca
-SecaoPagar busca lDescricao lDocumento campoFornecedor lValor lParcelas lVencimento lCompetencia pValor pJuros pDesconto pData pCheque cDescricao cDocumento cValor cVencimento cCompetencia cObs nomeCat nova
-SecaoParados busca dias
+SecaoPagar busca lDescricao lDocumento campoFornecedor lValor lParcelas lVencimento lCompetencia lObs pCredito pValor pJuros pDesconto pData pCheque pObs cDescricao cDocumento cValor cVencimento cCompetencia cObs nomeCat nova
+SecaoParados dias busca
 SecaoVendidos busca
 TelaBoasVindas loja caixa nome senha senha2 senhaCopia
 TelaCaixa trocoInicial valorMov motivoMov contado ~obs
-TelaCompra freteExtra ~observacoes protocoloConferido quandoConferido senhaConferencia motivoEstorno
+TelaCompra freteExtra dataParcela ~observacoes protocoloConferido quandoConferido senhaConferencia motivoEstorno
 TelaCompras busca
-TelaConfiguracoes campoSenhaGerente loja caixa cnpjLoja enderecoLoja telefoneLoja atual nova nova2 nomeTabela lucroTabela lucroServico validadeOrc multa jurosMes carencia ~rodapeVenda ~rodapeOrcamento ~rodapeOs syncEnderecos syncInterfaces codigoNovo nomeNovo @conviteGerado @codigoDesteCaixa conviteRecebido enderecoDaLoja nomeCaixaNovo filtroAuditoria
-TelaDevolucao quantidade motivo
-TelaEntrar senha
-TelaEtiquetas busca @campoQuantidadeEtiqueta ajusteX ajusteY
+TelaConfiguracoes campoSenhaGerente loja caixa cnpjLoja enderecoLoja telefoneLoja atual nova nova2 nomeTabela lucroTabela lucroServico descontoPeca descontoServico validadeOrc multa jurosMes carencia ~rodapeVenda ~rodapeOrcamento ~rodapeOs syncEnderecos syncInterfaces codigoNovo nomeNovo @conviteGerado @codigoDesteCaixa conviteRecebido enderecoDaLoja filtroAuditoria ? ?
+TelaDevolucao quantidade daEncomenda motivo buscaCliente vencimento
+TelaDuplicatas nomeCaixaNovo
+TelaEntrar senha senhaReparo
+TelaEtiquetas busca quantidade ajusteX ajusteY
 TelaFiscal senhaLiga
 TelaInicio busca
 TelaJuntar campoCodigo convite endereco
 TelaOrcamentos busca
-TelaOrdem placa veiculo km cliente telefone ~defeito ~diagnostico previsao ~observacoes descricaoServico qtdItem precoItem ? desconto
+TelaOrdem placa veiculo km cliente telefone previsao ~defeito ~diagnostico ~observacoes descricaoServico qtdItem precoItem descontoItem desconto
 TelaOrdens busca
 TelaPainel de ate
-TelaPeca nome codigo codigoBarras codigoOriginal marca unidade categoria variacao peso descontoMaximo comissao ~observacoes campoCusto ofertaPreco ofertaAte estoqueInicial estoqueMinimo local campoCodigoFornecedor ncm cest anpCodigo anpDescricao ~servicoDescricao varAtual varNova
+TelaPeca nome codigo codigoBarras codigoOriginal marca categoria variacao unidade ncm cest anpCodigo anpDescricao ~servicoDescricao peso descontoMaximo comissao ~observacoes ofertaPreco ofertaAte campoCusto estoqueInicial estoqueMinimo local varAtual varNova varTaxa
 TelaPecas busca
-TelaPessoa documento nome codigo fantasia ie cep logradouro numero complemento bairro municipio celular telefone email limite diaVencimento ~observacoes
+TelaPessoa nome documento codigo fantasia ie cep logradouro numero complemento bairro municipio celular telefone email limite diaVencimento ~observacoes
 TelaPessoas busca
+TelaRascunhos buscaRascunhos motivo
 TelaReceber busca juros desconto valor campoCliente descricao valorDivida parcelas vencimento
 TelaTrocas busca
-TelaUsuarios nome comissao senha senha2 senhaGerente
+TelaUsuarios nova repetida autor senhaDoCaixa atualJuncao nome senha senha2 senhaGerente
 TelaVenda motivo
+TelaVendas buscaVendas
 TelaVender busca campoCliente descontoTotal campoVale valor campoParcelas campoVencimento validade ~obsOrcamento"""
 mapa = """AjusteEstoque estoque_ajustar motivo
 EscolherUnidade unidade_salvar descricao
@@ -102,19 +115,22 @@ SecaoContas conta_loja_salvar cNome
 SecaoContas movimento_lancar mDescricao
 SecaoContas transferir tDescricao
 SecaoEncomendas encomenda_criar nPeca nObs
-SecaoPagar pagar_lancar lDescricao
+SecaoPagar pagar_lancar lDescricao lObs
+SecaoPagar pagar_pagar pObs
 SecaoPagar pagar_alterar cDescricao cObs
 SecaoPagar categoria_salvar nomeCat nova
 TelaCaixa caixa_movimentar motivoMov
 TelaCaixa caixa_fechar obs
 TelaCompra compra_lancar observacoes
 TelaCompra compra_estornar motivoEstorno
-TelaConfiguracoes config_salvar loja caixa enderecoLoja nomeTabela rodapeVenda rodapeOrcamento rodapeOs
+TelaConfiguracoes config_salvar loja caixa enderecoLoja nomeTabela
+TelaConfiguracoes config_salvar+impressao_salvar rodapeVenda rodapeOrcamento rodapeOs
 TelaDevolucao devolucao_gravar motivo
 TelaOrdem os_salvar veiculo defeito diagnostico observacoes descricaoServico
 TelaPeca produto_salvar nome marca categoria variacao observacoes local
 TelaPeca produto_variacao_criar varAtual varNova
 TelaPessoa pessoa_salvar nome fantasia logradouro complemento bairro municipio observacoes
+TelaRascunhos * motivo
 TelaReceber receber_lancar descricao
 TelaUsuarios usuario_salvar nome
 TelaVenda venda_cancelar motivo
@@ -122,14 +138,68 @@ TelaVender orcamento_salvar obsOrcamento"""
 app = Path(sys.argv[1]) / "app"
 
 
+# A lista fixa abaixo inclui também os seletores sem ícone de busca.
+# A prova dinâmica usa os mesmos três caminhos de Campo, sem simular o Corretor.
+buscas = set("""EscolherPeca.busca GiroDoEstoque.busca PendenciasDaImportacao.busca
+SecaoCheques.busca SecaoCheques.filtroRepasse SecaoComprar.busca SecaoEncomendas.busca
+SecaoIndicadores.busca SecaoPagar.busca SecaoParados.busca TelaCompras.busca
+TelaConfiguracoes.filtroAuditoria TelaEtiquetas.busca TelaInicio.busca TelaOrcamentos.busca
+TelaOrdens.busca TelaPecas.busca TelaPessoas.busca TelaReceber.busca TelaTrocas.busca
+TelaVender.busca TelaRascunhos.buscaRascunhos TelaVendas.buscaVendas
+LinhaFornecedorPeca.nome SecaoEncomendas.nCliente SecaoNotasFiscais.campoBusca
+SecaoPagar.campoFornecedor TelaDevolucao.buscaCliente TelaOrdem.cliente TelaReceber.campoCliente
+TelaVender.campoCliente""".split())
+
+
+def conferir_buscas():
+    encontradas, faltam = set(), []
+    obrigatorias = buscas | {"BuscaDaLista.campo"}
+    editores = {("Campo.entrada", "TextField"), ("AreaTexto.entrada", "TextArea"),
+                ("TelaPendenciasXml.campoNome", "TextArea")}
+    for f in sorted(f for pasta in ("qml", "base") for f in (app / pasta).rglob("*.qml")):
+        if f.stem == "SecaoVendidos":  # TelaEstoque carrega GiroDoEstoque nos computadores.
+            continue
+        for tipo, nome, _, corpo in campos(f.read_text(), True):
+            chave = f.stem + "." + nome
+            # Um editor nativo novo pode criar uma barra que não herda Campo.
+            # Só os editores internos e o nome da ficha XML são de edição livre.
+            if tipo not in ("Campo", "AreaTexto", "BuscaDaLista"):
+                if (chave, tipo) in editores:
+                    continue
+                if tipo == "TextEdit" and re.search(r'\breadOnly\s*:\s*true\b', corpo):
+                    continue
+                if tipo == "ComboBox" and not re.search(r'\beditable\s*:', corpo):
+                    continue
+                faltam.append(chave)
+                continue
+            barra = tipo == "BuscaDaLista" or re.search(
+                r'\b(?:icone\s*:\s*"busca"|(?:colarCopiar|pesquisa)\s*:\s*true\b)', corpo)
+            if f.stem == "SecaoNotasFiscais" and nome != "campoBusca" and (
+                    barra or re.search(r'\b(?:icone|colarCopiar|pesquisa)\s*:', corpo)):
+                sys.exit("T079_FISCAL " + chave)
+            procura = re.search(r'busca|filtro|pesquisa|procura', nome, re.I) or re.search(
+                r'\b(?:rotulo|dica)\s*:[^\n;]*"(?:buscar|filtrar|procurar)\b', corpo, re.I)
+            if chave in obrigatorias or barra or procura:
+                if tipo == "AreaTexto" or not barra or re.search(
+                        r'\b(?:senha|sensivel|numerico|somenteLeitura)\s*:\s*true\b|\bconferir\s*:\s*"[^"]+"', corpo):
+                    faltam.append(chave)
+                encontradas.add(chave)
+    if faltam or obrigatorias - encontradas:
+        sys.exit("T079_BUSCA_SEM_CORRETOR " + str(sorted(set(faltam) | (obrigatorias - encontradas))))
+    print("T079_BUSCAS_OK", len(encontradas - {"BuscaDaLista.campo"}))
+
+
 def inventario():
+    conferir_buscas()
     esperada = dict(tabela(mapa))
     peca = (app / "qml/TelaPeca.qml").read_text()
     bloco = peca.split("function camposFiscais()",1)[1].split("}",1)[0]
     fiscais = set(re.findall(r'\[(\w+),\s*"', bloco)) | {
         "servicoDescricao","anpDescricao","anpCodigo","ncm","cest","origem","csosn"}
-    for _, nome, valores in campos(peca):
-        if nome in fiscais and (valores or ("TelaPeca",nome) in esperada):
+    for tipo, nome, valores, corpo in campos(peca, True):
+        barra = tipo == "BuscaDaLista" or re.search(
+            r'\b(?:icone|colarCopiar|pesquisa)\s*:', corpo)
+        if nome in fiscais and (barra or valores or ("TelaPeca",nome) in esperada):
             sys.exit("T079_FISCAL " + nome)
     linhas = []
     erros = []
@@ -165,6 +235,9 @@ QtObject {
     function chamar(cmd, json) {
         const d = JSON.parse(json)
         chamadas.push({cmd: cmd, d: d})
+        if (cmd === "nota_painel")
+            return JSON.stringify({ok:true,dados:{painel:{ambiente:2,autorizadas:0,pendentes:0,rejeitadas:0,
+                                    canceladas:0,semResposta:0,notas:[],total:0},liga:{ligado:false,podeMudar:false}}})
         if (cmd === "corretor_ler" && recusas > 0) {
             --recusas
             return JSON.stringify({ok:false,erro:"ocupado"})
@@ -192,13 +265,18 @@ QtObject {
 """
 
 BASE = """import QtQuick
+import QtQuick.Controls.Basic as Controles
 import QtTest
 import rustinho
 Item {
     id: raiz
     width: 320
     height: 540
+    onWidthChanged: if (Window.window) Window.window.width = width
     property int voltou: 0
+    property int setas: 0
+    Keys.onDownPressed: evento => { ++setas; evento.accepted = true }
+    Keys.onUpPressed: evento => { ++setas; evento.accepted = true }
     property int gravacoes: 0
     property bool quebrar: false
     Keys.onEscapePressed: evento => { ++voltou; evento.accepted = true }
@@ -214,6 +292,8 @@ Item {
     Campo { id: g; y:200; width:304 }
     AreaTexto { id: a; y:310; width:304 }
     Component { id: avulso; Campo { width:240 } }
+    Component { id: telaDeNotas; SecaoNotasFiscais { width: raiz.width; height: raiz.height } }
+    Component { id: barraDaLista; BuscaDaLista { width:280 } }
     Component {
         id: registro
         Item {
@@ -231,6 +311,24 @@ Item {
                 visible: tela.carro
                 Campo { id: veiculo; width:300; y:280; @VEICULO@ }
             }
+        }
+    }
+    // O recado no pé da folha, com o salvar da Impressão que está na tela.
+    Component {
+        id: impressao
+        Item {
+            anchors.fill: parent
+            readonly property bool semGerente: true
+            property var secao
+            property alias recado: rodapeVenda
+            readonly property var imprimirDireto: ({checked:false})
+            readonly property var imprimirLocal: ({checked:false})
+            function carregarLivres() {}
+            function campoChamado(nome) { return null }
+            AreaTexto { id: rodapeVenda; width:300; y:80; @RODAPEVENDA@ }
+            AreaTexto { id: rodapeOrcamento; width:300; y:200; @RODAPEORCAMENTO@ }
+            AreaTexto { id: rodapeOs; width:300; y:320; @RODAPEOS@ }
+@SALVAR_IMPRESSAO@
         }
     }
     TestCase {
@@ -294,7 +392,7 @@ CASOS = """
             return p
         }
         function itens() {
-            return ["auto", "automóvel", "automação", "extra"].map((t,i) =>
+            return ["auto", "automóvel", "automação", "automático", "extra"].map((t,i) =>
                 ({texto:t, inicio:0, fim:3, aprendida:i===0, chave:i===0 ? "auto" : null}))
         }
         // As palavras da lista só vão para o lugar no quadro seguinte: antes dele, ficam uma por cima da outra, e o clique na
@@ -313,10 +411,52 @@ CASOS = """
             noLugar()
             return c
         }
+        function test_mor15_teclas() {
+            const evento={key:Qt.Key_Escape,modifiers:Qt.ShiftModifier}
+            const chamadas=[]
+            const corretor={tecla:(tecla,mods,sondar)=>{
+                chamadas.push([tecla,mods,sondar])
+                return sondar
+            }}
+            verify(PreferenciasCorretor.tratarTecla(corretor,evento,true))
+            verify(!PreferenciasCorretor.tratarTecla(corretor,evento,false))
+            compare(chamadas,[[Qt.Key_Escape,Qt.ShiftModifier,true],[Qt.Key_Escape,Qt.ShiftModifier,false]])
+            verify(!PreferenciasCorretor.tratarTecla(null,evento,false))
+            verify(!PreferenciasCorretor.tratarTecla({tecla:()=>{throw Error("simulado")}},evento,false))
+        }
         function test_00_ponta() {
             const c = abrir(f)
             const ponta = findChild(c, "pontaCorretor")
             verify(ponta && ponta.visible && ponta.width >= 18, "T079_PONTA")
+        }
+        function test_balao_acompanha_a_rolagem() {
+            const pagina = createTemporaryQmlObject(
+                'import QtQuick; Flickable { width: 320; height: 360; contentHeight: 900; clip: true }', raiz)
+            const local = createTemporaryObject(avulso, pagina.contentItem,
+                                                {y: 290, corretor:"produto_salvar", rotulo:"Local na prateleira",
+                                                 sugestoes:["Auto teste"]})
+            const c = abrir(local)
+            const lista = Array.from(local.data).find(item => item instanceof Controles.Popup)
+            verify(!!lista && lista.visible, "lista de locais não abriu")
+            const ponta = findChild(c,"pontaCorretor")
+            const posicao = () => ponta.mapToItem(local,0,ponta.height).y
+            const y = posicao()
+            pagina.contentY = 65
+            noLugar()
+            verify(c.aberto && ponta.visible)
+            fuzzyCompare(posicao(), y, 1)
+            pagina.contentY = 430
+            noLugar()
+            tryVerify(() => !c.aberto && !ponta.visible, 1200, "sugestão ficou sem o campo")
+            tryVerify(() => !lista.visible, 1200, "lista de locais ficou sem o campo")
+            verify(!c.tecla(Qt.Key_Tab,Qt.NoModifier,false))
+            compare(local.texto,"aut")
+            pagina.contentY = 65
+            noLugar()
+            tryVerify(() => c.aberto && ponta.visible)
+            fuzzyCompare(posicao(),y,1)
+            keyClick(Qt.Key_Tab)
+            verify(local.texto !== "aut")
         }
         function test_01_limite() {
             digitar(f,"au")
@@ -325,9 +465,22 @@ CASOS = """
             verify(!c.aberto)
             keyClick(Qt.Key_T)
             Sistema.enviar(pedido("aut"),itens())
-            tryCompare(c.opcoes,"count",3)
+            tryCompare(c.opcoes,"count",4)
             verify(c.opcoes.itemAt(0).visible)
             verify(c.opcoes.itemAt(0).mapToItem(f,0,0).y < 0)
+            noLugar()
+            mouseClick(c.opcoes.itemAt(3))
+            compare(f.texto,"automático")
+        }
+        function test_balaoSemDivisorias() {
+            const c = abrir(f)
+            for (let i = 1; i < c.opcoes.count; ++i)
+                compare(c.opcoes.itemAt(i).border.width, 0, "divisória entre sugestões")
+            const forma = findChild(c, "corpoDoBalao")
+            verify(forma && forma.radius >= Math.min(22, forma.height / 2), "balão arredondado")
+            const sombra = findChild(c, "sombraDoBalao")
+            verify(sombra && sombra.visible && sombra.opacity > 0 && sombra.jeito.desce > 0)
+            verify(findChild(c.opcoes.itemAt(0), "legenda0").font.weight >= Font.DemiBold)
         }
         function test_02_tab() {
             abrir(f)
@@ -419,7 +572,7 @@ CASOS = """
             }
         }
         // Põe `texto` no campo, com o cursor na posição pedida, e deixa aberto o balão com as sugestões.
-        function oferecer(x, texto, cursor, sugestoes) {
+        function oferecer(x, texto, cursor, sugestoes, palavra, erros) {
             x.entrada.forceActiveFocus()
             tryCompare(x.entrada, "activeFocus", true)
             x.texto = texto
@@ -427,7 +580,8 @@ CASOS = """
             Sistema.pedidos = []
             x.entrada.cursorPosition = cursor
             tryVerify(() => Sistema.pedidos.some(p => p.d.texto === texto && p.d.cursor === cursor))
-            Sistema.enviar(Sistema.pedidos.filter(p => p.d.texto === texto && p.d.cursor === cursor).pop(), sugestoes)
+            const pedido = Sistema.pedidos.filter(p => p.d.texto === texto && p.d.cursor === cursor).pop()
+            Sistema.enviar(pedido, sugestoes, erros, palavra)
             const c = x.moduloCorretor.item
             tryVerify(() => c.aberto && c.opcoes.count > 0)
             noLugar()
@@ -572,7 +726,7 @@ CASOS = """
         function test_03_lados_cima() {
             const c = abrir(f)
             keyClick(Qt.Key_Left)
-            compare(c.atual,2)
+            compare(c.atual,3)
             keyClick(Qt.Key_Right)
             keyClick(Qt.Key_Right)
             compare(f.entrada.cursorPosition,3)
@@ -600,6 +754,23 @@ CASOS = """
             compare(raiz.voltou,0)
             verify(!c.aberto)
             compare(chamadas("corretor_esquecer")[0].chave,"auto")
+        }
+        function test_43_escComLegendaCortada() {
+            a.corretor = "salvar"
+            const longa = "automovel".repeat(240)
+            const lista = [{texto:longa, inicio:4, fim:7, aprendida:true, chave:longa}]
+            const c = oferecer(a, "Kit aut novo", 7, lista)
+            const legenda = c.opcoes.itemAt(0).children[0]
+            verify(!legenda.visible && legenda.contentHeight > legenda.height)
+            verify(!c.opcoes.itemAt(0).visible && !findChild(c, "balaoCorretor").visible)
+            compare(c.tecla(Qt.Key_Escape, Qt.NoModifier, true), false)
+            verify(c.aberto)
+            keyClick(Qt.Key_Escape)
+            verify(!c.aberto && a.entrada.activeFocus)
+            compare(raiz.voltou, 1)
+            compare(a.texto, "Kit aut novo")
+            compare(a.entrada.cursorPosition, 7)
+            compare(chamadas("corretor_esquecer").length, 0)
         }
         function test_07_dicionario() {
             abrir(f)
@@ -666,10 +837,215 @@ CASOS = """
                 compare(usos().length,0)
             } finally { PreferenciasCorretor.ligado = true }
         }
+        function porRotulo(item, rotulo) {
+            if (item.rotulo === rotulo && item.entrada)
+                return item
+            for (const filho of item.children) {
+                const encontrado = porRotulo(filho,rotulo)
+                if (encontrado) return encontrado
+            }
+            return null
+        }
+        function test_notas_busca_sem_corrigir_numero_e_chave() {
+            const largura = raiz.width
+            raiz.width = 1190
+            try {
+                const notas = createTemporaryObject(telaDeNotas,raiz)
+                verify(!!notas)
+                const x = porRotulo(notas,"Procurar (número, nome ou chave)")
+                verify(!!x)
+                for (const t of ["12345","0".repeat(44)]) {
+                    x.texto = ""
+                    Sistema.pedidos = []
+                    digitar(x,t)
+                    tryCompare(notas,"texto",t)
+                    wait(420)
+                    compare(chamadas("nota_painel").pop().texto,t)
+                    compare(Sistema.pedidos.filter(p => p.cmd === "corretor_sugerir").length,0)
+                    verify(!x.moduloCorretor.item?.aberto)
+                    compare(x.texto,t)
+                    console.log("T079_NOTAS_SEM_CORRECAO",t.length)
+                }
+                verify(!!x.moduloCorretor.item, "T079_NOTAS_SEM_CORRETOR")
+                x.texto = ""
+                digitar(x,"rolam")
+                const p = pedido("rolam")
+                Sistema.enviar(p,[{texto:"rolamento",inicio:0,fim:5,aprendida:false}])
+                tryVerify(() => x.moduloCorretor.item.aberto)
+                compare(notas.texto,"rolam")
+                noLugar()
+                verify(x.moduloCorretor.item.aceitar(0))
+                compare(notas.texto,"rolamento")
+                compare(chamadas("nota_painel").pop().texto,"rolamento")
+                console.log("T079_NOTAS_NOME_ACEITO")
+            } finally { raiz.width = largura }
+        }
+        function test_busca_nao_aceita_outra_apos_reorganizar() {
+            const x = createTemporaryObject(avulso,raiz,{y:180,icone:"busca"})
+            const c = abrir(x)
+            keyClick(Qt.Key_Right)
+            const i = c.atual
+            verify(c.escolhida && c.opcoes.itemAt(i).inteira)
+            // A opção deixa de caber entre escolher e confirmar. Outra cabe no lugar dela.
+            c.opcoes.itemAt(i).visible = false
+            verify(!c.opcoes.itemAt(i).inteira)
+            for (const k of [Qt.Key_Tab, Qt.Key_Up])
+                verify(!c.tecla(k, Qt.NoModifier, false), "não aceitar a vizinha")
+            compare(x.texto,"aut")
+        }
+        function test_edicao_da_busca_com_uma_sugestao() {
+            const x = createTemporaryObject(avulso,raiz,{y:180,icone:"busca"})
+            const c = x.moduloCorretor.item
+            function mostrar(i) {
+                x.entrada.cursorPosition = i
+                Sistema.pedidos = []
+                c.agendar(true)
+                const p = pedido("rolam")
+                Sistema.enviar(p,[{texto:"rolamento",inicio:0,fim:5,aprendida:false}])
+                tryVerify(() => c.aberto && c.opcoes.count === 1)
+                noLugar()
+            }
+            digitar(x,"rolam")
+            mostrar(5)
+            keyClick(Qt.Key_Left)
+            compare(x.entrada.cursorPosition,4,"esquerda volta ao texto")
+            keyClick(Qt.Key_Tab)
+            compare(x.texto,"rolam")
+            x.entrada.forceActiveFocus()
+            mostrar(3)
+            keyClick(Qt.Key_Right)
+            compare(x.entrada.cursorPosition,4,"direita no meio edita o texto")
+            compare(x.texto,"rolam")
+            mostrar(5)
+            keyClick(Qt.Key_Right)
+            compare(x.texto,"rolam")
+            keyClick(Qt.Key_Up)
+            compare(x.texto,"rolamento","apenas a escolha explícita autoriza aceitar")
+        }
+        function test_setas_de_busca_preservam_lista() {
+            for (const k of [Qt.Key_Up, Qt.Key_Down, Qt.Key_Tab]) {
+                Sistema.pedidos = []
+                const x = createTemporaryObject(avulso,raiz,{y:180,icone:"busca"})
+                const c = abrir(x)
+                const antes = raiz.setas
+                if (k === Qt.Key_Tab)
+                    verify(!c.tecla(k, Qt.NoModifier, false), "Tab sem escolha segue a navegação")
+                else {
+                    keyClick(k)
+                    compare(raiz.setas, antes + 1, "a seta deve chegar à lista")
+                }
+                compare(x.texto,"aut")
+                verify(!c.aberto)
+                x.destroy()
+            }
+            Sistema.pedidos = []
+            const x = createTemporaryObject(avulso,raiz,{y:180,icone:"busca"})
+            const c = abrir(x)
+            keyClick(Qt.Key_Right)
+            const escolhida = c.lista[c.atual].texto
+            compare(x.texto,"aut")
+            keyClick(Qt.Key_Tab)
+            compare(x.texto, escolhida, "Tab depois de escolha explícita aceita a sugestão")
+        }
+        function test_recusa_nao_consulta_por_tecla() {
+            const x = createTemporaryObject(avulso,raiz,{y:180,icone:"busca"})
+            PreferenciasCorretor.limpar()
+            Sistema.recusas = 20
+            x.entrada.forceActiveFocus()
+            verify(!PreferenciasCorretor.pronta && !PreferenciasCorretor.ligado)
+            const antes = chamadas("corretor_ler").length
+            digitar(x,"1234567890123")
+            x.texto = ""
+            digitar(x,"rolam")
+            compare(chamadas("corretor_ler").length,antes,"ler preferências na digitação")
+            Sistema.recusas = 0
+            f.entrada.forceActiveFocus()
+            x.entrada.forceActiveFocus()
+            tryCompare(PreferenciasCorretor,"pronta",true)
+            compare(chamadas("corretor_ler").length,antes+1)
+        }
+        function test_buscas_compartilhadas() {
+            for (const props of [{icone:"busca"}, {colarCopiar:true}, {pesquisa:true}]) {
+                const x = createTemporaryObject(avulso,raiz,Object.assign({y:180},props))
+                verify(x && x.moduloCorretor.item, "T079_BUSCA_CAMPO " + JSON.stringify(props))
+                for (const t of ["pneum", "rolam", "paraf"]) {
+                    x.texto = ""
+                    Sistema.pedidos = []
+                    digitar(x,t)
+                    const p = pedido(t)
+                    verify(p.d.pesquisa === true)
+                    Sistema.enviar(p,[{texto:"sugerida",inicio:0,fim:t.length,aprendida:false}])
+                    const c = x.moduloCorretor.item
+                    tryVerify(() => c.aberto && c.opcoes.count === 1)
+                    noLugar()
+                    compare(x.texto,t, "só muda se a pessoa aceitar")
+                    keyClick(Qt.Key_Down)
+                    compare(x.texto,t)
+                    verify(!c.aberto)
+                }
+                x.texto = ""
+                abrir(x)
+                const c = x.moduloCorretor.item
+                verify(c.aceitar(0))
+                compare(x.texto,"auto")
+                x.texto = ""
+                Sistema.pedidos = []
+                digitar(x,"paraf")
+                const atrasada = pedido("paraf")
+                x.texto = "1234567890123"
+                Sistema.enviar(atrasada,itens())
+                wait(420)
+                verify(!c.aberto)
+                compare(Sistema.pedidos.length,1,"leitor não chama o corretor")
+                compare(x.texto,"1234567890123")
+                PreferenciasCorretor.ligado = false
+                x.texto = ""
+                digitar(x,"rolam")
+                wait(420)
+                compare(Sistema.pedidos.length,1)
+                PreferenciasCorretor.ligado = true
+                x.destroy()
+            }
+            compare(usos().length,0)
+            for (const chave of ["senha","numerico","sensivel","somenteLeitura"]) {
+                const p = {icone:"busca"}
+                p[chave] = true
+                const x = createTemporaryObject(avulso,raiz,p)
+                compare(x.moduloCorretor.status,Loader.Null)
+            }
+        }
+
+        function test_busca_da_lista() {
+            const x = createTemporaryObject(barraDaLista,raiz,{y:180})
+            verify(x && x.moduloCorretor.item, "T079_BUSCA_LISTA")
+            let pesquisas = 0
+            let aberturas = 0
+            x.pesquisar.connect(() => ++pesquisas)
+            x.abrirResultado.connect(() => ++aberturas)
+            digitar(x,"rolam")
+            tryVerify(() => pesquisas === 1)
+            const p = pedido("rolam")
+            Sistema.enviar(p,[{texto:"rolamento",inicio:0,fim:5,aprendida:false}])
+            tryVerify(() => x.moduloCorretor.item.aberto)
+            noLugar()
+            verify(x.moduloCorretor.item.aceitar(0))
+            tryVerify(() => pesquisas === 2)
+            compare(x.texto,"rolamento")
+            x.texto = ""
+            Sistema.pedidos = []
+            digitar(x,"1234567890123")
+            keyClick(Qt.Key_Return)
+            compare(pesquisas,3)
+            compare(aberturas,0)
+            wait(420)
+            compare(Sistema.pedidos.length,0)
+            keyClick(Qt.Key_Return)
+            compare(aberturas,1)
+        }
         function test_11_excluidos() {
             verify(!g.moduloCorretor.item && !a.moduloCorretor.item)
             for (const par of [["senha",true],["numerico",true],["sensivel",true],
-                               ["icone","busca"],["somenteLeitura",true],["conferir","cpf"]]) {
+                               ["somenteLeitura",true],["conferir","cpf"]]) {
                 const props = {corretor:"salvar"}
                 props[par[0]] = par[1]
                 const x = createTemporaryObject(avulso,raiz,props)
@@ -987,6 +1363,16 @@ CASOS = """
                                 verify(dx + balao.width <= Math.max(c.width, balao.width) + 0.5, "T079_BORDA_DIREITA " + nome)
                                 if (texto === "autom")
                                     verify(Math.abs(dx) < 0.5, "T079_BORDA_INICIO " + nome)
+                                if (largura === 860) {
+                                    const ponta = findChild(c, "pontaCorretor")
+                                    const sentido = ponta.mapToItem(raiz, ponta.width, 0).x - ponta.mapToItem(raiz, 0, 0).x
+                                    if (texto === "zzzzzz qqqqqq autom") {
+                                        const inicio = ponta.mapToItem(balao, ponta.width / 2, 0).x
+                                        verify(inicio <= 22, "mesmo com espaço à direita o balão encobriu o início do campo " + nome)
+                                    }
+                                    if (texto === "autom") verify(sentido > 0, nome)
+                                    if (texto.length > 50) verify(sentido < 0, "ponta precisa espelhar " + nome)
+                                }
                             }
                         }
                     }
@@ -1037,6 +1423,335 @@ CASOS = """
                     tryCompare(onda, "visible", true)
                 }
             }
+        }
+        function opcoesPara(textos, inicio) {
+            const de = inicio || 0
+            return textos.map(t => ({texto:t, inicio:de, fim:de + 3}))
+        }
+        function test_36_quartaOpcao() {
+            for (const x of [f, a]) {
+                x.corretor = "salvar"
+                for (const como of ["Tab", "cima", "clique", "toque"]) {
+                    const texto = "🚗 aut nova"
+                    const lista = opcoesPara(["automóvel", "automático", "automação", "autor"], 3)
+                    const c = oferecer(x, texto, 6, lista)
+                    compare(c.opcoes.count, 4)
+                    const quarta = c.opcoes.itemAt(3)
+                    if (como === "toque") {
+                        const dedo = touchEvent(quarta)
+                        const px = quarta.width / 2, py = quarta.height / 2
+                        dedo.press(0, quarta, px, py).commit()
+                        wait(60)
+                        dedo.release(0, quarta, px, py).commit()
+                    } else if (como === "clique") {
+                        mouseClick(quarta)
+                    } else {
+                        keyClick(Qt.Key_Left)
+                        compare(c.atual, 3)
+                        keyClick(Qt.Key_Right)
+                        compare(c.atual, 0)
+                        for (let i = 0; i < 3; ++i)
+                            keyClick(Qt.Key_Right)
+                        compare(c.atual, 3)
+                        keyClick(como === "Tab" ? Qt.Key_Tab : Qt.Key_Up)
+                    }
+                    tryCompare(x, "texto", "🚗 autor nova", 2000, como)
+                    compare(x.entrada.cursorPosition, 8)
+                    verify(x.entrada.activeFocus && !c.aberto)
+                }
+            }
+        }
+        function test_37_pilula() {
+            const antes = [raiz.width, f.width, f.x, f.y]
+            const lista = opcoesPara(["automóvel", "automático", "automação", "autor"])
+            try {
+                raiz.width = 1000
+                f.width = 180
+                f.x = 0
+                f.y = 180
+                const c = oferecer(f, "aut", 3, lista)
+                const b = findChild(c, "balaoCorretor")
+                const corpo = findChild(c, "corpoDoBalao")
+                const ponta = findChild(c, "pontaCorretor")
+                const sombra = findChild(c, "sombraDoBalao")
+                verify(corpo && ponta && sombra)
+                compare(c.opcoes.count, 4)
+                const largura = b.width
+                for (const tema of ["dely", "dely_noite", "cerejeira", "cerejeira_noite"]) {
+                    Tema.tema = tema
+                    tryCompare(sombra, "status", BorderImage.Ready)
+                    compare(sombra.jeito.nome, Tema.sombraLeve.nome)
+                    verify(sombra.opacity > 0 && sombra.y + sombra.height > corpo.height)
+                    compare(corpo.radius, corpo.height / 2)
+                    verify(Qt.colorEqual(corpo.color, Tema.selecao))
+                    for (const direita of [false, true]) {
+                        f.x = direita ? raiz.width - f.width : 0
+                        for (const topo of [false, true]) {
+                            f.y = topo ? 0 : raiz.height - f.height
+                            noLugar()
+                            const pos = b.mapToItem(raiz, 0, 0)
+                            const alvo = f.entrada.mapToItem(raiz, f.entrada.cursorRectangle.x, f.entrada.cursorRectangle.y)
+                            verify(pos.x >= 0 && pos.x + b.width <= raiz.width && pos.y >= 0 && pos.y + b.height <= raiz.height)
+                            verify(topo ? pos.y >= alvo.y + f.entrada.cursorRectangle.height : pos.y + b.height <= alvo.y)
+                            compare(ponta.direita, direita)
+                            compare(ponta.y, topo ? 0 : b.height - ponta.height)
+                            const pontaX = ponta.x + ponta.width / 2
+                            verify(direita ? pontaX > b.width - 32 : pontaX < 32)
+                            const foto = grabImage(b.parent)
+                            const pontaY = topo ? 5 : b.height - 6
+                            verify(Qt.colorEqual(foto.pixel(Math.round(pontaX) + (direita ? -3 : 3), pontaY), corpo.color),
+                                   "Rabicho ausente ou na cor antiga em " + tema)
+                            for (let i = 0; i < 4; ++i) {
+                                const op = c.opcoes.itemAt(i), l = op.children[0]
+                                compare(l.text, lista[i].texto)
+                                compare(l.font.weight, Font.Bold)
+                                verify(Qt.colorEqual(l.color, Tema.acao) && Tema.paletas.contraste(l.color, op.color) >= 4.5)
+                                compare(l.lineCount, 1)
+                                if (i > 0) {
+                                    const p = op.mapToItem(b, 0, 0)
+                                    compare(op.border.width, 0)
+                                    for (let y = 6; y < op.height - 6; ++y)
+                                        verify(Qt.colorEqual(foto.pixel(Math.round(p.x), p.y + y), corpo.color),
+                                               "Divisória antes de " + l.text)
+                                }
+                            }
+                        }
+                    }
+                }
+                const menor = oferecer(f, "aut", 3, lista.slice(0, 1))
+                compare(menor.opcoes.count, 1)
+                verify(findChild(menor, "balaoCorretor").width < largura)
+            } finally {
+                raiz.width = antes[0]
+                f.width = antes[1]
+                f.x = antes[2]
+                f.y = antes[3]
+            }
+        }
+        function test_38_quatroNaEstreita() {
+            const textos = ["Automóvel da oficina", "Automático revisado", "Automação industrial", "automovel".repeat(6)]
+            const y = f.y
+            try {
+                f.y = 310
+                const c = oferecer(f, "aut", 3, opcoesPara(textos))
+                compare(c.opcoes.count, 4)
+                let fim = 0
+                for (let i = 0; i < 4; ++i) {
+                    const op = c.opcoes.itemAt(i), l = op.children[0]
+                    const p = op.mapToItem(raiz, 0, 0)
+                    verify(p.x >= 0 && p.x + op.width <= raiz.width && p.y >= fim && p.y + op.height <= f.y)
+                    fim = p.y + op.height
+                    compare(l.text, textos[i])
+                    verify(l.visible && !l.truncated && l.contentWidth <= l.width + 1 && l.contentHeight <= op.height)
+                }
+                verify(c.opcoes.itemAt(3).children[0].lineCount > 1)
+                mouseClick(c.opcoes.itemAt(3))
+                compare(f.texto, textos[3])
+            } finally { f.y = y }
+        }
+        function test_39_alturaCurta() {
+            const y = f.y
+            try {
+                f.y = 240
+                const textos = ["A", "B", "C", "D"].map(t => "Automóvel para revisão da suspensão dianteira e traseira da oficina " + t)
+                const c = oferecer(f, "aut", 3, opcoesPara(textos))
+                const b = findChild(c, "balaoCorretor")
+                compare(c.opcoes.count, 4)
+                const p = b.mapToItem(raiz, 0, 0)
+                verify(p.y >= 0 && p.y + b.height <= raiz.height)
+                const r = f.entrada.cursorRectangle
+                const topo = f.entrada.mapToItem(raiz, r.x, r.y).y
+                verify(p.y + b.height <= topo || p.y >= topo + r.height)
+                const visivel = op => op.mapToItem(b, 0, 0).y >= 0 && op.mapToItem(b, 0, op.height).y <= b.height
+                verify(visivel(c.opcoes.itemAt(0)) && !visivel(c.opcoes.itemAt(3)))
+                keyClick(Qt.Key_Left)
+                tryVerify(() => visivel(c.opcoes.itemAt(3)))
+                keyClick(Qt.Key_Tab)
+                compare(f.texto, textos[3])
+            } finally { f.y = y }
+        }
+        function test_46_campoCheio() {
+            const maximo = f.maximo
+            try {
+                f.maximo = 11
+                const c = oferecer(f, "🚗 flie end", 7, [{texto:"flier", inicio:3, fim:7}, {texto:"file", inicio:3, fim:7}])
+                const d = pedido(f.texto).d
+                compare(d.maximo, 11)
+                compare(d.maiusculas, false)
+                compare(c.opcoes.count, 1)
+                keyClick(Qt.Key_Tab)
+                compare(f.texto, "🚗 file end")
+            } finally { f.maximo = maximo }
+        }
+        function test_40_quartaMaiusculaSemPerderOFim() {
+            const maximo = f.maximo
+            try {
+                f.maiusculas = true
+                f.maximo = 8
+                const lista = opcoesPara(["auto", "aula", "außa", "aura"])
+                const c = oferecer(f, "AUT FIM", 3, lista)
+                compare(pedido(f.texto).d.maiusculas, true)
+                compare(c.opcoes.count, 3)
+                compare(c.opcoes.itemAt(2).modelData.texto, "aura")
+                mouseClick(c.opcoes.itemAt(2))
+                compare(f.texto, "AURA FIM")
+            } finally { f.maiusculas = false; f.maximo = maximo }
+        }
+        function test_41_arrastoRecuperado() {
+            const y = f.y
+            try {
+                f.y = 240
+                const textos = ["A", "B", "C", "D"].map(t => "Automóvel para revisão da suspensão dianteira e traseira da oficina " + t)
+                const c = oferecer(f, "Kit aut novo", 7, opcoesPara(textos, 4))
+                const primeira = c.opcoes.itemAt(0), segunda = c.opcoes.itemAt(1)
+                const topo = primeira.mapToItem(raiz, 0, 0).y
+                const p = segunda.mapToItem(raiz, 100, 17)
+                // Um único salto de uma opção mais 7 px, recuperado na soltura.
+                mousePress(raiz, p.x, p.y)
+                mouseMove(raiz, p.x, topo + 10, 10, Qt.LeftButton)
+                mouseRelease(raiz, p.x, topo + 10, Qt.LeftButton, Qt.NoModifier, 100)
+                compare(f.texto, "Kit aut novo")
+                compare(c.atual, 1)
+                compare(segunda.mapToItem(raiz, 0, 0).y, topo)
+                keyClick(Qt.Key_Tab)
+                compare(f.texto, "Kit " + textos[1] + " novo")
+            } finally { f.y = y }
+        }
+        function test_42_legendaMaiorQueOEspaco() {
+            const janela = raiz.Window.window
+            const antes = [raiz.width, raiz.height, f.y, f.maximo]
+            try {
+                // O QQuickView acompanha o tamanho da raiz nas duas dimensões.
+                raiz.width = 340
+                raiz.height = 480
+                f.y = 210
+                f.maximo = 4096
+                const texto = "Kit aut novo"
+                const longa = "automovel".repeat(60)
+                const c = oferecer(f, texto, 7, opcoesPara([longa, "automóvel"], 4))
+                compare(janela.width, 340)
+                compare(janela.height, 480)
+                const op = c.opcoes.itemAt(0), l = op.children[0]
+                const vista = op.parent.parent.parent
+                compare(l.text, longa)
+                verify(l.visible && !l.truncated && l.contentWidth <= l.width && l.contentHeight <= l.height)
+                verify(l.mapToItem(vista, 0, 0).y >= 0 && l.mapToItem(vista, 0, l.height).y <= vista.height)
+                keyClick(Qt.Key_Tab)
+                compare(f.texto, "Kit " + longa + " novo")
+                compare(f.entrada.cursorPosition, 4 + longa.length)
+
+                // Mesmo com a menor letra, esta não cabe. A opção seguinte continua acessível.
+                oferecer(f, texto, 7, opcoesPara([longa.repeat(4), "automóvel"], 4))
+                const cortada = c.opcoes.itemAt(0)
+                verify(cortada.children[0].contentHeight > vista.height)
+                verify(!cortada.visible && !cortada.children[0].visible)
+                compare(c.atual, 1)
+                const segunda = c.opcoes.itemAt(1)
+                verify(segunda.inteira)
+                compare(segunda.y, 0)
+                compare(vista.contentHeight, segunda.height)
+                compare(c.aceitar(0), false)
+                verify(c.aberto && f.entrada.activeFocus)
+                compare(f.texto, texto)
+                compare(f.entrada.cursorPosition, 7)
+                keyClick(Qt.Key_Right)
+                compare(c.atual, 1)
+                keyClick(Qt.Key_Tab)
+                compare(f.texto, "Kit automóvel novo")
+
+                // Clique e toque no mesmo ponto da área que a opção cortada deixou livre.
+                oferecer(f, texto, 7, opcoesPara([longa.repeat(4), "automóvel"], 4))
+                mouseClick(vista, vista.width / 2, 12)
+                compare(f.texto, "Kit automóvel novo")
+                compare(f.entrada.cursorPosition, 13)
+                verify(!c.aberto && f.entrada.activeFocus)
+
+                oferecer(f, texto, 7, opcoesPara([longa.repeat(4), "automóvel"], 4))
+                verify(!c.opcoes.itemAt(0).visible && c.opcoes.itemAt(1).inteira)
+                const dedo = touchEvent(vista)
+                const x = vista.width / 2
+                dedo.press(0, vista, x, 12).commit()
+                wait(60)
+                dedo.release(0, vista, x, 12).commit()
+                tryCompare(f, "texto", "Kit automóvel novo")
+                compare(f.entrada.cursorPosition, 13)
+                verify(!c.aberto && f.entrada.activeFocus)
+            } finally {
+                raiz.width = antes[0]
+                raiz.height = antes[1]
+                f.y = antes[2]
+                f.maximo = antes[3]
+            }
+        }
+        function test_44_pularCortadasNosDoisSentidos() {
+            a.corretor = "salvar"
+            const longa = "automovel".repeat(240)
+            const lista = opcoesPara(["auto", longa, "automóvel", longa], 4)
+            const c = oferecer(a, "Kit aut novo", 7, lista)
+            compare(c.atual, 0)
+            for (const [tecla, indice] of [[Qt.Key_Right, 2], [Qt.Key_Left, 0], [Qt.Key_Left, 2]]) {
+                keyClick(tecla)
+                compare(c.atual, indice)
+                verify(c.opcoes.itemAt(indice).inteira)
+                compare(a.entrada.cursorPosition, 7)
+            }
+            keyClick(Qt.Key_Up)
+            compare(a.texto, "Kit automóvel novo")
+        }
+        function test_45_semOpcaoInteiraDevolveAsTeclas() {
+            const longa = "automovel".repeat(240)
+            const maximo = f.maximo
+            try {
+                f.maximo = 4096
+                const c = oferecer(f, "Kit aut novo", 7, opcoesPara([longa], 4), {inicio:4, fim:7})
+                compare(c.atual, -1)
+                compare(c.palavra.inicio, 4)
+                compare(c.sublinhadas.length, 0)
+                verify(!findChild(c, "ondaCorretor").visible)
+                for (const tecla of [Qt.Key_Tab, Qt.Key_Up, Qt.Key_Left, Qt.Key_Right])
+                    compare(c.tecla(tecla, Qt.NoModifier, false), false)
+                compare(f.texto, "Kit aut novo")
+                compare(f.entrada.cursorPosition, 7)
+                keyClick(Qt.Key_Tab)
+                tryCompare(g.entrada, "activeFocus", true)
+                compare(f.texto, "Kit aut novo")
+            } finally { f.maximo = maximo }
+
+            a.corretor = "salvar"
+            const texto = "Kit\\naut novo"
+            const c = oferecer(a, texto, 7, opcoesPara([longa], 4))
+            compare(c.atual, -1)
+            keyClick(Qt.Key_Up)
+            verify(a.entrada.cursorPosition <= 3)
+            compare(a.texto, texto)
+
+            oferecer(a, texto, 3, opcoesPara([longa]), {inicio:0, fim:3}, [{inicio:4, fim:7}])
+            compare(c.atual, -1)
+            verify(!findChild(c, "balaoCorretor").visible)
+            compare(c.palavra.fim, 3)
+            compare(c.sublinhadas.length, 1)
+            compare(c.sublinhadas[0].inicio, 4)
+            compare(c.sublinhadas[0].fim, 7)
+            verify(findChild(c, "ondaCorretor").visible)
+            keyClick(Qt.Key_Down)
+            verify(a.entrada.cursorPosition >= 4)
+            compare(a.texto, texto)
+        }
+        // 29/12/2026: a Impressão grava sem o gerente, por um comando só dela. O corretor aprende com o recado do mesmo jeito.
+        function test_47_recadoDaImpressao() {
+            const t = createTemporaryObject(impressao, raiz)
+            f.visible = g.visible = a.visible = false
+            digitar(t.recado, "oba")
+            Sistema.recusar = true
+            t.salvarImpressao(() => {})
+            compare(chamadas("impressao_salvar").length, 1)
+            compare(usos(), [], "recusado, não aprende")
+            Sistema.recusar = false
+            t.salvarImpressao(() => {})
+            compare(chamadas("impressao_salvar")[1].rodapeVenda, "oba")
+            compare(usos().map(u => u.textos), [["oba"]], "T079_IMPRESSAO")
+            t.salvarImpressao(() => {})
+            compare(usos().length, 1, "salvar de novo sem mexer não conta outra vez")
         }
         function test_25_selecaoVisual() {
             for (const tema of ["dely","cerejeira"]) {
@@ -1117,7 +1832,12 @@ Item {
 def cena(casos):
     # Usar a ligação instalada no arquivo, inclusive na prova vermelha da v1.
     s = BASE.replace("@CASOS@", casos)
-    for tela, nome in (("SecaoPagar","nova"),("SecaoPagar","nomeCat"),("TelaOrdem","veiculo")):
+    config = (app / "qml/TelaConfiguracoes.qml").read_text()
+    s = s.replace("@SALVAR_IMPRESSAO@", "\n".join(
+        re.search(r"^    function " + nome + r"\(.*?^    \}\n", config, re.M | re.S)[0]
+        for nome in ("dadosDaImpressao", "salvarImpressao")))
+    for tela, nome in (("SecaoPagar","nova"),("SecaoPagar","nomeCat"),("TelaOrdem","veiculo"),
+                       ("TelaConfiguracoes","rodapeVenda"),("TelaConfiguracoes","rodapeOrcamento"),("TelaConfiguracoes","rodapeOs")):
         t = (app / "qml" / (tela+".qml")).read_text()
         bloco = re.search(r"\bid: "+nome+r"\s*\n((?:\s*(?:corretor|valorEnviado|participa):[^\n]+\n)*)",t)
         s = s.replace("@"+nome.upper()+"@",bloco[1] if bloco else "")
@@ -1133,7 +1853,7 @@ def rodada(modo, casos, filtro):
         (mod / "Sistema.qml").write_text(SISTEMA)
         for sub in ("base", "qml"):
             for f in (app / sub).glob("*.qml"):
-                if f.name == "Tema.qml":
+                if f.name in ("Tema.qml", "Sombra.qml", "MolduraCampo.qml"):
                     (mod / f.name).write_text(f.read_text().replace("qrc:/qt/qml/rustinho/",app.resolve().as_uri()+"/"))
                 else:
                     shutil.copyfile(f, mod / f.name)

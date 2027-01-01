@@ -1,34 +1,86 @@
 #include "rustinho/cpp/pdf.h"
 
+#include "rustinho/cpp/barras.h"
+
 #include <algorithm>
 #include <cmath>
 
+#include <QtCore/QBuffer>
+#include <QtCore/QDeadlineTimer>
 #include <QtCore/QDir>
+#include <QtCore/QFile>
 #include <QtCore/QFileInfo>
 #include <QtCore/QMarginsF>
+#include <QtCore/QProcess>
 #include <QtCore/QUrl>
 #include <QtGui/QDesktopServices>
 #include <QtGui/QFont>
 #include <QtGui/QPageLayout>
 #include <QtGui/QPageSize>
+#include <QtGui/QPaintEngine>
 #include <QtGui/QPdfWriter>
 #include <QtGui/QTextDocument>
 
-bool rustinho_gerar_pdf(const QString& html, const QString& caminho)
+QByteArray rustinho_gerar_pdf(const QString& html, const QString& caminho)
 {
-    QDir().mkpath(QFileInfo(caminho).absolutePath());
-    QPdfWriter pdf(caminho);
-    pdf.setPageSize(QPageSize(QPageSize::A4));
-    pdf.setPageMargins(QMarginsF(15, 15, 15, 15), QPageLayout::Millimeter);
-    pdf.setResolution(300);
-    pdf.setCreator(QStringLiteral("Rustinho"));
-    pdf.setTitle(QFileInfo(caminho).completeBaseName());
+    QBuffer buffer;
+    if (!buffer.open(QIODevice::WriteOnly))
+        return {};
+    {
+        QPdfWriter pdf(&buffer);
+        pdf.setPageSize(QPageSize(QPageSize::A4));
+        pdf.setPageMargins(QMarginsF(15, 15, 15, 15), QPageLayout::Millimeter);
+        pdf.setResolution(300);
+        pdf.setCreator(QStringLiteral("Rustinho"));
+        pdf.setTitle(QFileInfo(caminho).completeBaseName());
 
-    QTextDocument documento;
-    documento.setDefaultFont(QFont(QStringLiteral("Source Sans 3"), 10));
-    documento.setHtml(html);
-    documento.print(&pdf);
-    return QFileInfo::exists(caminho);
+        QTextDocument documento;
+        documento.setDefaultFont(QFont(QStringLiteral("Source Sans 3"), 10));
+        documento.setHtml(html);
+        documento.print(&pdf);
+    }
+    return buffer.data();
+}
+
+// O lp recebe o PDF pela entrada padrão. Não precisa deixar um arquivo na
+// pasta da loja para um pedido que perdeu a sessão enquanto esperava.
+int rustinho_enviar_pdf(const QByteArray& pdf, int esperaMs, const std::function<bool(int)>& vigente)
+{
+    if (esperaMs <= 0)
+        return -1;
+    const QDeadlineTimer fim(esperaMs, Qt::PreciseTimer);
+    // Dentro do mesmo prazo, deixar tempo para o sistema encerrar o processo parado.
+    const auto prazo = fim - std::min(esperaMs / 10, 50);
+    QProcess fila;
+    fila.setStandardOutputFile(QProcess::nullDevice());
+    fila.setStandardErrorFile(QProcess::nullDevice());
+    fila.start(QStringLiteral("lp"), QStringList{QStringLiteral("-t"), QStringLiteral("Rustinho")});
+    if (!fila.waitForStarted(int(prazo.remainingTime()))) {
+        if (fila.state() != QProcess::NotRunning) {
+            fila.kill();
+            fila.waitForFinished(int(fim.remainingTime()));
+        }
+        return prazo.hasExpired() ? -1 : 0;
+    }
+    // A sessão pode ter mudado durante a partida. Conferir antes do primeiro byte.
+    const bool autorizada = !prazo.hasExpired() && vigente(int(prazo.remainingTime()));
+    if (!autorizada || prazo.hasExpired()) {
+        fila.kill();
+        fila.waitForFinished(int(fim.remainingTime()));
+        return prazo.hasExpired() ? -1 : -2;
+    }
+    if (fila.write(pdf) != pdf.size()) {
+        fila.kill();
+        fila.waitForFinished(int(fim.remainingTime()));
+        return 0;
+    }
+    fila.closeWriteChannel();
+    if (!fila.waitForFinished(int(prazo.remainingTime())) && fila.state() != QProcess::NotRunning) {
+        fila.kill();
+        fila.waitForFinished(int(fim.remainingTime()));
+        return -1;
+    }
+    return fila.exitStatus() == QProcess::NormalExit && fila.exitCode() == 0 && fila.bytesToWrite() == 0 ? 1 : 0;
 }
 
 bool rustinho_abrir_arquivo(const QString& caminho)
@@ -141,13 +193,9 @@ void desenharEtiqueta(QPainter& p, QPaintDevice* dispositivo, const QRectF& caix
         QFontMetricsF fmt(ft, dispositivo);
         const double alturaBarras = (pequena ? 5.0 : grande ? 11.0 : 6.6) * dpmm;
         const double topoBarras = r.bottom() - fmt.height() - alturaBarras;
-        // Módulo inteiro em pontos do PDF, para as barras saírem nítidas.
         const int n = barras.size();
-        double modulo = std::floor(std::min(0.33 * dpmm, r.width() / (n + 12.0)));
-        if (modulo < 1.0)
-            modulo = 1.0;
-        const double largura = modulo * n;
-        double x = r.center().x() - largura / 2.0;
+        const bool naImpressora = p.paintEngine()->type() != QPaintEngine::Pdf;
+        const auto [modulo, x] = medirBarras(r.center().x(), caixa.width(), n, dpmm, naImpressora);
         int i = 0;
         while (i < n) {
             if (barras[i] == QLatin1Char('1')) {
@@ -160,10 +208,14 @@ void desenharEtiqueta(QPainter& p, QPaintDevice* dispositivo, const QRectF& caix
                 ++i;
             }
         }
+        const QString texto = e.value(QStringLiteral("textoBarras")).toString();
+        const double larguraTexto = std::max(1.0, fmt.horizontalAdvance(texto));
+        p.save();
+        p.translate(r.center().x(), topoBarras + alturaBarras);
+        p.scale(std::min(1.0, r.width() / larguraTexto), 1.0);
         p.setFont(ft);
-        p.setPen(tinta);
-        p.drawText(QRectF(r.left(), topoBarras + alturaBarras, r.width(), fmt.height()), Qt::AlignHCenter | Qt::AlignTop,
-                   e.value(QStringLiteral("textoBarras")).toString());
+        p.drawText(QPointF(-larguraTexto / 2, fmt.ascent()), texto);
+        p.restore();
         fundo = topoBarras - 0.6 * dpmm;
     }
 
@@ -176,13 +228,35 @@ void desenharEtiqueta(QPainter& p, QPaintDevice* dispositivo, const QRectF& caix
         double base = comBarras ? fundo - fmp.descent() : std::max(y + fmp.ascent(), (y + r.bottom()) / 2.0 + fmp.ascent() / 2.0);
         if (base > fundo)
             base = fundo;
+        const QString preco = e.value(QStringLiteral("preco")).toString();
+        const QString codigo = e.value(QStringLiteral("codigo")).toString();
+        const QString validade = e.value(QStringLiteral("validade")).toString();
+        // Reserva o espaço da validade antes de ajustar o preço. Mesmo na
+        // folha de 65, nenhum caractere da data ou do código pode sumir.
+        const double larguraDireita = std::max(fmc.horizontalAdvance(codigo), fmc.horizontalAdvance(validade));
+        const double coluna = std::min(larguraDireita, r.width() * 0.48);
+        const double disponivel = r.width() - coluna - dpmm;
+        const double escala = std::min(1.0, disponivel / std::max(1.0, fmp.horizontalAdvance(preco)));
+        p.save();
+        p.translate(r.left(), base);
+        p.scale(escala, std::max(0.72, escala));
         p.setFont(fp);
         p.setPen(tinta);
-        p.drawText(QPointF(r.left(), base), e.value(QStringLiteral("preco")).toString());
-        p.setFont(fc);
-        p.setPen(suave);
-        const QString codigo = e.value(QStringLiteral("codigo")).toString();
-        p.drawText(QPointF(r.right() - fmc.horizontalAdvance(codigo), base), codigo);
+        p.drawText(QPointF(0, 0), preco);
+        p.restore();
+        const auto direita = [&](const QString& texto, double altura, const QColor& cor) {
+            const double largura = std::max(1.0, fmc.horizontalAdvance(texto));
+            p.save();
+            p.translate(r.right(), altura);
+            p.scale(std::min(1.0, coluna / largura), 1.0);
+            p.setFont(fc);
+            p.setPen(cor);
+            p.drawText(QPointF(-largura, 0), texto);
+            p.restore();
+        };
+        if (!validade.isEmpty())
+            direita(validade, base - fmc.height(), tinta);
+        direita(codigo, base, suave);
     }
 }
 
@@ -216,7 +290,8 @@ bool desenharFolhas(QPagedPaintDevice& dispositivo, double resolucao, const QJso
     int posicao = std::max(0, raiz.value(QStringLiteral("inicio")).toInt(1) - 1);
     for (const QJsonValue& v : lista) {
         if (posicao >= porFolha) {
-            dispositivo.newPage();
+            if (!dispositivo.newPage())
+                return false;
             posicao = 0;
         }
         const int col = posicao % colunas;
@@ -229,25 +304,37 @@ bool desenharFolhas(QPagedPaintDevice& dispositivo, double resolucao, const QJso
         p.restore();
         ++posicao;
     }
-    p.end();
-    return true;
+    return p.end();
 }
 
 } // namespace
 
-bool rustinho_gerar_etiquetas(const QString& json, const QString& caminho)
+QByteArray rustinho_pdf_de_etiquetas(const QString& json)
 {
     const QJsonObject raiz = QJsonDocument::fromJson(json.toUtf8()).object();
+    QBuffer buffer;
+    if (!buffer.open(QIODevice::WriteOnly))
+        return {};
+    {
+        QPdfWriter pdf(&buffer);
+        pdf.setPageSize(QPageSize(QPageSize::A4));
+        pdf.setPageMargins(QMarginsF(0, 0, 0, 0), QPageLayout::Millimeter);
+        pdf.setResolution(600);
+        pdf.setCreator(QStringLiteral("Rustinho"));
+        pdf.setTitle(QStringLiteral("Etiquetas"));
+        if (!desenharFolhas(pdf, pdf.resolution(), raiz))
+            return {};
+    }
+    return buffer.data();
+}
+
+bool rustinho_gerar_etiquetas(const QString& json, const QString& caminho)
+{
+    const auto bytes = rustinho_pdf_de_etiquetas(json);
     QDir().mkpath(QFileInfo(caminho).absolutePath());
-    QPdfWriter pdf(caminho);
-    pdf.setPageSize(QPageSize(QPageSize::A4));
-    pdf.setPageMargins(QMarginsF(0, 0, 0, 0), QPageLayout::Millimeter);
-    pdf.setResolution(600);
-    pdf.setCreator(QStringLiteral("Rustinho"));
-    pdf.setTitle(QStringLiteral("Etiquetas"));
-    if (!desenharFolhas(pdf, pdf.resolution(), raiz))
-        return false;
-    return QFileInfo::exists(caminho);
+    QFile arquivo(caminho);
+    return !bytes.isEmpty() && arquivo.open(QIODevice::WriteOnly)
+        && arquivo.write(bytes) == bytes.size() && arquivo.flush();
 }
 
 // ---------------------------------------------------------------------------

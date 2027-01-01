@@ -3,6 +3,7 @@
 
 pub mod api;
 pub mod avisos;
+pub(crate) mod busca_universal;
 pub mod consulta;
 pub mod contas_paradas;
 pub mod despacho;

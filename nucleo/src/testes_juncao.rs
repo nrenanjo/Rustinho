@@ -28,6 +28,17 @@ fn ok(s: &mut crate::Servico, cmd: &str, d: Value) -> Value {
     r["dados"].clone()
 }
 
+fn juntar_com_previa(s: &mut crate::Servico, mut dados: Value) -> Value {
+    dados["versao"] = ok(s, "produto_juntar_previa", dados.clone())["versao"].clone();
+    ok(s, "produto_juntar", dados)
+}
+
+fn escolher_com_previa(s: &mut crate::Servico, d: &str, k: &str) {
+    let lista = ok(s, "conflitos_listar", json!({}));
+    let disputa = lista.as_array().unwrap().iter().find(|c| c["juncao"]["produtoId"] == d).unwrap();
+    ok(s, "produto_juncao_escolher", json!({"produtoId":d,"paraId":k,"versao":disputa["versao"]}));
+}
+
 fn recusa(r: &Value, trecho: &str) {
     assert_eq!(r["ok"], false, "{r}");
     assert!(r["erro"].as_str().unwrap_or_default().contains(trecho), "{trecho}: {r}");
@@ -76,7 +87,7 @@ fn r13_juntar_passa_estoque_codigos_e_desativa_a_peca() {
     assert_eq!(p["paraId"], json!(k), "{p}");
     assert_eq!(p["divergencias"]["fiscal"], false, "{p}");
 
-    let r = ok(&mut s, "produto_juntar", json!({ "produtoId": d, "paraId": k }));
+    let r = juntar_com_previa(&mut s, json!({ "produtoId": d, "paraId": k }));
     assert!(r["feito"][1].as_str().unwrap_or_default().contains("Estoque passado: 3"), "{r}");
     let c = conn(&mut s);
     assert_eq!((saldo(c, &k), saldo(c, &d)), (5000, 0));
@@ -102,17 +113,22 @@ fn r13_juntar_passa_estoque_codigos_e_desativa_a_peca() {
 }
 
 #[test]
-fn r13_so_o_gerente_junta() {
+fn r13_caixa_junta_sem_mudar_taxas_nem_pagamentos() {
     let mut s = loja();
     let d = peca(&mut s, "Vela A", "1", "");
     let k = peca(&mut s, "Vela B", "1", "");
     let bia = usuarios::criar(conn(&mut s), "disp", "Bia", "12345678", true).unwrap().id;
     ok(&mut s, "entrar", json!({ "id": bia, "senha": "12345678" }));
-    let r = chamar(&mut s, "produto_juntar", json!({ "produtoId": d, "paraId": k }));
-    assert_eq!((r["ok"].as_bool(), r["campo"].as_str()), (Some(false), Some("gerente")), "{r}");
-    let r = chamar(&mut s, "produto_juntar_completar", json!({ "produtoId": d }));
+    // Juntar soma o estoque e não se desfaz: o caixa precisa da senha do gerente. Completar segue sem ela.
+    let mut dados = json!({ "produtoId": d, "paraId": k });
+    dados["versao"] = ok(&mut s, "produto_juntar_previa", dados.clone())["versao"].clone();
+    let r = chamar(&mut s, "produto_juntar", dados.clone());
     assert_eq!((r["ok"].as_bool(), r["campo"].as_str()), (Some(false), Some("gerente")), "{r}");
     assert_eq!(contar(conn(&mut s), "SELECT COUNT(*) FROM produto_juncao", []), 0);
+    ok(&mut s, "gerente_liberar", json!({ "senha": "12345678", "comando": "produto_juntar", "dados": dados }));
+    ok(&mut s, "produto_juntar", dados);
+    ok(&mut s, "produto_juntar_completar", json!({ "produtoId": d }));
+    assert_eq!(contar(conn(&mut s), "SELECT COUNT(*) FROM produto_juncao", []), 1);
 }
 
 #[test]
@@ -124,7 +140,7 @@ fn r13_divergencia_fiscal_pede_confirmacao() {
     assert_eq!(p["divergencias"]["fiscal"], true, "{p}");
     recusa(&chamar(&mut s, "produto_juntar", json!({ "produtoId": d, "paraId": k })), "fiscal");
     assert_eq!(contar(conn(&mut s), "SELECT COUNT(*) FROM produto_juncao", []), 0);
-    ok(&mut s, "produto_juntar", json!({ "produtoId": d, "paraId": k, "confirmaFiscal": true }));
+    juntar_com_previa(&mut s, json!({ "produtoId": d, "paraId": k, "confirmaFiscal": true }));
     assert_eq!(contar(conn(&mut s), "SELECT COUNT(*) FROM produto_juncao", []), 1);
 }
 
@@ -136,7 +152,7 @@ fn r13_recusas() {
     let c = peca(&mut s, "Correia C", "1", "");
     recusa(&chamar(&mut s, "produto_juntar", json!({ "produtoId": a, "paraId": a })), "diferentes");
     recusa(&chamar(&mut s, "produto_juntar_completar", json!({ "produtoId": a })), "não foi juntada");
-    ok(&mut s, "produto_juntar", json!({ "produtoId": a, "paraId": b }));
+    juntar_com_previa(&mut s, json!({ "produtoId": a, "paraId": b }));
     recusa(&chamar(&mut s, "produto_juntar", json!({ "produtoId": a, "paraId": c })), "já foi juntada");
     // B na A: a raiz de A é B, então seria juntar B nela mesma (o ciclo).
     recusa(&chamar(&mut s, "produto_juntar", json!({ "produtoId": b, "paraId": a })), "diferentes");
@@ -154,8 +170,8 @@ fn r13_cadeia_vai_para_a_raiz() {
     let a = peca(&mut s, "Junta A", "1", "");
     let b = peca(&mut s, "Junta B", "2", "");
     let c = peca(&mut s, "Junta C", "4", "");
-    ok(&mut s, "produto_juntar", json!({ "produtoId": a, "paraId": b }));
-    ok(&mut s, "produto_juntar", json!({ "produtoId": b, "paraId": c }));
+    juntar_com_previa(&mut s, json!({ "produtoId": a, "paraId": b }));
+    juntar_com_previa(&mut s, json!({ "produtoId": b, "paraId": c }));
     let cx = conn(&mut s);
     assert_eq!(estoque::raiz(cx, &a).unwrap(), c);
     // Definição final 1: juntar nunca reescreve outra junção (A continua apontando para B; a raiz segue a cadeia).
@@ -195,6 +211,53 @@ fn trocar(a: &mut Banco, b: &mut Banco) {
 /// Dois caixas que já trocaram: D com 3 e K com 2.
 fn dois() -> (Banco, Banco, String, String, String) {
     dois_com(&[("", ""), ("", "")])
+}
+
+#[test]
+fn com09_encomenda_sem_rede_usa_fornecedor_da_peca_juntada() {
+    let (mut a, mut b, u, d, k) = dois();
+    let mut fp = crate::pessoas::ficha_nova(&a.conn, "fornecedor").unwrap();
+    fp.nome = "Fornecedor teste".into();
+    let f = crate::pessoas::salvar(&a.conn, &a.dispositivo, &u, &fp).unwrap();
+    a.conn
+        .execute(
+            "INSERT INTO compra (id,fornecedor_id,situacao,lancada_em,criado_em,dispositivo)
+         VALUES ('c1',?1,'lancada','2026-01-02T03:04:05Z','2026-01-02T03:04:05Z',?2)",
+            rusqlite::params![f, a.dispositivo],
+        )
+        .unwrap();
+    a.conn
+        .execute(
+            "INSERT INTO compra_item (id,compra_id,ordem,quantidade,valor_produtos,produto_id,codigo_fornecedor)
+         VALUES ('i1','c1',1,1000,1000,?1,'Original')",
+            [&d],
+        )
+        .unwrap();
+    trocar(&mut a, &mut b);
+    juntar(&mut a, &u, &d, &k, false);
+    crate::encomendas::criar(
+        &b.conn,
+        &b.dispositivo,
+        &u,
+        &crate::encomendas::EncomendaEntrada {
+            cliente_nome: "Cliente teste".into(),
+            telefone: "11000000000".into(),
+            produto_id: d.clone(),
+            quantidade: "1".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    trocar(&mut a, &mut b);
+    for banco in [&a, &b] {
+        let s = crate::reposicao::sugestao(&banco.conn, "").unwrap();
+        assert_eq!(s.encomendas.len(), 1);
+        assert_eq!(s.encomendas[0].fornecedor, "Fornecedor teste");
+        assert_eq!(s.encomendas[0].codigo_fornecedor, "Original");
+        assert_eq!(s.encomendas[0].produto_id, k);
+        let html = crate::reposicao::lista_compra_html_com(&banco.conn, false).unwrap();
+        assert!(html.contains("Fornecedor teste") && html.contains("Original"));
+    }
 }
 
 /// Como `dois`, com código interno e código de barras de D e K (R8-N1: as peças reais têm).
@@ -272,6 +335,7 @@ fn r13_entradas_vao_para_a_peca_que_ficou() {
     let disp = a.dispositivo.clone();
     let compra = {
         let c = &a.conn;
+        crate::config::gravar(c, "loja_cnpj", "11444777000161").unwrap();
         let compra = compras::importar_xml(c, &disp, &u, nfe_xml::EXEMPLO).unwrap();
         let f = compras::ficha(c, &compra).unwrap();
         let itens = f
@@ -379,7 +443,7 @@ fn r13_duplicatas_pelo_original_e_sem_as_juntadas() {
     esperado.sort();
     assert_eq!(no_grupo, esperado, "a outra marca não é a mesma peça");
 
-    ok(&mut s, "produto_juntar", json!({ "produtoId": ids[1], "paraId": ids[0] }));
+    juntar_com_previa(&mut s, json!({ "produtoId": ids[1], "paraId": ids[0] }));
     let c = conn(&mut s);
     assert!(crate::faixas::repetidos(c).unwrap().iter().all(|g| g.tipo != "original"));
     assert!(crate::faixas::juntadas_para_ver(c).unwrap().is_empty(), "juntada completa não pede nada");
@@ -405,7 +469,7 @@ fn r13_ficha_da_juntada_e_da_que_ficou() {
     let mut s = loja();
     let d = peca(&mut s, "Bomba A", "1", "");
     let k = peca(&mut s, "Bomba B", "1", "");
-    ok(&mut s, "produto_juntar", json!({ "produtoId": d, "paraId": k }));
+    juntar_com_previa(&mut s, json!({ "produtoId": d, "paraId": k }));
     let fd = ok(&mut s, "produto_abrir", json!({ "id": d }));
     assert!(fd["juntadaCom"].as_str().unwrap_or_default().contains("Bomba B"), "{fd}");
     let fk = ok(&mut s, "produto_abrir", json!({ "id": k }));
@@ -469,7 +533,7 @@ fn r13_juncao_em_disputa_entre_dois_caixas() {
     // O gerente escolhe K2 no caixa 1: o par que foi para K volta para D, e o Completar leva D para K2.
     let mut s = crate::Servico::com_banco_para_teste(a);
     ok(&mut s, "entrar", json!({ "id": u, "senha": "1234" }));
-    ok(&mut s, "produto_juncao_escolher", json!({ "produtoId": d, "paraId": k2 }));
+    escolher_com_previa(&mut s, &d, &k2);
     ok(&mut s, "produto_juntar_completar", json!({ "produtoId": d }));
     let a = s.banco_para_teste();
     trocar(a, &mut b);
@@ -480,6 +544,58 @@ fn r13_juncao_em_disputa_entre_dois_caixas() {
     }
 }
 
+#[test]
+fn pec06_disputa_mostra_o_destino_final_e_confere_sua_taxa() {
+    let mut s = loja();
+    let d = peca(&mut s, "Origem", "1", "");
+    let k = peca(&mut s, "A", "1", "");
+    let outra = peca(&mut s, "B", "1", "");
+    let raiz = peca(&mut s, "C", "1", "");
+    juntar_com_previa(&mut s, json!({"produtoId":d,"paraId":k}));
+    juntar_com_previa(&mut s, json!({"produtoId":outra,"paraId":raiz}));
+    conn(&mut s).execute("UPDATE produto SET comissao=777 WHERE id=?1", [&raiz]).unwrap();
+    conn(&mut s).execute("INSERT INTO sync_conflito(tabela,chave,ficou,perdeu,dispositivo,quando,tipo,dados_perdeu)
+        VALUES('produto_juncao',json_array(?1),'v1',?2,'disp','2026-01-01','registro',json_object('produto_id',?1,'para_id',?2))",
+        [&d,&outra]).unwrap();
+    let l = ok(&mut s, "conflitos_listar", json!({}))[0].clone();
+    let opcoes = l["juncao"]["opcoes"].as_array().unwrap();
+    assert!(opcoes.iter().any(|o| o["id"] == raiz) && !opcoes.iter().any(|o| o["id"] == outra));
+    let mut dados = json!({"produtoId":d,"paraId":outra,"versao":l["versao"]});
+    assert_eq!(chamar(&mut s, "produto_juncao_escolher", dados.clone())["ok"], false);
+    dados["paraId"] = json!(raiz);
+    assert_eq!(chamar(&mut s, "produto_juncao_escolher", dados.clone())["campo"], "gerente");
+    ok(&mut s, "gerente_liberar", json!({"senha":"12345678","comando":"produto_juncao_escolher","dados":dados}));
+    ok(&mut s, "produto_juncao_escolher", dados);
+    assert_eq!(estoque::raiz(conn(&mut s), &d).unwrap(), raiz);
+    assert_eq!(saldo(conn(&mut s), &raiz), 3000);
+}
+
+#[test]
+fn pec06_disputa_nao_encerra_opcao_chegada_apos_a_lista() {
+    let mut s = loja();
+    let d = peca(&mut s, "Origem", "1", "");
+    let k = peca(&mut s, "A", "1", "");
+    let segunda = peca(&mut s, "B", "1", "");
+    let terceira = peca(&mut s, "C", "1", "");
+    juntar_com_previa(&mut s, json!({"produtoId":d,"paraId":k}));
+    let inserir = |s: &mut crate::Servico, para: &str| {
+        conn(s).execute("INSERT INTO sync_conflito(tabela,chave,ficou,perdeu,dispositivo,quando,tipo,dados_perdeu)
+            VALUES('produto_juncao',json_array(?1),'v1',?2,'disp','2026-01-01','registro',json_object('produto_id',?1,'para_id',?2))",
+            [&d,para]).unwrap();
+    };
+    inserir(&mut s, &segunda);
+    let ver = |s: &mut crate::Servico| ok(s, "conflitos_listar", json!({}))[0].clone();
+    let l = ver(&mut s);
+    inserir(&mut s, &terceira);
+    let r = chamar(&mut s, "produto_juncao_escolher", json!({"produtoId":d,"paraId":segunda,"versao":l["versao"]}));
+    assert_eq!(r["campo"], "versao", "{r}");
+    assert_eq!(contar(conn(&mut s), "SELECT COUNT(*) FROM sync_conflito WHERE resolvido_em IS NULL", []), 2);
+    let l = ver(&mut s);
+    assert_eq!(l["juncao"]["opcoes"].as_array().unwrap().len(), 3);
+    ok(&mut s, "produto_juncao_escolher", json!({"produtoId":d,"paraId":segunda,"versao":l["versao"]}));
+    assert_eq!(estoque::raiz(conn(&mut s), &d).unwrap(), segunda);
+}
+
 /// O gerente escolhe qual vale (pelo serviço, com a disputa plantada como a troca a deixa).
 #[test]
 fn r13_gerente_escolhe_a_juncao_em_disputa() {
@@ -487,7 +603,7 @@ fn r13_gerente_escolhe_a_juncao_em_disputa() {
     let d = peca(&mut s, "Coxim A", "2", "");
     let k = peca(&mut s, "Coxim B", "1", "");
     let k2 = peca(&mut s, "Coxim C", "1", "");
-    ok(&mut s, "produto_juntar", json!({ "produtoId": d, "paraId": k }));
+    juntar_com_previa(&mut s, json!({ "produtoId": d, "paraId": k }));
     let c = conn(&mut s);
     c.execute(
         "INSERT INTO sync_conflito (tabela, chave, ficou, perdeu, dispositivo, quando, tipo, dados_perdeu)
@@ -502,7 +618,7 @@ fn r13_gerente_escolhe_a_juncao_em_disputa() {
     let estranha = peca(&mut s, "Coxim D", "1", "");
     recusa(&chamar(&mut s, "produto_juncao_escolher", json!({ "produtoId": d, "paraId": estranha })), "uma das duas");
     recusa(&chamar(&mut s, "produto_juntar_completar", json!({ "produtoId": d })), "Junção em disputa");
-    ok(&mut s, "produto_juncao_escolher", json!({ "produtoId": d, "paraId": k2 }));
+    escolher_com_previa(&mut s, &d, &k2);
     let c = conn(&mut s);
     assert_eq!(estoque::raiz(c, &d).unwrap(), k2);
     assert_eq!(
@@ -515,6 +631,64 @@ fn r13_gerente_escolhe_a_juncao_em_disputa() {
     ok(&mut s, "produto_juntar_completar", json!({ "produtoId": d }));
     let c = conn(&mut s);
     assert_eq!((saldo(c, &d), saldo(c, &k), saldo(c, &k2)), (0, 1000, 3000));
+}
+
+#[test]
+fn pec05_duas_edicoes_offline_e_desfazer_depois_da_troca() {
+    let (mut a, mut b, _, p, _) = dois();
+    let bia = usuarios::criar(&a.conn, &a.dispositivo, "Bia", "12345678", true).unwrap().id;
+    trocar(&mut a, &mut b);
+    for (base, n) in [(&a, "Loja A"), (&b, "Loja B")] {
+        base.conn.execute("UPDATE produto SET nome=?1 WHERE id=?2", rusqlite::params![n, p]).unwrap();
+    }
+    trocar(&mut a, &mut b);
+    let nome =
+        |b: &Banco| b.conn.query_row("SELECT nome FROM produto WHERE id=?1", [&p], |l| l.get::<_, String>(0)).unwrap();
+    let original = nome(&a);
+    let mut s = crate::Servico::com_banco_para_teste(a);
+    ok(&mut s, "entrar", json!({"id":bia,"senha":"12345678"}));
+    let lista = ok(&mut s, "conflitos_listar", json!({}));
+    let l = lista.as_array().unwrap().iter().find(|v| v["registroId"] == p && v["podeUsar"] == true).unwrap();
+    ok(&mut s, "conflito_resolver", json!({"id":l["id"],"versao":l["versao"],"usar":true,"confirmado":true}));
+    trocar(s.banco_para_teste(), &mut b);
+    assert_ne!(nome(&b), original);
+    // Um caixa que só recebe a decisão pronta também pode consultar o histórico.
+    let mut c = Banco::em_memoria().unwrap();
+    levar(s.banco_para_teste(), &mut c);
+    assert!(crate::sync::conflitos(&c.conn).unwrap().iter().any(|v| v.registro_id == p && !v.desfazer.is_empty()));
+    let mut outro = crate::Servico::com_banco_para_teste(b);
+    ok(&mut outro, "entrar", json!({"id":bia,"senha":"12345678"}));
+    let lista = ok(&mut outro, "conflitos_listar", json!({}));
+    let h = lista
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["desfazer"].as_str().is_some_and(|x| !x.is_empty()))
+        .expect("histórico no outro caixa");
+    ok(
+        &mut outro,
+        "conflito_resolver",
+        json!({"id":h["id"],"versao":h["versao"],"desfazer":h["desfazer"],"usar":true,"confirmado":true}),
+    );
+    trocar(s.banco_para_teste(), outro.banco_para_teste());
+    assert_eq!(nome(s.banco_para_teste()), original);
+    assert_eq!(nome(outro.banco_para_teste()), original);
+}
+
+#[test]
+fn pec06_reativar_outra_taxa_no_circulo_exige_senha() {
+    let (mut a, mut b, u, d, k) = dois();
+    juntar(&mut a, &u, &d, &k, false);
+    juntar(&mut b, &u, &k, &d, false);
+    trocar(&mut a, &mut b);
+    let id = std::cmp::max(d, k);
+    a.conn.execute("UPDATE produto SET comissao=120 WHERE id=?1", [&id]).unwrap();
+    let mut s = crate::Servico::com_banco_para_teste(a);
+    ok(&mut s, "entrar", json!({"id":u,"senha":"1234"}));
+    let dados = json!({"produtoId":id});
+    assert_eq!(chamar(&mut s, "produto_juncao_reativar", dados.clone())["campo"], "gerente");
+    ok(&mut s, "gerente_liberar", json!({"senha":"1234","comando":"produto_juncao_reativar","dados":dados}));
+    ok(&mut s, "produto_juncao_reativar", dados);
 }
 
 /// Duas peças juntadas uma na outra em caixas sem rede formam um círculo: as duas aparecem; "Reativar" uma delas
@@ -551,6 +725,7 @@ fn r13_rascunho_que_chega_depois_da_juncao_lanca_na_que_ficou() {
     let disp = a.dispositivo.clone();
     juntar(&mut a, &u, &d, &k, false);
     let c = &a.conn;
+    crate::config::gravar(c, "loja_cnpj", "11444777000161").unwrap();
     let compra = compras::importar_xml(c, &disp, &u, nfe_xml::EXEMPLO).unwrap();
     let f = compras::ficha(c, &compra).unwrap();
     let itens = f
@@ -603,9 +778,9 @@ fn r8_n9_dois_gerentes_escolhem_a_mesma_peca_sem_nova_disputa() {
     // Escolhem a peça que hoje não vale (a que vale não muda nada): os dois caixas gravam a escolha.
     let vale = estoque::raiz(&sa.banco_para_teste().conn, &d).unwrap();
     let outra = if vale == k { k2.clone() } else { k.clone() };
-    ok(&mut sa, "produto_juncao_escolher", json!({ "produtoId": d, "paraId": outra }));
+    escolher_com_previa(&mut sa, &d, &outra);
     std::thread::sleep(std::time::Duration::from_millis(1100));
-    ok(&mut sb, "produto_juncao_escolher", json!({ "produtoId": d, "paraId": outra }));
+    escolher_com_previa(&mut sb, &d, &outra);
     let (a, b) = (sa.banco_para_teste(), sb.banco_para_teste());
     trocar(a, b);
     trocar(a, b);
@@ -650,7 +825,7 @@ fn r7_m1_escolher_nao_desfaz_a_juncao_de_outra_peca() {
     trocar(&mut a, &mut b);
     let mut s = crate::Servico::com_banco_para_teste(a);
     ok(&mut s, "entrar", json!({ "id": u, "senha": "1234" }));
-    ok(&mut s, "produto_juncao_escolher", json!({ "produtoId": d, "paraId": k2 }));
+    escolher_com_previa(&mut s, &d, &k2);
     let a = s.banco_para_teste();
     trocar(a, &mut b);
     for c in [&a.conn, &b.conn] {
@@ -780,6 +955,32 @@ fn r7_b5_ajuste_na_ficha_da_juntada_vale_para_a_que_ficou() {
 /// B5 da R7: a OS aberta com a peça juntada passa para a que ficou; e as vendas de D contam para K no "O que
 /// comprar" e no "Mais vendidos".
 #[test]
+fn tro02_recontagem_na_peca_que_ficou_abrange_as_juntadas() {
+    let (mut a, mut b, u, d, k) = dois();
+    for db in [&a, &b] {
+        estoque::ajustar(&db.conn, &db.dispositivo, &u, &d, "2", "Contagem").unwrap();
+    }
+    trocar(&mut a, &mut b);
+    let avisos = |db: &Banco| {
+        crate::sync::verificar_depois(&db.conn).unwrap();
+        contar(
+            &db.conn,
+            "SELECT COUNT(*) FROM sync_conflito WHERE tipo='contagem_concorrente' AND resolvido_em IS NULL",
+            [],
+        )
+    };
+    assert_eq!(avisos(&a), 1);
+    juntar(&mut a, &u, &d, &k, false);
+    assert_eq!(avisos(&a), 1);
+    estoque::ajustar(&a.conn, &a.dispositivo, &u, &k, "4", "Recontagem").unwrap();
+    trocar(&mut a, &mut b);
+    for db in [&a, &b] {
+        assert_eq!(avisos(db), 0, "a recontagem depois da junção resolve as duas contagens");
+        assert_eq!(saldo(&db.conn, &k), 4000);
+    }
+}
+
+#[test]
 fn r7_b5_os_aberta_e_vendas_de_d_contam_para_k() {
     use crate::oficina;
     let (mut a, _b, u, d, k) = dois();
@@ -895,8 +1096,8 @@ fn r8_n4_vendas_da_juntada_contam_na_sugestao_e_nos_parados() {
 /// R8-N4: a guarda contra juntar uma peça nela mesma.
 #[test]
 fn r8_n4_juntar_cadastro_recusa_a_mesma_peca() {
-    let (a, _b, u, d, _k) = dois();
-    let e = produtos::juntar_cadastro(&a.conn, &a.dispositivo, &u, &d, &d).unwrap_err();
+    let (a, _b, _u, d, _k) = dois();
+    let e = produtos::juntar_cadastro(&a.conn, &d, &d).unwrap_err();
     assert!(e.to_string().contains("nela mesma"), "{e}");
     assert_eq!(contar(&a.conn, "SELECT ativo FROM produto WHERE id = ?1", [&d]), 1);
 }
@@ -931,6 +1132,7 @@ fn r8_n4_estorno_de_compra_depois_da_juncao_registra_na_que_ficou() {
     let disp = a.dispositivo.clone();
     let compra = {
         let c = &a.conn;
+        crate::config::gravar(c, "loja_cnpj", "11444777000161").unwrap();
         let compra = compras::importar_xml(c, &disp, &u, nfe_xml::EXEMPLO).unwrap();
         let f = compras::ficha(c, &compra).unwrap();
         let itens = f
@@ -982,12 +1184,12 @@ fn r9_b4_escolher_normaliza_a_juncao_antiga_com_data_e_autor() {
         a.conn
             .execute("UPDATE produto_juncao SET em = ?2, por = ?3 WHERE produto_id = ?1", rusqlite::params![d, em, por])
             .unwrap();
-        assert!(produtos::escolher_juncao(&a.conn, &u, &d, &k).unwrap(), "a linha antiga muda ({em:?}, {por:?})");
+        assert!(produtos::escolher_juncao(&a.conn, &d, &k).unwrap(), "a linha antiga muda ({em:?}, {por:?})");
         assert_eq!(
             texto(&a.conn, "SELECT em || '|' || COALESCE(por, '-') FROM produto_juncao WHERE produto_id = ?1", &d),
             "|-"
         );
-        assert!(!produtos::escolher_juncao(&a.conn, &u, &d, &k).unwrap(), "de novo, nada muda");
+        assert!(!produtos::escolher_juncao(&a.conn, &d, &k).unwrap(), "de novo, nada muda");
     }
 }
 

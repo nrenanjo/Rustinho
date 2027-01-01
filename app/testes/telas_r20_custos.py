@@ -45,6 +45,8 @@ def main():
                     time.sleep(2.5)
                     if not r.clicar("Mostrar valores"):
                         raise RuntimeError(f"não achei o botão Mostrar valores em {tela} (veja {r.saida})")
+                    if ve:
+                        r.autorizar_olho(lambda ts: not any(DINHEIRO.search(t) for _, _, t in ts))
                     time.sleep(1.2)
                     textos = r.textos()
                     foto = r.foto("-1")
@@ -55,6 +57,8 @@ def main():
                               + ("" if ok else f" (soltos {soltos}; foto: {foto})"))
                         tudo_certo &= ok
                     else:
+                        if any(t == "Senha do gerente" for _, _, t in textos):
+                            raise AssertionError(f"o cartão sem custo pediu senha em {tela}")
                         tudo_certo &= conferir(f"{nome}, {quem} (caixa): \"{rotulo}\" com \"—\" e \"só o gerente\"", foto,
                                                textos, tem=["só o gerente"], igual=[rotulo, "—"])
                         ok = not soltos

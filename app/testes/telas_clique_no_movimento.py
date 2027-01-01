@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """N6 (decisão do proprietário, 18/11/2026: "1a"). Quando o aviso (ou a orientação da guia) entra ou sai, as telas descem
-ou voltam pela altura dele. Um clique dado nesse instante caía em outra linha: o "Já pedi" marcava a encomenda vizinha
+ou voltam pela altura dele. No computador, desde o abismo (0.9.20; dono, 29 e 30/12/2026), o aviso abre um vão na tela, e só o
+que está embaixo dele desce e volta: a linha da prova é sempre uma dessas. No celular, é a tela inteira. Um clique dado nesse instante caía em outra linha: o "Já pedi" marcava a encomenda vizinha
 (M-2 da revisão do VIS2, sonda L do revisor). Agora, enquanto as telas se movem, e por um instante depois, o clique nas
 telas é DESCARTADO (não vai para lugar nenhum); passado o instante, volta a valer.
 
@@ -14,7 +15,7 @@ Em Estoque › O que comprar, com seis encomendas abertas:
   J4  (Decisão 2c, bug YVZ4) Com o aviso JÁ à vista (as telas não se movem), clique duplo no "Já pedi" de uma linha: a
       linha sai da lista, a de baixo sobe para o lugar dela, e o 2º clique cairia nela. Marca uma só.
   J5  (Decisão 2c) "Marcar todas como pedidas" pede confirmação: nada muda antes de confirmar; confirmado, marca todas.
-Roda no computador e, num 2º processo, no desenho do celular (360 × 780).
+Roda no computador.
 
     RUSTINHO_TELA=:88 python3 app/testes/telas_clique_no_movimento.py [pasta das fotos]
     RUSTINHO_PROGRAMA=/caminho/rustinho   (outro binário: o de antes, para a prova)
@@ -29,6 +30,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import telas_navegacao_casos as nav  # noqa: E402
+from telas_d09 import vao_da_tela  # noqa: E402
 from telas_navegacao_casos import PROGRAMA, TELA, Placar, ler, montar_loja, por_fora, xdo  # noqa: E402
 import tela_virtual  # noqa: E402
 
@@ -47,6 +49,10 @@ SELECT 'roteiro-e-' || n, 1000 + n, 'Cliente do roteiro ' || n, '', 'Encomenda d
 # O instante depois da volta em que o clique ainda é descartado (Main.qml: 140 ms da volta + 300 ms). O clique de
 # prova sai 0,2 s depois do toque; o de J2, 1,5 s depois.
 ATRASO_DO_CLIQUE = 0.2
+# Quanto o aviso fica à vista: 3 s no cartão do celular e 10 s no vão, fora do Início (dono, 25/12/2026). O toque tem de vir
+# antes disso, com folga; e a espera de ele sumir sozinho, depois.
+TOQUE_ATE = 2.5 if nav.CELULAR else 8.0
+SOME_ATE = 8 if nav.CELULAR else 14
 
 
 def escrito(tx):
@@ -63,12 +69,23 @@ def na_janela(y):
 
 
 def linhas(t):
-    """[(y, x, nome)] das linhas de encomenda dentro da janela, de cima para baixo."""
-    return sorted((y, x, tx) for x, y, tx in t if tx.startswith(NOME) and na_janela(y))
+    """[(y, x, nome)] das linhas de encomenda dentro da janela, de cima para baixo. Com o vão aberto, as do fim da lista ficam
+    escondidas atrás dele, e o despejo as põe mais em cima que a anterior: dali em diante, nenhuma está à vista."""
+    # A linha também tem um nome acessível que começa pela descrição e continua com o cliente.
+    todas = sorted(((y, x, tx) for x, y, tx in t if tx.startswith(NOME) and tx[len(NOME):].isdigit()),
+                   key=lambda v: -int(v[2][len(NOME):]))
+    a_vista = todas[:1]
+    for v in todas[1:]:
+        if v[0] < a_vista[-1][0]:
+            break
+        a_vista.append(v)
+    return [v for v in a_vista if na_janela(v[0])]
 
 
 def botoes(t):
-    return sorted((y, x) for x, y, tx in t if tx == "Já pedi" and na_janela(y))
+    # A lista prepara botões fora do recorte que o vão projeta sobre as linhas visíveis.
+    return sorted((y, x) for x, y, tx in t if tx == "Já pedi" and na_janela(y)
+                  and (0, 0, f"RECORTE:{x},{y}") not in t)
 
 
 def aviso_em(t):
@@ -109,10 +126,18 @@ def seta_y(t):
     return None
 
 
+def embaixo_do_vao(t, y):
+    """No computador, a linha está inteira embaixo do lugar do vão, e desce e volta com ele? (No celular, todas.)"""
+    vao = vao_da_tela(t)
+    return vao is None or y - 40 > vao["corte"] + vao["altura"]
+
+
 def deslocamento(sem, com):
-    """Quanto as telas desceram com o aviso. Pela seta de retorno, que fica no cabeçalho da tela (fixo; no celular, o
+    """Quanto as telas desceram com o aviso. No computador, a altura do vão. No celular, pela seta de retorno, que fica no cabeçalho da tela (fixo; no celular, o
     miolo com a lista rola à parte e os textos dele mudam de lugar com a lista). Sem a seta: a diferença mais comum de
     altura entre os textos fixos (fora as linhas e os botões) lidos sem e com o aviso."""
+    if vao_da_tela(com) is not None:
+        return round(vao_da_tela(com)["altura"] - vao_da_tela(sem)["altura"])
     a0, a1 = seta_y(sem), seta_y(com)
     if a0 is not None and a1 is not None and a1 != a0:
         return a1 - a0
@@ -137,6 +162,12 @@ def esperar_textos(r, condicao, segundos):
     return None
 
 
+def altura_do_aviso(t):
+    """O que muda de lugar quando o aviso entra ou sai: no computador, a altura do vão; no celular, o topo da tela."""
+    vao = vao_da_tela(t)
+    return seta_y(t) if vao is None else round(vao["altura"])
+
+
 def esperar_parada(r, sem, segundos=2.0):
     """A tela já parada com o aviso: ele à vista e o topo no mesmo lugar em duas leituras seguidas, fora de onde estava
     sem o aviso (`sem`). None se não parou a tempo."""
@@ -144,8 +175,8 @@ def esperar_parada(r, sem, segundos=2.0):
     antes = None
     while time.time() < fim:
         t = r.textos()
-        y = seta_y(t) if aviso_em(t) else None
-        if y is not None and y == antes and y != seta_y(sem):
+        y = altura_do_aviso(t) if aviso_em(t) else None
+        if y is not None and y == antes and y != altura_do_aviso(sem):
             return t
         antes = y
         time.sleep(0.05)
@@ -201,26 +232,28 @@ def cenario(placar, fotos):
             # linha depois da descida (rodada r150: o alvo foi a linha 7 e o ponteiro caiu na 10).
             com = esperar_parada(r, sem) or com
             ls2 = linhas(com)
-            # A linha seguinte (a que a pessoa marcaria em seguida): a primeira abaixo de onde estava a 1ª.
-            abaixo = [v for v in ls2 if v[2] != primeira and v[0] > ls[1][0] + 10]
+            # A linha seguinte (a que a pessoa marcaria em seguida): a primeira abaixo de onde estava a 1ª e, no
+            # computador, embaixo do vão (as de cima não se mexem).
+            abaixo = [v for v in ls2 if v[2] != primeira and v[0] > ls[1][0] + 10 and embaixo_do_vao(com, v[0])]
             if not ok("J1: com o aviso, há uma linha seguinte à vista", abaixo,
                       f"{r.foto('-2')} linhas={[(y, n) for y, _, n in ls2]}"):
                 return
             alvo = abaixo[0][2]
             com, b2 = ler_botao(r, ls2, alvo)
             # N6-R6 da revisão: a 1ª leitura com o aviso pode cair no meio da descida (140 ms; na validação, 57 px em vez
-            # de 66). A descida vale só com a tela parada: a seta de retorno no mesmo lugar em duas leituras seguidas,
-            # com o aviso à vista.
+            # de 66). A descida vale só com a tela parada: a seta de retorno (no computador, a altura do vão) igual em duas
+            # leituras seguidas, com o aviso à vista.
             depois_de = r.textos()
             d = deslocamento(sem, depois_de)
             if os.environ.get("RUSTINHO_CLIQUE_PROVA_D"):
                 # Só para a prova do próprio critério (n6_evid): uma descida errada de propósito; o J1 não pode passar.
                 d = int(os.environ["RUSTINHO_CLIQUE_PROVA_D"])
-            parada = seta_y(com) is not None and seta_y(com) == seta_y(depois_de) and aviso_em(depois_de)
+            parada = altura_do_aviso(com) is not None and altura_do_aviso(com) == altura_do_aviso(depois_de) \
+                and aviso_em(depois_de)
             avisos = aviso_em(com)
             if not ok(f"J1: com o aviso à vista e a tela parada, o \"Já pedi\" de \"{alvo}\" à vista",
                       b2 is not None and avisos and parada and d > 20,
-                      f"{r.foto('-3')} INSTRUMENTAÇÃO: seta {seta_y(com)} e {seta_y(depois_de)}; descida {d}"):
+                      f"{r.foto('-3')} INSTRUMENTAÇÃO: {altura_do_aviso(com)} e {altura_do_aviso(depois_de)}; descida {d}"):
                 return
             by, bx = b2
             # Depois da volta, cada linha sobe `d`: se outra linha cair no lugar da seguinte, o clique vai no ponto
@@ -239,11 +272,11 @@ def cenario(placar, fotos):
             # clique sai 0,2 s depois do toque. Tudo num comando só do xdotool, sem esperar pela leitura da tela. (No
             # computador, o "Já pedi" só aparece com o ponteiro em cima da linha: com o ponteiro parado no ponto, a
             # linha que chega embaixo dele mostra o botão dela.)
-            # O aviso fica 3 s: numa máquina lenta, ele pode sumir sozinho antes do toque (como no cenário D da CI do
-            # bb32ea2). Com mais de 2,5 s desde que foi visto, o J1 não decide (inconclusivo por tempo, sem aprovar).
+            # O aviso passa sozinho: numa máquina lenta, ele pode sumir antes do toque (como no cenário D da CI do
+            # bb32ea2). Com mais que TOQUE_ATE desde que foi visto, o J1 não decide (inconclusivo por tempo, sem aprovar).
             espera = time.time() - visto
             print(f"MEDIDA J1 ({JANELA}): o toque {espera:.1f} s depois de ver o aviso", flush=True)
-            if not ok("J1: o toque vem antes de o aviso sumir sozinho (menos de 2,5 s depois de visto)", espera < 2.5,
+            if not ok(f"J1: o toque vem antes de o aviso sumir sozinho (menos de {TOQUE_ATE} s depois de visto)", espera < TOQUE_ATE,
                       f"INSTRUMENTAÇÃO (tempo): {espera:.1f} s"):
                 return
             xdo("mousemove", str(ax), str(ay), "click", "1", "mousemove", str(bx), str(py),
@@ -266,7 +299,7 @@ def cenario(placar, fotos):
                    f"{f} pedidas={agora}")
 
             # J2. Passado o instante, o clique vale: o "Já pedi" de alvo, lido de novo, marca ela.
-            if not esperar_textos(r, lambda t: not aviso_em(t), 8):
+            if not esperar_textos(r, lambda t: not aviso_em(t), SOME_ATE):
                 ok("J2: o aviso some", False, r.foto("-5"))
                 return
             time.sleep(0.6)
@@ -286,13 +319,17 @@ def cenario(placar, fotos):
                sorted(agora) == sorted(antes + [alvo]), f"{r.foto('-6')} antes={antes} depois={agora}")
 
             # J3. Clique duplo no "Já pedi" de outra linha: o 2º clique sai quando as telas descem com o aviso.
-            esperar_textos(r, lambda t: not aviso_em(t), 8)
+            esperar_textos(r, lambda t: not aviso_em(t), SOME_ATE)
             time.sleep(0.6)
             t = r.textos()
             ls3 = [v for v in linhas(t) if v[2] not in pedidas(pasta)]
             if not ok("J3: há outra encomenda aberta à vista", len(ls3) >= 2, r.foto("-7")):
                 return
-            outra = ls3[1][2] if len(ls3) > 2 else ls3[0][2]
+            # No computador, uma das que descem com o vão: é nela que o 2º clique cairia em outra.
+            descem = [v for v in ls3 if embaixo_do_vao(t, v[0])] if not nav.CELULAR else ls3[1:]
+            outra = (descem or ls3)[0][2]
+            if not ok("J3: a encomenda da prova desce com o aviso", bool(descem) or nav.CELULAR, r.foto("-7")):
+                return
             t, b4 = ler_botao(r, linhas(t), outra)
             if not ok(f"J3: o \"Já pedi\" de \"{outra}\" à vista", b4 is not None, r.foto("-7")):
                 return
@@ -307,7 +344,7 @@ def cenario(placar, fotos):
             # J4. Com o aviso JÁ à vista: "Já pedi" numa linha (o aviso aparece); passado o instante da N6, clique duplo
             # no "Já pedi" de outra linha, com outra aberta logo abaixo. A altura do aviso não muda (as telas não se
             # movem): sem a proteção da 2c, o 2º clique caía na linha que sobe.
-            esperar_textos(r, lambda t: not aviso_em(t), 8)
+            esperar_textos(r, lambda t: not aviso_em(t), SOME_ATE)
             time.sleep(0.6)
             t = r.textos()
             abertas = [v for v in linhas(t) if v[2] not in pedidas(pasta)]
@@ -330,7 +367,7 @@ def cenario(placar, fotos):
                 return
             antes = pedidas(pasta)
             espera = time.time() - visto4
-            if not ok("J4: o clique duplo vem com o aviso ainda à vista (menos de 2,5 s depois de visto)", espera < 2.5,
+            if not ok(f"J4: o clique duplo vem com o aviso ainda à vista (menos de {TOQUE_ATE} s depois de visto)", espera < TOQUE_ATE,
                       f"INSTRUMENTAÇÃO (tempo): {espera:.1f} s"):
                 return
             xdo("mousemove", str(b6[1]), str(b6[0]), "click", "--repeat", "2", "--delay", "200", "1")
@@ -342,7 +379,7 @@ def cenario(placar, fotos):
                sorted(agora) == sorted(antes + [alvo4]), f"{r.foto('-11')} antes={antes} depois={agora}")
 
             # J5. "Marcar todas como pedidas" pede confirmação antes de gravar.
-            esperar_textos(r, lambda t: not aviso_em(t), 8)
+            esperar_textos(r, lambda t: not aviso_em(t), SOME_ATE)
             time.sleep(0.6)
 
             def botao_marcar_todas(txs):
@@ -353,7 +390,8 @@ def cenario(placar, fotos):
                     pilulas = [y for _, y, t in txs if t in ("Parados", "Mais vendidos")]
                     if pilulas:
                         topo_lista = max(pilulas) + 28
-                return [(x, y) for x, y, tx in txs if tx == "Marcar todas como pedidas" and topo_lista <= y < ALTURA[0] - 30]
+                nome = "Marcar todas como pedidas" if nav.CELULAR else "Marcar todas as encomendas como pedidas"
+                return [(x, y) for x, y, tx in txs if tx == nome and topo_lista <= y < ALTURA[0] - 30]
 
             todas = botao_marcar_todas(r.textos())
             for _ in range(6):
@@ -420,13 +458,8 @@ def main():
             xvfb.kill()
     print(f"RESULTADO ({JANELA}): {placar.certos} certos, {placar.errados} errados")
     saida = 0 if placar.errados == 0 else 1
-    # O celular num 2º processo (o desenho do celular é escolhido na importação do roteiro de navegação).
-    if not nav.CELULAR and not os.environ.get("RUSTINHO_CLIQUE_SO_ESTE"):
-        env = dict(os.environ, RUSTINHO_CASOS_CELULAR="1", RUSTINHO_CLIQUE_SO_ESTE="1")
-        s = subprocess.run([sys.executable, "-B", os.path.abspath(__file__), os.path.join(fotos, "celular")], env=env)
-        saida = saida or s.returncode
-    if not os.environ.get("RUSTINHO_CLIQUE_SO_ESTE"):
-        print("TUDO CERTO" if saida == 0 else "HOUVE FALHAS")
+    # celular fora do escopo: dono, 30/12/2026
+    print("TUDO CERTO" if saida == 0 else "HOUVE FALHAS")
     sys.exit(saida)
 
 

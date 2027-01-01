@@ -8,24 +8,147 @@ import rustinho
 // Compras: lista das notas de entrada e importação do XML.
 FocusScope {
     id: tela
-    readonly property var janela: ApplicationWindow.window
     readonly property string nomeNaNavegacao: "Compras"
     property var itens: []
     property bool buscou: false
     property string filtro: ""
+    property string buscaInicial: ""
     property int aguardandoAutorizacao: 0
     property int negadasAutorizacao: 0
     // 0.9.17: arquivos que esperam a importação (faltava o CNPJ da loja). Ficam
     // aqui enquanto a pessoa resolve o requisito; nada é importado sozinho.
     property var pendentes: []
-    property string avisoPendentes: ""
-    // Notas de outro CNPJ: não entraram (nada foi gravado). Ficam à vista até
-    // a pessoa descartar ou sair de Compras.
+    property var arquivosDaEspera: []
+    property bool importando: false
+    // Os nomes dos que não estão mais no lugar.
+    property var arquivosSumidos: []
+    property bool faltaCnpj: false
+    // O resumo permanece na fila. Os itens são relidos quando a pessoa pede para ver.
     property var naoImportadas: []
-    // Revisão 35, achado 1: os arquivos da última importação que não entraram ("nome: motivo"), no cartão da tela.
+    // Revisão 35, achado 1: os arquivos da última importação que não entraram ("nome: motivo"), na janelinha dos motivos.
     property var errosImportacao: []
-    // E o resumo do que entrou nessa importação (as notas, as peças novas…), no mesmo cartão.
+    property var motivosDaEspera: []
+    // Sem mais nenhum na lista (tirados dela, ou outra importação começando), o aviso deles perde o sentido.
+    readonly property bool temMotivos: errosImportacao.length > 0
+    onTemMotivosChanged: if (!temMotivos) ServicosDaTela.retirarAviso("importacao_de_notas")
+    // E o que entrou nessa importação (as notas, as peças novas…), embaixo deles.
     property string resumoImportacao: ""
+    // 023: de onde a pessoa veio, para já abrir o que ela pediu: "esperando" (os arquivos), "outro_cnpj" (as notas) ou
+    // "nao_entraram" (os motivos). O aviso do Início e o do abismo usam estes nomes.
+    property string vista: ""
+
+    property string compraAoVoltar: ""
+    LembrancaDaTela {
+        id: lembranca
+        nomeDaTela: "TelaCompras"
+        retrato: () => ({ filtro: tela.filtro, compra: tela.selecionada() })
+        aplicar: estado => {
+            tela.filtro = String(estado.filtro || "")
+            tela.compraAoVoltar = String(estado.compra || "")
+        }
+    }
+    BuscasDaTela {
+        id: buscas
+        nomeDaTela: "busca/TelaCompras"
+        onBuscaReposta: tela.buscar()
+    }
+    StackView.onRemoved: buscas.sair()
+    onFiltroChanged: {
+        if (lembranca) lembranca.mudou()
+        if (buscas?.lida) {
+            espera.stop()
+            buscas.mostrar(busca, "compras", filtro)
+        }
+    }
+
+    function selecionada() {
+        const item = itens[lista.currentIndex]
+        return item ? item.id : compraAoVoltar
+    }
+
+    function aplicarEspera(e) {
+        arquivosDaEspera = e.arquivos.map(a => a.caminho)
+        pendentes = e.arquivos.filter(a => !a.sumiu).map(a => a.caminho)
+        arquivosSumidos = e.arquivos.filter(a => a.sumiu).map(a => a.nome)
+        conferirCnpj()
+        naoImportadas = e.notas
+        motivosDaEspera = e.recusados
+        errosImportacao = e.recusados
+    }
+
+    // A frase diz o que falta: o CNPJ da loja ou só a decisão de importar.
+    function conferirCnpj() {
+        const r = pendentes.length > 0 ? Api.chamar("requisito_conferir", { id: "loja.cnpj" }) : null
+        faltaCnpj = !!r && r.ok && r.dados.satisfeito === false
+    }
+    function contar(quantos, um, varios) { return quantos === 1 ? um : quantos + varios }
+    function fraseDaEspera() {
+        const n = pendentes.length, s = arquivosSumidos.length
+        if (n === 0)
+            return contar(s, "1 arquivo não está mais no lugar.", " arquivos não estão mais no lugar.")
+        return (faltaCnpj ? contar(n, "1 arquivo espera o CNPJ da loja.", " arquivos esperam o CNPJ da loja.")
+                          : contar(n, "1 arquivo espera para ser importado.", " arquivos esperam para ser importados."))
+               + (s > 0 ? " " + contar(s, "1 não está mais no lugar.", " não estão mais no lugar.") : "")
+    }
+    function fraseDosQueNaoEntraram() {
+        return contar(errosImportacao.length, "1 arquivo não entrou.", " arquivos não entraram.")
+    }
+    function verMotivos() {
+        if (errosImportacao.length > 0) {
+            // O aviso já fez o que tinha de fazer. A linha de Compras continua a dizer quantos faltam.
+            ServicosDaTela.retirarAviso("importacao_de_notas")
+            janelaDosMotivos.open()
+        } else
+            ServicosDaTela.avisar("Estes arquivos já saíram da lista.", "info")
+    }
+    function abrirVista() {
+        const qual = vista
+        vista = ""
+        if (qual === "esperando" && pendentes.length + arquivosSumidos.length > 0)
+            janelaDaEspera.open()
+        else if (qual === "outro_cnpj" && naoImportadas.length > 0)
+            janelaDasNotas.open()
+        else if (qual === "nao_entraram")
+            verMotivos()
+    }
+
+    function lerEspera() {
+        const r = Api.chamar("compras_espera", {})
+        if (r.ok)
+            aplicarEspera(r.dados)
+        else
+            ServicosDaTela.avisar(r.erro, "erro")
+        return r.ok
+    }
+
+    function tirarDaEspera(pedido) {
+        if (importando) return false
+        const r = Api.chamar("compras_espera_tirar", pedido)
+        if (r.ok)
+            aplicarEspera(r.dados)
+        else {
+            if (r.campo === "versao")
+                lerEspera()
+            ServicosDaTela.avisar(r.erro, "erro")
+        }
+        return r.ok
+    }
+
+    function verNota(c) {
+        if (!c.id) {
+            conflitoCnpj.mostrar(c)
+            return
+        }
+        const r = Api.chamar("compras_espera_nota", {id:c.id})
+        if (!r.ok) {
+            lerEspera()
+            ServicosDaTela.avisar(r.erro, "erro")
+        } else if (r.dados.aviso) {
+            ServicosDaTela.avisar(r.dados.aviso, "erro")
+        } else {
+            conflitoCnpj.mostrar(r.dados)
+        }
+    }
 
     function atualizarContagem() {
         const c = Api.chamar("compras_contagem", {})
@@ -36,92 +159,114 @@ FocusScope {
     }
 
     function buscar() {
-        const r = Api.chamar("compras_listar", { texto: busca.texto, filtro: tela.filtro, limite: 5000 })
+        const r = Api.chamar("compras_listar", { texto: busca.texto, filtro: tela.filtro, completa: true })
         if (r.ok) {
+            const id = selecionada()
             itens = r.dados
-            lista.currentIndex = itens.length > 0 ? 0 : -1
+            const indice = itens.findIndex(c => c.id === id)
+            // A busca recuperada não escolhe uma nota. Só a seleção guardada pode voltar.
+            lista.currentIndex = buscas.textoReposto
+                    ? (compraAoVoltar !== "" ? indice : -1)
+                    : indice >= 0 ? indice : itens.length > 0 ? 0 : -1
+            compraAoVoltar = ""
         } else {
-            janela.avisar(r.erro, "erro")
+            itens = []
+            lista.currentIndex = -1
+            ServicosDaTela.avisar(r.erro, "erro")
         }
         atualizarContagem()
-        buscou = true
+        buscou = r.ok
     }
 
     function abrirCompra(indice) {
         if (indice >= 0 && indice < itens.length)
-            janela.abrir("TelaCompra", { compraId: itens[indice].id })
+            ServicosDaTela.abrir("TelaCompra", { compraId: itens[indice].id })
     }
 
     function conferirCompra(indice) {
         if (indice >= 0 && indice < itens.length)
-            janela.abrir("TelaCompra", { compraId: itens[indice].id, abrirConferenciaAoAbrir: true })
+            ServicosDaTela.abrir("TelaCompra", { compraId: itens[indice].id, abrirConferenciaAoAbrir: true })
     }
+
+    EscolherFornecedorNota { id: escolhaFornecedor }
 
     // Cada arquivo pode ser um XML, um .zip/.rar com várias notas ou uma pasta.
     // T111 (Achado 2): manda o lote inteiro numa chamada só para o núcleo
     // analisar ambiguidades entre todas as notas e tratar seleção múltipla como pacote.
-    function importar(arquivos) {
+    function importar(arquivos, fornecedores) {
         // Caminhos (os arquivos que esperavam o requisito já vêm assim).
         const lista = Array.from(arquivos).map(a => /^(file|content):/.test(a.toString()) ? Api.caminho(a.toString()) : a.toString())
-        if (lista.length === 0)
+        if (importando || lista.length === 0)
             return
+        const selecao = Api.chamar("compras_espera_guardar", { caminhos: lista })
+        if (!selecao.ok) {
+            ServicosDaTela.avisar(selecao.erro, "erro")
+            return
+        }
+        importando = true
         const novas = []
         const erros = []
         const conflitos = []
+        const jaVistas = new Set(naoImportadas.map(c => chaveDaNota(c)))
         // T108 / T111: notas já em Compras, peças novas cadastradas e itens duvidosos para conferência.
         let jaEmCompras = 0
         let pecasCadastradas = 0
         let pendenciasIdentificacao = 0
         pendentes = []
-        avisoPendentes = ""
+        arquivosSumidos = []
         errosImportacao = []
         resumoImportacao = ""
         function terminar() {
             buscar()
-            tela.guardarNaoImportadas(conflitos)
-            // N1 da 2ª conferência da T108: UMA mensagem só (o aviso mostra uma de cada vez e a de depois troca a de
-            // antes). Com erro, ela é de erro e leva também as notas importadas e as que já estavam em Compras.
+            tela.guardarNaoImportadas(conflitos, jaVistas)
+            // N1 da 2ª conferência da T108: UMA mensagem só, no abismo (023; os textos são os de 024/04 §3.4). Com arquivo
+            // que não entrou, ela é o erro, e o que entrou vai com os motivos, na janelinha.
             const partes = []
-            if (novas.length > 1)
-                partes.push(erros.length > 0
-                            ? novas.length + " notas importadas."
-                            : novas.length + " notas importadas. Abra cada uma para conferir e lançar.")
+            // Uma nota sozinha abre a Compra dela, que já diz que entrou.
+            if (novas.length > 1 || (novas.length === 1 && (pecasCadastradas + pendenciasIdentificacao + jaEmCompras
+                                                            + conflitos.length + erros.length) > 0))
+                partes.push(contar(novas.length, "1 nota importada.", " notas importadas."))
             if (pecasCadastradas > 0)
-                partes.push(pecasCadastradas === 1 ? "1 peça nova cadastrada automaticamente."
-                                                   : pecasCadastradas + " peças novas cadastradas automaticamente.")
+                partes.push(contar(pecasCadastradas, "1 peça nova.", " peças novas."))
             if (pendenciasIdentificacao > 0)
-                partes.push(pendenciasIdentificacao === 1
-                            ? "1 item com identificação duvidosa enviado para conferência em Peças."
-                            : pendenciasIdentificacao + " itens com identificação duvidosa enviados para conferência em Peças.")
+                partes.push(contar(pendenciasIdentificacao, "1 item a decidir.", " itens a decidir."))
             if (jaEmCompras > 0)
-                partes.push(jaEmCompras === 1 ? "1 nota já estava em Compras e não entrou de novo."
-                                              : jaEmCompras + " notas já estavam em Compras e não entraram de novo.")
-            // Revisão 35, achado 1: o aviso tem até 4 linhas, e os arquivos que não entraram eram justamente o que
-            // sumia. Agora eles ficam no cartão "não entraram", na tela, com o motivo de cada um e o resumo do que
-            // entrou; o aviso só diz quantos (cabe sempre).
+                partes.push(contar(jaEmCompras, "1 nota já estava aqui.", " notas já estavam aqui."))
+            const deOutroCnpj = new Set(conflitos.map(c => chaveDaNota(c))).size
+            if (deOutroCnpj > 0)
+                partes.push(contar(deOutroCnpj, "1 nota é de outro CNPJ e não entrou.", " notas são de outro CNPJ e não entraram."))
+            const resumo = partes.join(" ")
             if (erros.length > 0) {
-                tela.resumoImportacao = partes.join(" ")
+                tela.resumoImportacao = resumo
                 tela.errosImportacao = erros.slice()
-                janela.avisar(erros.length === 1 ? "1 arquivo não entrou. O motivo está na tela."
-                                                 : erros.length + " arquivos não entraram. Os motivos estão na tela.",
-                              "erro")
-            } else if (partes.length > 1) {
-                // Revisão 35, achado 1b: duas partes ou mais não cabiam no aviso na menor janela (as 4 davam 8 linhas
-                // a 340 px, e o aviso mostra 4) e sumiam em 4 s. O resumo fica no cartão "Importação concluída", uma
-                // parte por linha, até o "Fechar"; o aviso só diz onde ele está (cabe sempre). Com uma nota, a Compra
-                // abre por cima, e esta tela fica viva embaixo (a pilha empilha), com o cartão à espera.
-                tela.resumoImportacao = partes.join("\n")
-                janela.avisar("Importação concluída. O resumo está na tela de Compras.", "ok")
-            } else if (partes.length > 0)
-                janela.avisar(partes.join(" "), "ok")
+                // Com uma nota só entrando, a tela da vez passa a ser a da nota: a frase diz onde estão os motivos.
+                ServicosDaTela.avisar(fraseDosQueNaoEntraram()
+                                      + (novas.length !== 1 ? "" : erros.length === 1 ? " O motivo está em Compras." : " Os motivos estão em Compras."), "erro",
+                                      { botao: "Ver os motivos", acao: () => tela.verMotivos(), assunto: "importacao_de_notas", lugar: "" })
+            } else if (resumo !== "")
+                ServicosDaTela.avisar(resumo, "ok", pendenciasIdentificacao > 0
+                    ? { botao: "Conferir itens", destino: { funcao: "TelaPendenciasXml" }, assunto: "importacao_de_notas" }
+                    : { assunto: "importacao_de_notas" })
             if (novas.length === 1)
-                janela.abrir("TelaCompra", { compraId: novas[0].id })
+                ServicosDaTela.abrir("TelaCompra", { compraId: novas[0].id })
         }
         // FALHA-04: uma chave para a importação deste lote.
         const chaveLote = Api.novaChave()
-        Api.gravarDemorado("compra_importar", { caminhos: lista },
+        const pedido = { caminhos: lista, guardarEspera: true }
+        if (fornecedores)
+            pedido.fornecedoresEscolhidos = fornecedores
+        Api.gravarDemorado("compra_importar", pedido,
                            lista.length > 1 ? "Importando " + lista.length + " arquivos…" : "Importando o XML…", r => {
+            tela.importando = false
+            const leu = tela.lerEspera()
             if (r.ok) {
+                if (r.dados.fornecedoresConferir?.length) {
+                    escolhaFornecedor.conferir(r.dados.fornecedoresConferir, fornecedores, fichas => {
+                        if (fichas && tela.visible)
+                            tela.importar(lista, fichas)
+                    })
+                    return
+                }
                 // Nota de outro CNPJ não entra: vem em "conflitos" (caso 2b).
                 for (const c of r.dados.compras)
                     novas.push(c)
@@ -133,10 +278,15 @@ FocusScope {
                 pecasCadastradas += r.dados.pecasCadastradas || 0
                 pendenciasIdentificacao += r.dados.pendenciasIdentificacao || 0
                 terminar()
-            } else if (tela.janela.guiar(r.campo, r.erro, ok => tela.voltouDaGuia(ok))) {
+            } else if (ServicosDaTela.guiar(r.campo, "Sem ele, não dá para saber se a nota é sua.", ok => tela.voltouDaGuia(ok), "",
+                                            () => [importarAgora, verOsQueEsperam].find(b => tela.pendentes.length > 0 && b.visible) || null)) {
                 // Falta o CNPJ da loja: a navegação guiada leva a
                 // Configurações › Loja; os arquivos ficam esperando aqui.
-                tela.pendentes = lista
+                if (!leu) {
+                    tela.arquivosDaEspera = lista
+                    tela.pendentes = lista
+                    tela.faltaCnpj = true
+                }
             } else {
                 erros.push(lista.length === 1 ? nomeArquivo(lista[0]) + ": " + r.erro : r.erro)
                 terminar()
@@ -148,13 +298,14 @@ FocusScope {
     // requisito satisfeito, confere se eles continuam no lugar; a pessoa
     // manda importar (nada é importado sozinho).
     function voltouDaGuia(satisfeito) {
+        if (lerEspera())
+            return
         if (!satisfeito || pendentes.length === 0)
             return
         const c = Api.chamar("arquivos_conferir", { arquivos: pendentes })
         if (c.ok && c.dados.faltam.length > 0) {
             pendentes = c.dados.existem
-            avisoPendentes = "Não estão mais no lugar e ficaram de fora: "
-                    + c.dados.faltam.map(a => nomeArquivo(a)).join(", ") + "."
+            arquivosSumidos = c.dados.faltam.map(a => nomeArquivo(a))
         }
     }
 
@@ -170,13 +321,9 @@ FocusScope {
             return c.arquivos
         return c.arquivo ? [c.arquivo] : []
     }
-    function textoArquivosDaNota(c) {
-        const lista = arquivosDaNota(c)
-        if (lista.length <= 1)
-            return lista[0] || ""
-        return lista[0] + "  (+" + (lista.length - 1) + (lista.length === 2 ? " arquivo)" : " arquivos)")
-    }
-    function guardarNaoImportadas(conflitos) {
+    function guardarNaoImportadas(conflitos, jaVistas) {
+        if (!jaVistas)
+            jaVistas = new Set(naoImportadas.map(c => chaveDaNota(c)))
         const mapa = {}
         const atual = naoImportadas.map(x => {
             const copia = Object.assign({}, x, { arquivos: arquivosDaNota(x).slice() })
@@ -186,6 +333,10 @@ FocusScope {
         let primeiraNova = null
         for (const c of conflitos) {
             const k = chaveDaNota(c)
+            // A releitura já trouxe o resumo. Mostrar os itens só da primeira nota
+            // nova desta importação, com a resposta que acabou de chegar.
+            if (!primeiraNova && !jaVistas.has(k))
+                primeiraNova = c
             if (mapa[k]) {
                 for (const a of arquivosDaNota(c)) {
                     if (mapa[k].arquivos.indexOf(a) < 0)
@@ -196,8 +347,6 @@ FocusScope {
                 const nova = Object.assign({}, c, { arquivos: arquivosDaNota(c).slice() })
                 mapa[k] = nova
                 atual.push(nova)
-                if (!primeiraNova)
-                    primeiraNova = nova
             }
         }
         naoImportadas = atual
@@ -209,22 +358,32 @@ FocusScope {
         id: travaDescartar
         interval: 400
     }
-    function descartarNaoImportada(c, daJanelinha) {
+    function descartarNaoImportada(c) {
         if (!c || travaDescartar.running)
             return
         travaDescartar.restart()
-        // T054: a lista não volta para o começo depois de descartar uma nota.
-        const onde = listaNaoImportadas.contentY
-        naoImportadas = naoImportadas.filter(x => chaveDaNota(x) !== chaveDaNota(c))
-        Qt.callLater(() => {
-            // T054-R3 da revisão: refaz a lista antes de ler a altura dela (preservação silenciosa de posição).
-            listaNaoImportadas.forceLayout()
-            listaNaoImportadas.contentY = Math.max(0, Math.min(onde, Math.max(0, listaNaoImportadas.contentHeight - listaNaoImportadas.height)))
-        })
+        const linha = naoImportadas.find(x => chaveDaNota(x) === chaveDaNota(c))
+        let saiu = true
+        outras.refazerNoLugar(() => listaDasNotas.noMesmoLugar(() => {
+            if (linha && linha.id)
+                saiu = tirarDaEspera({notas:[linha.id]})
+            else
+                naoImportadas = naoImportadas.filter(x => chaveDaNota(x) !== chaveDaNota(c))
+        }))
+        if (saiu)
+            ServicosDaTela.avisar(c.numero ? "A nota " + c.numero + " foi descartada." : "A nota foi descartada.", "info",
+                                  { assunto: "nota_descartada" })
     }
 
     function nomeArquivo(url) {
-        const t = decodeURIComponent(url.toString())
+        let t = url.toString()
+        if (/^(file|content):/i.test(t)) {
+            try {
+                t = decodeURIComponent(t)
+            } catch (e) {
+                // Mesmo com um endereço malformado, mostrar o nome e o motivo da recusa.
+            }
+        }
         return t.substring(Math.max(t.lastIndexOf("/"), t.lastIndexOf("\\")) + 1)
     }
 
@@ -236,11 +395,11 @@ FocusScope {
     // com a busca preenchida, os dois voltam direto). limparBuscaAntes só
     // limparia a busca antes se a regra mudasse em Main.
     function aoEsc(daSeta) {
-        if (busca.texto !== "" && janela.limparBuscaAntes(daSeta)) {
+        if (busca.texto !== "" && ServicosDaTela.limparBuscaAntes(daSeta)) {
             busca.texto = ""
             buscar()
         } else {
-            janela.voltar()
+            ServicosDaTela.voltar()
         }
     }
 
@@ -252,12 +411,12 @@ FocusScope {
 
     Shortcut {
         sequence: "F2"
-        enabled: tela.StackView.status === StackView.Active
-        onActivated: escolherImportacao.open()
+        enabled: tela.StackView.status === StackView.Active && !ServicosDaTela.temJanelinhaAberta
+        onActivated: seletor.open()
     }
 
-    Keys.onDownPressed: lista.currentIndex = Math.min(lista.currentIndex + 1, lista.count - 1)
-    Keys.onUpPressed: lista.currentIndex = Math.max(lista.currentIndex - 1, 0)
+    Keys.onDownPressed: lista.andarNaLista(1)
+    Keys.onUpPressed: lista.andarNaLista(-1)
 
     FileDialog {
         id: seletor
@@ -268,6 +427,7 @@ FocusScope {
         currentFolder: StandardPaths.standardLocations(StandardPaths.DownloadLocation)[0]
         nameFilters: ["XML, ZIP ou RAR (*.xml *.XML *.zip *.ZIP *.rar *.RAR)", "Todos os arquivos (*)"]
         onAccepted: tela.importar(selectedFiles)
+        onRejected: if (tela.visible) tela.focarBusca()
     }
 
     // T107 (texto Q do proprietário, 21/11/2026): uma pasta inteira, com as subpastas, como em Peças › Trazer
@@ -277,312 +437,236 @@ FocusScope {
         title: "Escolha a pasta com os XMLs das notas de compra"
         currentFolder: StandardPaths.standardLocations(StandardPaths.DownloadLocation)[0]
         onAccepted: tela.importar([selectedFolder])
+        onRejected: if (tela.visible) tela.focarBusca()
     }
 
-    // 016 (pedido do proprietário, 09/12/2026: "O comportamento da tela de Compras deve ser igual à tela Peças"):
-    // a janelinha do Importar XML, no estilo de Peças › Trazer cadastros pelo XML. Cada botão fecha a janelinha e
-    // abre a janela do sistema; a importação segue a mesma de antes (tela.importar). Também dá para arrastar.
-    Painel {
-        id: escolherImportacao
-        titulo: "Trazer notas de compra pelo XML"
-        tamanhoTitulo: 32
-        width: Math.min(680, Tema.largura - 24)
-
-        contentItem: Item {
-            implicitWidth: colunaImportacao.implicitWidth
-            implicitHeight: colunaImportacao.implicitHeight
-
-            DropArea {
-                anchors.fill: parent
-                keys: ["text/uri-list"]
-                onDropped: (evento) => {
-                    if (evento.hasUrls) {
-                        const urls = evento.urls
-                        escolherImportacao.close()
-                        tela.importar(urls)
-                    }
-                }
-            }
-
-            ColumnLayout {
-                id: colunaImportacao
-                anchors.fill: parent
-                spacing: 14
-
-                Nota {
-                    text: "Use os XMLs das notas dos fornecedores. Cada nota entra em Compras, em rascunho: "
-                          + "o estoque e o financeiro só mudam quando ela for lançada."
-                    font.pixelSize: 14
-                    Layout.fillWidth: true
-                }
-                Linha {
-                    spacing: 10
-                    Layout.fillWidth: true
-                    Botao {
-                        text: "Escolher arquivos"
-                        icone: "mais"
-                        tipo: "principal"
-                        onClicked: { escolherImportacao.close(); seletor.open() }
-                    }
-                    Botao {
-                        text: "Escolher uma pasta"
-                        visible: !Tema.celular
-                        tipo: "secundario"
-                        onClicked: { escolherImportacao.close(); seletorPasta.open() }
-                    }
-                    Item { Layout.fillWidth: true }
-                }
-                Nota {
-                    text: Tema.celular
-                          ? "Dá para escolher vários .xml ou um .zip ou .rar com os XMLs dentro."
-                          : "Dá para escolher vários .xml, um .zip ou .rar com os XMLs dentro ou uma pasta inteira (com subpastas). Também dá para arrastar para cá."
-                    font.pixelSize: 13
-                    Layout.fillWidth: true
-                }
-            }
-        }
-    }
-
-    ConflitoCnpj {
+    JanelinhaDoConteudo {
         id: conflitoCnpj
-        onDescartar: (c) => tela.descartarNaoImportada(c, true)
+        // Ela espera uma decisão sobre a nota.
+        soInforma: false
+        function mostrar(c) {
+            notaDeOutroCnpj.mostrar(c)
+            open()
+        }
         // T054 (pedido do proprietário, 20/11/2026): com a janelinha aberta, o
         // "Mostrar valores" do canto da tela continua à vista e clicável, no
         // mesmo lugar (é o mesmo controle, que passa para cima do véu).
         onOpened: cabecalhoDeCompras.levarOlho(conflitoCnpj)
         onClosed: cabecalhoDeCompras.devolverOlho()
+        ConflitoCnpj {
+            id: notaDeOutroCnpj
+            onDescartar: c => tela.descartarNaoImportada(c)
+        }
+    }
+
+    // 023: as listas que moravam nas faixas da tela.
+    JanelinhaDoConteudo {
+        id: janelaDaEspera
+        ArquivosQueEsperam {
+            nomes: tela.pendentes.map(a => tela.nomeArquivo(a))
+            sumidos: tela.arquivosSumidos
+            faltaCnpj: tela.faltaCnpj
+            onImportarAgora: tela.importar(tela.pendentes)
+            onDesistir: tela.tirarDaEspera({arquivos:tela.arquivosDaEspera})
+        }
+    }
+    JanelinhaDoConteudo {
+        id: janelaDasNotas
+        NotasDeOutroCnpj {
+            id: listaDasNotas
+            notas: tela.naoImportadas
+            onVer: nota => tela.verNota(nota)
+            onDescartar: nota => tela.descartarNaoImportada(nota)
+        }
+    }
+    JanelinhaDoConteudo {
+        id: janelaDosMotivos
+        ArquivosNaoEntraram {
+            motivos: tela.errosImportacao
+            oQueEntrou: tela.resumoImportacao
+            onTirarDaLista: {
+                if (JSON.stringify(tela.errosImportacao) !== JSON.stringify(tela.motivosDaEspera)) {
+                    // A falha de leitura não substituiu os motivos do lote anterior no banco.
+                    tela.errosImportacao = tela.motivosDaEspera
+                    tela.resumoImportacao = ""
+                } else if (tela.tirarDaEspera({recusados:true,motivosVistos:tela.errosImportacao}))
+                    tela.resumoImportacao = ""
+            }
+        }
     }
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: Tema.margem
-        // 016 T011 (D20): sem margem embaixo; a folga fica depois do último item da lista.
+        anchors.margins: Tema.medida.margem
         anchors.bottomMargin: 0
-        anchors.topMargin: Tema.margem - 12
-        spacing: 14
+        anchors.topMargin: Tema.fino ? (Tema.baixo ? Tema.e1 : Tema.e3) : Tema.medida.topo
+        spacing: Tema.baixo ? Tema.e1 : Tema.medio ? Tema.e2 : Tema.e3
 
         Cabecalho {
             id: cabecalhoDeCompras
             sensivel: true
             titulo: "Compras"
-            // D-IMG-6: informa que é possível escolher vários arquivos ou arrastá-los para a tela.
-            // Em janela muito estreita (< 440 px), versão compacta preserva a busca visível em 340 × 480.
-            subtitulo: Tema.largura < 440
-                       ? "Importe ou arraste XMLs de notas"
-                       : "Importe os XMLs das notas dos fornecedores (escolha vários arquivos ou arraste para cá)"
+            subtitulo: Tema.baixo ? ""
+                                  : "Importe o XML da NF-e ou arraste os arquivos para esta tela."
             Layout.fillWidth: true
-            // 016 (pedido do proprietário, 09/12/2026): como em Peças, o topo só tem o "Importar XML"; ele abre a
-            // janelinha com a escolha de arquivos ou de pasta (escolherImportacao).
+            Botao {
+                text: "Escolher uma pasta"
+                visible: !Tema.celular
+                pequeno: Tema.estreito
+                leftPadding: Tema.baixo ? Tema.e1 : Tema.estreito ? Tema.medida.entreNumeros : Tema.medida.entreCartoes
+                rightPadding: leftPadding
+                icone: Tema.estreito ? "" : "pasta"
+                tipo: "secundario"
+                onClicked: seletorPasta.open()
+            }
             Botao {
                 text: "Importar XML"
-                icone: "mais"
+                pequeno: Tema.estreito
+                leftPadding: Tema.baixo ? Tema.e1 : Tema.estreito ? Tema.medida.entreNumeros : Tema.medida.entreCartoes
+                rightPadding: leftPadding
+                icone: Tema.estreito ? "" : "importar"
                 atalho: "F2"
-                onClicked: escolherImportacao.open()
+                ToolTip.text: "XML, ZIP ou RAR, vários de uma vez"
+                ToolTip.visible: hovered
+                onClicked: seletor.open()
             }
         }
 
-        // Arquivos esperando o CNPJ da loja (navegação guiada).
-        // 016 T052 (R4.6, R4.7): as faixas de Compras no cartão de notificações.
-        CartaoNotificacao {
-            id: faixaEsperandoImportar
-            objectName: "faixaEsperandoImportar"
-            // T042: por cima da linha da barra de pesquisa logo abaixo: o halo da barra passa atrás, não por cima.
-            z: 1
-            visible: tela.pendentes.length > 0
-            titulo: "Esperando para importar"
-            texto: tela.pendentes.map(a => tela.nomeArquivo(a)).join(" · ")
+        Faixa {
+            id: fila
+            readonly property bool detalhar: width >= Tema.medida.janelinhaMaxima && tela.height >= Tema.medida.botaoPequeno * 20
+            visible: esperandoImportar.pede
             Layout.fillWidth: true
-            Text {
-                visible: tela.avisoPendentes !== ""
-                text: tela.avisoPendentes
-                textFormat: Text.PlainText
-                color: faixaEsperandoImportar.fixaErro
-                font.family: Tema.texto
-                font.weight: Font.DemiBold
-                font.pixelSize: 14
-                wrapMode: Text.WordWrap
+            preenchimento: detalhar ? Tema.e3 : trabalhosParados.semLugar ? 0 : Tema.e1
+            espacamento: Tema.e1
+            titulo: detalhar ? "Esperando para importar" : ""
+            Nota {
+                visible: fila.detalhar
+                text: tela.pendentes.slice(0, 6).map(tela.nomeArquivo).join(" · ")
+                      + (tela.pendentes.length > 6 ? " e mais " + (tela.pendentes.length - 6) : "")
+                      + (tela.arquivosSumidos.length ? "  Fora da pasta: " + tela.arquivosSumidos.join(", ") : "")
+                maximumLineCount: 2
+                elide: Text.ElideRight
                 Layout.fillWidth: true
             }
-            Flow {
-                spacing: 12
-                Layout.fillWidth: true
-                BotaoCartao {
+            TrabalhoParado {
+                id: esperandoImportar
+                objectName: "faixaEsperandoImportar"
+                readonly property bool pede: tela.pendentes.length > 0 || tela.arquivosSumidos.length > 0
+                visible: pede
+                colunaDosBotoes: fila.detalhar ? width : 0
+                Chip {
+                    anchors.verticalCenter: parent.verticalCenter
+                    texto: fila.detalhar && tela.pendentes.length > 0
+                           ? tela.contar(tela.pendentes.length, "1 arquivo selecionado", " arquivos selecionados") : ""
+                }
+                Botao {
+                    id: verOsQueEsperam
+                    objectName: "botaoVerArquivosQueEsperam"
+                    text: "Ver os arquivos"
+                    tipo: fila.detalhar ? "discreto" : "secundario"
+                    pequeno: true
+                    onClicked: janelaDaEspera.open()
+                }
+                Botao {
+                    visible: fila.detalhar
+                    text: "Desistir"
+                    tipo: "secundario"
+                    pequeno: true
+                    onClicked: tela.tirarDaEspera({arquivos:tela.arquivosDaEspera})
+                }
+                frase: trabalhosParados.semLugar && tela.pendentes.length > 0
+                       ? (tela.faltaCnpj ? "Falta o CNPJ da loja." : "Arquivos em espera.") : tela.fraseDaEspera()
+                Botao {
+                    id: importarAgora
                     objectName: "botaoImportarAgora"
+                    visible: tela.pendentes.length > 0 && !Tema.estreito
                     text: "Importar agora"
+                    tipo: "principal"
+                    pequeno: true
                     onClicked: tela.importar(tela.pendentes)
                 }
-                BotaoCartao {
-                    text: "Desistir"
-                    principal: false
-                    onClicked: {
-                        tela.pendentes = []
-                        tela.avisoPendentes = ""
-                    }
-                }
             }
         }
 
-        // Revisão 35, achado 1: os arquivos da última importação que não entraram, cada um com o motivo, inteiros
-        // (sem corte). Muitos? A lista rola, numa altura limitada, como a de outro CNPJ. "Fechar" só tira da tela.
-        CartaoNotificacao {
-            id: cartaoNaoEntraram
-            objectName: "cartaoArquivosNaoEntraram"
-            z: 1
-            visible: tela.errosImportacao.length > 0
-            titulo: tela.errosImportacao.length === 1 ? "1 arquivo não entrou"
-                                                       : tela.errosImportacao.length + " arquivos não entraram"
-            texto: (tela.resumoImportacao !== "" ? tela.resumoImportacao + "\n" : "")
-                   + (tela.errosImportacao.length === 1 ? "Confira o arquivo e importe de novo."
-                                                        : "Confira os arquivos e importe de novo.")
+        Faixa {
+            visible: notasDeOutroCnpj.pede
             Layout.fillWidth: true
-            ListView {
-                ArrastoLista {}
-                id: listaNaoEntraram
-                objectName: "listaArquivosNaoEntraram"
-                Layout.fillWidth: true
-                Layout.preferredHeight: Math.min(contentHeight, Math.max(Tema.baixo ? 110 : 150, tela.height * 0.4 - 90))
-                clip: true
-                spacing: 4
-                boundsBehavior: Flickable.StopAtBounds
-                model: tela.errosImportacao
-                ScrollBar.vertical: ScrollBar { id: barraNaoEntraram }
-                delegate: Text {
-                    required property var modelData
-                    width: listaNaoEntraram.width
-                           - (listaNaoEntraram.contentHeight > listaNaoEntraram.height ? barraNaoEntraram.width + 4 : 0)
-                    text: modelData
-                    textFormat: Text.PlainText
-                    color: cartaoNaoEntraram.fixaErro
-                    font.family: Tema.texto
-                    font.pixelSize: 14
-                    wrapMode: Text.Wrap
+            preenchimento: fila.detalhar ? Tema.e3 : trabalhosParados.semLugar ? 0 : Tema.e1
+            espacamento: Tema.e1
+            titulo: fila.detalhar ? "Notas de outro CNPJ" : ""
+            subtitulo: "Nenhum item destas notas entrou na loja."
+            TrabalhoParado {
+                id: notasDeOutroCnpj
+                objectName: "faixaNotasDeOutroCnpj"
+                readonly property bool pede: tela.naoImportadas.length > 0
+                visible: pede
+                colunaDosBotoes: fila.detalhar ? width : 0
+                frase: tela.contar(tela.naoImportadas.length, "1 nota é de outro CNPJ.", " notas são de outro CNPJ.")
+                Botao {
+                    objectName: "botaoVerNotasDeOutroCnpj"
+                    text: "Ver as notas"
+                    tipo: "secundario"
+                    pequeno: true
+                    onClicked: janelaDasNotas.open()
                 }
             }
-            Flow {
-                spacing: 12
+            CabecalhoLista {
+                visible: fila.detalhar
                 Layout.fillWidth: true
-                BotaoCartao {
-                    objectName: "botaoFecharNaoEntraram"
-                    text: "Fechar"
-                    principal: false
-                    onClicked: {
-                        tela.errosImportacao = []
-                        tela.resumoImportacao = ""
-                    }
-                }
+                colunasDaLista: [{titulo: "Nota", largura: Tema.e5 * 5}, {titulo: "Fornecedor"},
+                                  {titulo: "Arquivo", largura: outras.width / 3}, {titulo: "", largura: Tema.medida.linha * 2}]
             }
-        }
-
-        // Revisão 35, achado 1b: o resumo de uma importação sem erro que não cabe no aviso (duas partes ou mais), uma
-        // parte por linha, inteiro. Fica até o "Fechar" ou até a importação seguinte. Com erro, o resumo vai no cartão
-        // de cima ("não entraram"), e este não aparece.
-        CartaoNotificacao {
-            objectName: "cartaoResumoImportacao"
-            z: 1
-            visible: tela.errosImportacao.length === 0 && tela.resumoImportacao !== ""
-            icone: "check"
-            titulo: "Importação concluída"
-            texto: tela.resumoImportacao
-            Layout.fillWidth: true
-            Flow {
-                spacing: 12
+            ListaBase {
+                id: outras
+                objectName: "notasDaFila"
+                visible: fila.detalhar
                 Layout.fillWidth: true
-                BotaoCartao {
-                    objectName: "botaoFecharResumoImportacao"
-                    text: "Fechar"
-                    principal: false
-                    onClicked: tela.resumoImportacao = ""
-                }
-            }
-        }
-
-        // Notas de outro CNPJ: não entraram; dá para ver de novo ou descartar.
-        CartaoNotificacao {
-            id: notasDeOutroCnpj
-            objectName: "faixaNotasDeOutroCnpj"
-            // T042: por cima da linha da barra de pesquisa logo abaixo: o halo da barra passa atrás, não por cima.
-            z: 1
-            visible: tela.naoImportadas.length > 0
-            titulo: tela.naoImportadas.length === 1 ? "Não importada: nota de outro CNPJ"
-                                                     : "Não importadas: " + tela.naoImportadas.length + " notas de outro CNPJ"
-            // D-IMG-5: orientação curta sob o título de "Não importadas".
-            texto: "Nada foi importado. Veja cada nota; descartar só tira da lista."
-            Layout.fillWidth: true
-            // T054 (pedido do proprietário, 20/11/2026): com centenas de notas, a
-            // lista rola por conta própria numa altura limitada, e a busca e as
-            // compras continuam à vista. Antes, um Repeater desenhava todas as
-            // notas e empurrava o resto da tela para fora. Sem paginação nem
-            // "carregar mais" (simplicidade funcional): a lista inteira rola.
-            ListView {
-                ArrastoLista {}
-                id: listaNaoImportadas
-                // Os testes leem onde a lista fica (T054-R6 da revisão).
-                objectName: "listaNaoImportadas"
-                // 016 T011 (D20): a lista vai até a borda; a margem fica só depois do último item.
-                footer: FolgaDoFim { objectName: "fimDeListaNaoImportadas" }
-                Layout.fillWidth: true
-                // Até 40% da tela (em janela baixa como 340 × 480, mínimo 110 px para a busca continuar à vista).
-                Layout.preferredHeight: Math.min(contentHeight, Math.max(Tema.baixo ? 110 : 150, tela.height * 0.4 - 90))
-                clip: true
-                spacing: notasDeOutroCnpj.espacamento
-                boundsBehavior: Flickable.StopAtBounds
+                Layout.preferredHeight: Math.min(contentHeight, tela.height * 0.4,
+                    Math.max(Tema.medida.linha, tela.height - Tema.medida.janelinha - (fila.visible ? fila.height : 0)
+                             - (trabalhosParados.visible ? trabalhosParados.implicitHeight : 0)))
                 model: tela.naoImportadas
-                ScrollBar.vertical: ScrollBar { id: barraNaoImportadas }
-                delegate: Rectangle {
-                    id: faixaDaLista
-                    required property var modelData
-                    // A barra de rolagem fica ao lado, sem cobrir o Descartar.
-                    width: listaNaoImportadas.width
-                           - (listaNaoImportadas.contentHeight > listaNaoImportadas.height ? barraNaoImportadas.width + 4 : 0)
+                delegate: LinhaBase {
+                    id: outra
                     required property int index
-                    readonly property bool par: (index + 1) % 2 === 0
-                    color: faixaDaLista.par ? notasDeOutroCnpj.fixaQuadroFundo : "transparent"
-                    palette.window: Tema.superficie(color, notasDeOutroCnpj.color)
-                    radius: Tema.raioCampo
-                    implicitHeight: conteudoDaFaixa.implicitHeight + 10
-                    implicitWidth: conteudoDaFaixa.implicitWidth + 16
-                    RowLayout {
-                        id: conteudoDaFaixa
-                        x: 8
-                        y: 5
-                        width: faixaDaLista.width - 16
-                        spacing: 12
-                        // D-IMG-4: fornecedor e nota em destaque (como na lista de compras) e arquivo embaixo.
-                        ColumnLayout {
-                            spacing: 1
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: 0
-                            Text {
-                                text: (modelData.emitenteNome || "Fornecedor") + " — nota " + (modelData.numero || "—")
-                                textFormat: Text.PlainText
-                                color: notasDeOutroCnpj.fixaTitulo
-                                font.family: Tema.texto
-                                font.weight: Font.DemiBold
-                                font.pixelSize: 15
-                                elide: Text.ElideRight
-                                Layout.fillWidth: true
-                            }
-                            Text {
-                                text: tela.textoArquivosDaNota(modelData)
-                                textFormat: Text.PlainText
-                                color: notasDeOutroCnpj.fixaRotulo
-                                font.family: Tema.texto
-                                font.pixelSize: 12
-                                elide: Text.ElideMiddle
-                                wrapMode: Text.NoWrap
-                                Layout.fillWidth: true
-                            }
-                        }
-                        BotaoCartao {
-                            text: "Ver"
-                            principal: false
-                            onClicked: conflitoCnpj.mostrar(modelData)
-                        }
-                        BotaoCartao {
-                            text: "Descartar"
-                            principal: false
-                            onClicked: tela.descartarNaoImportada(modelData, false)
-                        }
+                    required property var modelData
+                    readonly property var arquivos: modelData.arquivos || []
+                    readonly property string arquivo: (arquivos[0] || modelData.arquivo || "")
+                            + (arquivos.length > 1 ? " (+" + (arquivos.length - 1) + (arquivos.length === 2 ? " arquivo)" : " arquivos)") : "")
+                    nomeDaLinha: [modelData.numero, modelData.emitenteNome, arquivo].join(", ")
+                    ordemDaLinha: index
+                    onAbriuLinha: tela.verNota(modelData)
+                    Text {
+                        text: outra.modelData.numero || "—"
+                        textFormat: Text.PlainText
+                        font: Tema.letra.lista
+                        color: outra.corDoTexto
+                        wrapMode: Text.Wrap
+                        Layout.preferredWidth: Tema.e5 * 5
+                    }
+                    Text {
+                        text: outra.modelData.emitenteNome || "Fornecedor"
+                        textFormat: Text.PlainText
+                        font: Tema.letra.lista
+                        color: outra.corDoTexto
+                        wrapMode: Text.Wrap
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                    }
+                    Text {
+                        text: outra.arquivo
+                        textFormat: Text.PlainText
+                        font: Tema.letra.lista
+                        color: outra.corDoTexto
+                        wrapMode: Text.Wrap
+                        Layout.preferredWidth: outras.width / 3
+                    }
+                    larguraDosBotoes: Tema.medida.linha * 2
+                    botoesDaLinha: Botao {
+                        text: "Descartar"
+                        tipo: "perigoSuave"
+                        pequeno: true
+                        onClicked: tela.descartarNaoImportada(outra.modelData)
                     }
                 }
             }
@@ -590,17 +674,18 @@ FocusScope {
 
         Pilulas {
             nome: "Quais compras mostrar"
-            visible: tela.naoImportadas.length === 0
-                     && (tela.aguardandoAutorizacao > 0 || tela.negadasAutorizacao > 0 || tela.filtro !== "")
+            pequenas: trabalhosParados.semLugar
+            visible: tela.itens.length > 0 || busca.texto !== "" || tela.aguardandoAutorizacao > 0 || tela.negadasAutorizacao > 0 || tela.filtro !== ""
+                     || Object.keys(buscas.textos).some(k => k !== "compras/" && !!buscas.textos[k])
             modelo: {
                 const m = [
                     { id: "", nome: "Todas" },
                     { id: "aguardando_autorizacao", nome: "Aguardando conferência" + (tela.aguardandoAutorizacao > 0 ? " · " + tela.aguardandoAutorizacao : "") }
                 ]
-                if (tela.negadasAutorizacao > 0 || tela.filtro === "negada")
+                if (!trabalhosParados.semLugar || tela.negadasAutorizacao || tela.filtro === "negada" || buscas.textos["compras/negada"])
                     m.push({ id: "negada", nome: "Bloqueadas" + (tela.negadasAutorizacao > 0 ? " · " + tela.negadasAutorizacao : "") })
                 // 016 T038 (contrato §5): o "Abrir Compras →" do assistente abre com "Prontas para lançar".
-                if (tela.filtro === "prontas")
+                if (tela.filtro === "prontas" || buscas.textos["compras/prontas"])
                     m.push({ id: "prontas", nome: "Prontas para lançar" })
                 m.push({ id: "rascunho", nome: "Rascunhos" })
                 m.push({ id: "lancada", nome: "Lançadas" })
@@ -615,28 +700,64 @@ FocusScope {
             }
         }
 
-        CartaoNotificacao {
-            id: faixaConferencia
-            objectName: "faixaConferencia"
-            z: 1
-            visible: tela.naoImportadas.length === 0 && tela.filtro === "aguardando_autorizacao"
-            icone: tela.aguardandoAutorizacao > 0 ? "alerta" : "check"
-            titulo: tela.aguardandoAutorizacao === 0
-                    ? "Conferência da autorização"
-                    : tela.aguardandoAutorizacao === 1
-                      ? "1 nota aguardando conferência da autorização"
-                      : tela.aguardandoAutorizacao + " notas aguardando conferência da autorização"
-            texto: tela.aguardandoAutorizacao > 0
-                   ? "Clique em Conferir na nota para copiar a chave, consultar no portal da NF-e e registrar o protocolo antes de lançar."
-                   : "Todas as notas de compra já tiveram a autorização conferida."
+        // 023: o que está parado à espera de alguém, uma frase para cada coisa, até resolver. O que acabou de acontecer (o
+        // resumo da importação, a nota descartada) vai para o abismo e não ocupa lugar aqui.
+        ColumnLayout {
+            id: trabalhosParados
+            // A conferência com o filtro ligado é uma explicação comprida: ela não empurra os botões das outras.
+            readonly property real coluna: Math.max(...[naoEntraram, conferencia]
+                                                       .map(t => t.pede && !t.filtrada ? t.larguraDaFrase : 0))
+            // Na menor janela, a busca e a lista precisam do lugar: "Importar agora" mora só na janelinha dos arquivos, e quem
+            // lembra da conferência é a pílula "Aguardando conferência".
+            readonly property bool semLugar: Tema.baixo && Tema.fino
+            visible: naoEntraram.pede || conferencia.pede
+            spacing: Tema.estreito ? Tema.e2 : Tema.e1
             Layout.fillWidth: true
-            BotaoCartao {
-                objectName: "botaoMostrarTodasConferencia"
-                text: "Mostrar todas"
-                principal: false
-                onClicked: {
-                    tela.filtro = ""
-                    tela.buscar()
+
+            TrabalhoParado {
+                id: naoEntraram
+                objectName: "faixaNaoEntraram"
+                readonly property bool pede: tela.errosImportacao.length > 0
+                visible: pede
+                colunaDosBotoes: trabalhosParados.coluna
+                frase: tela.fraseDosQueNaoEntraram()
+                Botao {
+                    objectName: "botaoVerMotivos"
+                    text: "Ver os motivos"
+                    tipo: "secundario"
+                    pequeno: true
+                    onClicked: tela.verMotivos()
+                }
+            }
+            TrabalhoParado {
+                id: conferencia
+                objectName: "faixaConferencia"
+                readonly property bool filtrada: tela.filtro === "aguardando_autorizacao"
+                readonly property bool pede: filtrada || (tela.aguardandoAutorizacao > 0 && !trabalhosParados.semLugar)
+                visible: pede
+                colunaDosBotoes: filtrada ? 0 : trabalhosParados.coluna
+                frase: !filtrada
+                       ? tela.contar(tela.aguardandoAutorizacao, "1 nota espera a conferência no portal da NF-e.",
+                                     " notas esperam a conferência no portal da NF-e.")
+                       : tela.aguardandoAutorizacao > 0
+                         ? "Clique em Conferir na nota para copiar a chave, consultar no portal da NF-e e registrar o protocolo antes de lançar."
+                         : "Todas as notas de compra já tiveram a autorização conferida."
+                Botao {
+                    objectName: conferencia.filtrada ? "botaoMostrarTodasConferencia" : "botaoVerConferencia"
+                    text: conferencia.filtrada ? "Mostrar todas" : "Conferir"
+                    tipo: "secundario"
+                    pequeno: true
+                    onClicked: {
+                        if (!conferencia.filtrada && tela.aguardandoAutorizacao === 1) {
+                            const r = Api.chamar("compras_listar", { filtro: "aguardando_autorizacao", limite: 2 })
+                            if (r.ok && r.dados.length === 1 && r.dados[0].podeLancar === false) {
+                                ServicosDaTela.abrir("TelaCompra", { compraId: r.dados[0].id, abrirConferenciaAoAbrir: true })
+                                return
+                            }
+                        }
+                        tela.filtro = conferencia.filtrada ? "" : "aguardando_autorizacao"
+                        tela.buscar()
+                    }
                 }
             }
         }
@@ -644,9 +765,8 @@ FocusScope {
         Campo {
             id: busca
             icone: "busca"
-            altura: 54
-            tamanhoFonte: 18
-            dica: "Fornecedor, número da nota ou peça"
+            dica: Tema.estreito ? "Buscar compra ou data de emissão"
+                                : "Buscar por fornecedor, número da nota, chave, peça ou emissão"
             Layout.fillWidth: true
             onEditado: espera.restart()
             onConfirmado: {
@@ -664,89 +784,103 @@ FocusScope {
             }
         }
 
-        RowLayout {
-            visible: tela.itens.length > 0 && !Tema.estreito
-            spacing: 18
-            Layout.fillWidth: true
-            Layout.leftMargin: 18
-            Layout.rightMargin: 20
-            Layout.topMargin: 4
-            Rotulo { text: "Emissão"; Layout.preferredWidth: 96 }
-            Rotulo { text: "Fornecedor"; Layout.fillWidth: true }
-            Rotulo { text: "Situação"; horizontalAlignment: Text.AlignRight; Layout.preferredWidth: 190 }
-            Rotulo { text: "Total da nota"; horizontalAlignment: Text.AlignRight; Layout.preferredWidth: 130 }
-            Item { visible: tela.aguardandoAutorizacao > 0; Layout.preferredWidth: 108 }
-        }
-
-        ListView {
-            ArrastoLista {}
-            id: lista
-            objectName: "listaDeCompras"
-            // 016 T011 (D20): a lista vai até a borda; a margem fica só depois do último item.
-            footer: FolgaDoFim { objectName: "fimDeListaDeCompras" }
+        Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            clip: true
-            spacing: 6
-            model: tela.itens
-            currentIndex: -1
-            highlightMoveDuration: 0
-            keyNavigationEnabled: false
-            boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.vertical: ScrollBar {}
-            onCurrentIndexChanged: if (currentIndex >= 0) janela.rolarAteIndice(lista, currentIndex, ListView.Contain)
-            delegate: LinhaCompra {
-                required property var modelData
-                required property int index
-                width: lista.width
-                item: modelData
-                indice: index
-                atual: lista.currentIndex === index
-                temAcaoConferir: tela.aguardandoAutorizacao > 0
-                onAbrir: tela.abrirCompra(index)
-                onConferir: tela.conferirCompra(index)
+            SuperficieCartao {
+                visible: tela.itens.length > 0
+                width: parent.width
+                readonly property real topo: colunas.visible ? colunas.height : Tema.baixo ? 0 : Tema.raioCartao
+                readonly property real livre: parent.height - Tema.e3 - topo - Tema.raioCartao
+                // Se a última linha e a folga cabem juntas, não role só pela folga.
+                height: topo + Tema.raioCartao + (lista.contentHeight <= livre ? lista.contentHeight
+                        : colunas.visible && livre >= Tema.medida.linhaDupla
+                        ? Math.floor(livre / Tema.medida.linhaDupla) * Tema.medida.linhaDupla : Math.max(0, livre))
+                CabecalhoLista {
+                    id: colunas
+                    visible: !Tema.estreito && width >= Tema.medida.janelinhaMaxima
+                    width: parent.width
+                    colunasDaLista: [{titulo: "Emissão", largura: Tema.medida.folgaLinha * 5},
+                        {titulo: "NF", largura: Tema.e5 * 5}, {titulo: "Fornecedor"},
+                        {titulo: "Situação", largura: Tema.medida.alvo * 8},
+                        {titulo: "Total", largura: Tema.e5 * 7 + Tema.e3, direita: true}]
+                }
+                ListaBase {
+                    id: lista
+                    objectName: "listaDeCompras"
+                    anchors.fill: parent
+                    anchors.topMargin: parent.topo
+                    anchors.bottomMargin: Tema.raioCartao
+                    footer: FolgaDoFim { objectName: "fimDeListaDeCompras" }
+                    model: tela.itens
+                    linhasPorPagina: Math.max(1, Math.floor(height / Tema.medida.linhaDupla))
+                    onCurrentIndexChanged: lembranca.mudou()
+                    delegate: LinhaCompra {
+                        required property var modelData
+                        required property int index
+                        item: modelData
+                        indice: index
+                        temAcaoConferir: tela.aguardandoAutorizacao > 0
+                        onAbrir: tela.abrirCompra(index)
+                        onConferir: tela.conferirCompra(index)
+                    }
+                }
             }
-
-            // Sem compras: o meio fica limpo (a orientação está embaixo do
-            // título e o único botão de importar fica em cima). Numa busca ou
-            // filtro sem resultado, só o aviso curto (em aguardando_autorizacao
-            // sem busca, a faixa acima já informa que não resta nenhuma nota).
-            Nota {
-                anchors.centerIn: parent
-                width: Math.min(600, parent.width - 40)
-                visible: tela.buscou && tela.itens.length === 0
-                         && (busca.texto !== "" || (tela.filtro !== "" && tela.filtro !== "aguardando_autorizacao"))
-                text: busca.texto !== ""
-                      ? "Nenhuma compra combina com “" + busca.texto + "”."
-                      : tela.filtro === "negada"
-                        ? "Nenhuma nota bloqueada."
-                        : tela.filtro === "rascunho"
-                          ? "Nenhuma compra em rascunho."
-                          : "Nenhuma compra lançada."
-                font.pixelSize: 16
-                horizontalAlignment: Text.AlignHCenter
+            Flickable {
+                visible: tela.buscou && !tela.itens.length && (busca.texto !== "" || tela.filtro !== "aguardando_autorizacao")
+                anchors.fill: parent
+                contentHeight: Math.max(height, vazio.implicitHeight + Tema.e4)
+                boundsBehavior: Flickable.StopAtBounds
+                clip: true
+                ArrastoLista {}
+                EstadoVazio {
+                    id: vazio
+                    readonly property bool primeira: !busca.texto && !tela.filtro
+                    width: parent.width
+                    height: parent.height
+                    titulo: primeira ? "Nenhuma nota ainda" : ""
+                    texto: primeira ? "Use os XMLs das notas dos fornecedores. O estoque e o financeiro só mudam quando a nota for lançada."
+                         : busca.texto !== "" ? "Nenhuma compra combina com “" + busca.texto + "”."
+                         : tela.filtro === "negada" ? "Nenhuma nota bloqueada."
+                         : tela.filtro === "rascunho" ? "Nenhuma compra em rascunho."
+                         : tela.filtro === "prontas" ? "Nenhuma compra pronta para lançar." : "Nenhuma compra lançada."
+                    acao: primeira ? "Importar XML" : ""
+                    iconeDaAcao: "importar"
+                    onAcionado: seletor.open()
+                }
             }
         }
     }
 
-    // Arrastar arquivos XML para a janela também importa. Se a janelinha do Importar XML estiver aberta, ela
-    // fecha antes (o mesmo que soltar dentro dela).
     DropArea {
         anchors.fill: parent
         keys: ["text/uri-list"]
-        onDropped: (evento) => {
-            if (evento.hasUrls) {
-                const urls = evento.urls
-                escolherImportacao.close()
-                tela.importar(urls)
-            }
+        onDropped: evento => { if (evento.hasUrls) tela.importar(evento.urls) }
+        Faixa {
+            visible: parent.containsDrag
+            anchors.centerIn: parent
+            titulo: "Solte aqui para importar"
         }
     }
 
     StackView.onActivated: {
-        if (janela && janela.retornandoDeF11)
+        if (ServicosDaTela.retornandoDeF11)
             return
+        if (!lembranca.lida) {
+            const comDestino = filtro !== "" || buscaInicial !== ""
+            lembranca.trouxe = comDestino
+            lembranca.ler()
+            buscas.iniciar()
+            if (!comDestino)
+                filtro = buscas.ultima("compras", ["", "aguardando_autorizacao", "negada", "prontas", "rascunho", "lancada"],
+                                       filtro, f => { tela.filtro = f; tela.buscar() })
+            buscas.mostrar(busca, "compras", filtro, comDestino, "", buscaInicial)
+        } else {
+            compraAoVoltar = selecionada()
+        }
+        lerEspera()
         buscar()
         busca.focarCursor()
+        abrirVista()
     }
 }

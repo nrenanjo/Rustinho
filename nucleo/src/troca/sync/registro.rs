@@ -10,6 +10,34 @@ use crate::dados::gatilhos::{self, Gatilho};
 /// na ordem de lá (a mesma de antes; dev.3.3, passo 3.2).
 pub const TABELAS: &[&str] = &crate::dados::esquema::QUE_VIAJAM;
 
+/// Uma nova publicação na cópia restaurada também conhece a versão de antes
+/// da restauração. Só ligar a alteração de usuário que acabou de ser gerada.
+pub(crate) fn ligar_usuario_restaurado(
+    atual: &Connection,
+    copia: &Connection,
+    usuario: &str,
+    seq: i64,
+    versao: Option<&str>,
+) -> Resultado<()> {
+    let origem = atual
+        .query_row(
+            "SELECT id,ordem,rustinho_historia(id,historia,base) FROM alteracao
+         WHERE tabela='usuario' AND chave=json_array(?1) AND compactada=0 AND (?2 IS NULL OR id=?2)
+         ORDER BY ordem DESC,id DESC LIMIT 1",
+            params![usuario, versao],
+            |l| Ok((l.get::<_, String>(0)?, l.get::<_, i64>(1)?, l.get::<_, Option<String>>(2)?)),
+        )
+        .optional()?;
+    if let Some((base, ordem, historia)) = origem {
+        copia.execute(
+            "UPDATE alteracao SET base=?1,ordem=?2+1,historia=?3
+             WHERE seq>?4 AND tabela='usuario' AND chave=json_array(?5) AND ordem<=?2",
+            params![base, ordem, historia, seq, usuario],
+        )?;
+    }
+    Ok(())
+}
+
 /// Configurações que valem para a loja toda. As outras (nome deste caixa,
 /// senha da rede...) são de cada computador.
 pub const CONFIG_DA_LOJA: &[&str] = &[
@@ -18,6 +46,8 @@ pub const CONFIG_DA_LOJA: &[&str] = &[
     "loja_cnpj",
     "loja_endereco",
     "loja_telefone",
+    "desconto_peca",
+    "desconto_servico",
     "crediario_multa",
     "crediario_juros",
     "crediario_carencia",
@@ -28,10 +58,8 @@ pub const CONFIG_DA_LOJA: &[&str] = &[
     "imprimir_local",
     "estoque_dias_compra",
     "estoque_dias_parado",
-    // "backup_senha" (até a 0.9.1) e "backup_chave" (rascunho da 0.9.11)
-    // ficam na lista para o apagar chegar aos outros caixas.
-    "backup_senha",
-    "backup_chave",
+    // As credenciais de cópia ficam fora da troca e do histórico.
+    // Cada computador confere a própria configuração ao abrir o banco.
     // (T006b, P6: a parte pública da chave do backup de antes, `backup_publica`, saiu: a chave das cópias é a da
     // linha-raiz. A que chegar de um caixa é descartada na chegada.)
     "gerente_livres",
@@ -83,7 +111,7 @@ pub(super) fn expressoes(tabela: &str, todas: &[String], chave: &[String], prefi
 
 pub(super) fn filtro_config(prefixo: &str) -> String {
     format!(
-        " AND ({prefixo}.chave IN ({}) OR {prefixo}.chave LIKE '{PREFIXO_RETIRADO}%' OR {prefixo}.chave LIKE '{PREFIXO_ESTACAO_FISCAL}%')",
+        " AND ({prefixo}.chave IN ({}) OR {prefixo}.chave LIKE '{PREFIXO_RETIRADO}%' OR {prefixo}.chave LIKE '{PREFIXO_ESTACAO_FISCAL}%' OR {prefixo}.chave GLOB '{PREFIXO_PISO_CONFIRMADO}*')",
         CONFIG_DA_LOJA.iter().map(|c| format!("'{c}'")).collect::<Vec<_>>().join(", ")
     )
 }
@@ -91,11 +119,13 @@ pub(super) fn filtro_config(prefixo: &str) -> String {
 /// 016 T081 F4: as linhas de uma tabela que viaja que não viajam. Do rascunho (`trabalho`), só viaja o começado neste
 /// computador ou o que veio pela troca; o de backup de outro computador (DR-6: outro `dispositivo_origem`, sem
 /// `pela_troca`) fica só aqui, marcado, e nem o descarte dele viaja. 016 T036 (R1.28, D6): o trabalho do assistente
-/// de pendências (`pendencias_xml`) nunca viaja. Nas outras tabelas, todas as linhas viajam.
+/// de pendências e a fila de arquivos locais de Compras nunca viajam.
 pub(super) fn filtro_da_linha(tabela: &str, prefixo: &str) -> String {
     if tabela == "trabalho" {
         format!(
-            " AND {prefixo}.tipo <> 'pendencias_xml' AND ({prefixo}.pela_troca <> 0 OR {prefixo}.dispositivo_origem = (SELECT valor FROM config WHERE chave = 'dispositivo_id'))"
+            " AND {prefixo}.tipo <> 'pendencias_xml'
+              AND NOT ({prefixo}.tipo = 'importacao' AND {prefixo}.alvo_id = 'compras')
+              AND ({prefixo}.pela_troca <> 0 OR {prefixo}.dispositivo_origem = (SELECT valor FROM config WHERE chave = 'dispositivo_id'))"
         )
     } else {
         String::new()
@@ -131,7 +161,10 @@ pub fn sem_registrar_dizendo<T>(
 
 /// A configuração é da loja (vai para todos os caixas)?
 pub fn chave_da_loja(chave: &str) -> bool {
-    CONFIG_DA_LOJA.contains(&chave) || chave.starts_with(PREFIXO_RETIRADO) || chave.starts_with(PREFIXO_ESTACAO_FISCAL)
+    CONFIG_DA_LOJA.contains(&chave)
+        || chave.starts_with(PREFIXO_RETIRADO)
+        || chave.starts_with(PREFIXO_ESTACAO_FISCAL)
+        || chave.starts_with(PREFIXO_PISO_CONFIRMADO)
 }
 
 /// Deixa em dia os gatilhos que registram as alterações e os do registro da loja. Roda ao abrir o banco e depois de
@@ -233,6 +266,9 @@ pub fn criar_gatilhos(conn: &Connection) -> Resultado<()> {
              BEGIN DELETE FROM trabalho_motivo WHERE trabalho_id = OLD.id; END"
         );
         certos.push(Gatilho { nome, sql });
+    }
+    if conn.pragma_query_value(None, "user_version", |l| l.get::<_, i64>(0))? >= 55 {
+        certos.extend(gatilhos::dos_orcamentos()?);
     }
     let mudar = gatilhos::a_mudar(conn, &certos)?;
     if mudar.is_empty() {
@@ -450,6 +486,20 @@ pub(super) fn ler_alteracao(l: &rusqlite::Row) -> rusqlite::Result<Alteracao> {
     })
 }
 
+// Um descarte só tem a chave. A compactação mantém a identificação da fila
+// no registro de origem, sem os caminhos dos arquivos. A página, o corte e
+// o último número anunciado precisam usar exatamente o mesmo conjunto.
+pub(super) const PARA_ENVIAR: &str = "CASE
+    WHEN alteracao.tabela <> 'trabalho' THEN 1
+    WHEN json_valid(alteracao.dados) THEN
+        json_extract(alteracao.dados, '$.tipo', '$.alvo_id') IS NOT json_array('importacao','compras')
+    ELSE NOT EXISTS (SELECT 1 FROM alteracao f
+                      WHERE f.tabela='trabalho' AND f.chave=alteracao.chave
+                        AND CASE WHEN json_valid(f.dados) THEN
+                            json_extract(f.dados, '$.tipo', '$.alvo_id') = json_array('importacao','compras')
+                        END)
+    END";
+
 /// Alterações deste banco depois da número `desde`, no máximo `limite`.
 ///
 /// Passo 5.4 (PEND-35): a lista termina no fim de uma operação comercial (as
@@ -461,12 +511,29 @@ pub(super) fn ler_alteracao(l: &rusqlite::Row) -> rusqlite::Result<Alteracao> {
 /// inteira fica para a resposta seguinte. Uma operação sozinha maior que o
 /// `limite` vai em partes, como antes (decisão D54-2).
 pub fn alteracoes_desde(conn: &Connection, desde: i64, limite: i64) -> Resultado<(Vec<Alteracao>, bool)> {
-    let mut c = conn
-        .prepare_cached(&format!("SELECT {COLUNAS_ALTERACAO} FROM alteracao WHERE seq > ?1 ORDER BY seq LIMIT ?2"))?;
+    let mut c = conn.prepare_cached(&format!(
+        "SELECT {COLUNAS_ALTERACAO} FROM alteracao WHERE seq > ?1 AND {PARA_ENVIAR} ORDER BY seq LIMIT ?2"
+    ))?;
     let mut lista: Vec<Alteracao> =
         c.query_map(params![desde, limite + 1], ler_alteracao)?.collect::<Result<_, _>>()?;
     let mut tem_mais = lista.len() as i64 > limite;
     lista.truncate(limite.max(0) as usize);
+    // Um preço avulso inválido de antes da conferência, já substituído, só leva a linhagem.
+    // Uma mudança numerada precisa de todas as partes com os dados.
+    for a in &mut lista {
+        if a.tabela == "produto_preco"
+            && !a.marca.do_grupo()
+            && a.operacao == "gravar"
+            && a.dados.as_deref().is_some_and(|s| super::aplicacao::ler_preco(s).is_none())
+            && versao_atual(conn, &a.tabela, &a.chave)?.is_some_and(|v| {
+                v.id != a.id && v.dados.as_deref().is_none_or(|s| super::aplicacao::ler_preco(s).is_some())
+            })
+        {
+            a.compactada = true;
+            a.dados = None;
+            a.historia = None;
+        }
+    }
     // T088 (OPUS-D-7): também pelo tamanho; o primeiro registro vai sempre.
     let mut soma = 0usize;
     if let Some(corte) = lista.iter().position(|a| {
@@ -490,7 +557,8 @@ pub fn alteracoes_desde(conn: &Connection, desde: i64, limite: i64) -> Resultado
 pub(super) fn sem_operacao_pela_metade(conn: &Connection, lista: &[Alteracao]) -> Resultado<usize> {
     // A última alteração de cada operação da lista, neste log.
     let mut ultima: HashMap<&str, i64> = HashMap::new();
-    let mut c = conn.prepare_cached("SELECT MAX(seq) FROM alteracao WHERE operacao_id = ?1")?;
+    let mut c =
+        conn.prepare_cached(&format!("SELECT MAX(seq) FROM alteracao WHERE operacao_id = ?1 AND {PARA_ENVIAR}"))?;
     for a in lista {
         if let Some(o) = a.operacao_id.as_deref() {
             if !ultima.contains_key(o) {

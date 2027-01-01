@@ -8,7 +8,8 @@ import rustinho
 // 016 T080 (pedido do dono, 09/12): só o ícone, sem texto, junto dos botões
 // da tela. O ícone mostra o estado de agora: pílula escura com o olho
 // (egípcio) riscado = valores ocultos; pílula clara com o olho aberto =
-// valores à mostra. O efeito é o de sempre (clique e F12).
+// valores à mostra. Com o cadeado, só uma parte está à vista. O relógio
+// avisa que a autorização vai vencer. Ambos ficam dentro da pílula.
 // 024 (01 §2.5 e §7.1): 88 × 44, com Tab, Espaço e Enter. As cores são do Tema (Tema.olho): no Dely, as da imagem que o
 // dono enviou; no Cerejeira, as do tema. De dia e de noite, as mesmas.
 Item {
@@ -22,12 +23,15 @@ Item {
     // o que o clique faz.
     readonly property string nomeAcessivel: Tema.oculto ? "Mostrar valores" : "Esconder valores"
     readonly property var cores: Tema.oculto ? Tema.olho.fechado : Tema.olho.aberto
+    readonly property bool avisando: !Tema.oculto && !Tema.protegidos && Tema.avisoOlho
 
-    function trocar() { Tema.oculto = !Tema.oculto }
+    function trocar() { Tema.trocarOlho() }
 
     activeFocusOnTab: true
     Accessible.role: Accessible.Button
     Accessible.name: nomeAcessivel
+    Accessible.description: Tema.olhoParcial ? "Alguns dados continuam cobertos."
+                            : avisando ? "Em instantes, alguns dados voltarão a ficar cobertos." : ""
     Accessible.focusable: true
     Accessible.onPressAction: trocar()
     // Tecla presa vale uma vez só: o valor não fica piscando à vista de quem está no balcão.
@@ -86,7 +90,7 @@ Item {
         id: haloPorProcessador
         anchors.centerIn: parent
         width: 52; height: 39
-        visible: !Tema.oculto && olho.porProcessador
+        visible: !Tema.oculto && !Tema.olhoParcial && olho.porProcessador
         enabled: false
         onVisibleChanged: if (visible) requestPaint()
         onPaint: {
@@ -108,7 +112,7 @@ Item {
     Shape {
         anchors.centerIn: parent
         width: 52; height: 39
-        visible: !Tema.oculto && !olho.porProcessador
+        visible: !Tema.oculto && !Tema.olhoParcial && !olho.porProcessador
         preferredRendererType: Shape.CurveRenderer
         ShapePath {
             strokeWidth: -1
@@ -161,6 +165,17 @@ Item {
         tamanho: 32
         espessura: 2
         cor: Tema.olho.fechado.risco
+    }
+
+    Icone {
+        objectName: "estadoDoOlho"
+        anchors.right: parent.right
+        anchors.rightMargin: 8
+        anchors.verticalCenter: parent.verticalCenter
+        visible: Tema.olhoParcial || olho.avisando
+        nome: Tema.olhoParcial ? "cadeado" : "relogio"
+        tamanho: 20
+        cor: olho.cores.desenho
     }
 
     HoverHandler { id: sobre; cursorShape: Qt.PointingHandCursor }

@@ -51,6 +51,9 @@ TestCase {
             id: pedirGerente
             function paraChamada(comando, dados, erro, sim, nao) {}
         }
+        // Sem o abismo servindo, o avisar() do Main usa o cartão.
+        property bool abismoServe: false
+        QtObject { id: filaDoAbismo; property int total: 0 }
         QtObject {
             id: aviso
             property string ultimo: ""

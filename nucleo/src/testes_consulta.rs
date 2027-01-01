@@ -133,7 +133,10 @@ fn t1_mesma_resposta_que_o_chamar() {
         entrar(&mut s, quem.0, quem.1);
         for rodada in 0..2 {
             for cmd in crate::api::CONSULTAS_FORA_DA_JANELA {
-                for d in pedidos_de_busca() {
+                for mut d in pedidos_de_busca() {
+                    if *cmd == "busca_universal" {
+                        d = json!({"lista":"pecas","busca":d["texto"].as_str().unwrap_or(""),"oculto":true});
+                    }
                     let normal = s.chamar(cmd, &d.to_string());
                     let fora = consultar_texto(&mut s, "t1", cmd, &d);
                     assert_eq!(fora, normal, "{} {cmd} {d}: a consulta fora deu outra resposta", quem.0);
@@ -295,6 +298,40 @@ fn t4_leitura_e_gravacao_juntas() {
     let _ = std::fs::remove_dir_all(&pasta);
 }
 
+/// A grafia fica ocupada até o sinal, inclusive se o dicionário já estava quente.
+/// A leitura seguinte de um código precisa terminar antes de a liberarmos.
+#[test]
+fn busca_nao_espera_o_corretor() {
+    let (_pasta, _db, mut s) = loja("corretor-ocupado", 2);
+    let (iniciou, iniciou_rx) = mpsc::channel();
+    let (soltar, aguardar) = mpsc::channel::<()>();
+    s.consultar(
+        "grafia",
+        "corretor_sugerir",
+        &json!({"texto":"12345","cursor":5,"pesquisa":true}).to_string(),
+        Box::new(move |r| {
+            let _ = iniciou.send(r);
+            let _ = aguardar.recv_timeout(Duration::from_secs(30));
+        }),
+    );
+    let grafia: Value = serde_json::from_str(&iniciou_rx.recv_timeout(Duration::from_secs(30)).unwrap()).unwrap();
+    assert_eq!(grafia["ok"], true, "{grafia}");
+    let (tx, rx) = mpsc::channel();
+    s.consultar(
+        "vender",
+        "produtos_buscar",
+        &json!({"texto":"12345"}).to_string(),
+        Box::new(move |r| {
+            let _ = tx.send(r);
+        }),
+    );
+    let resposta = rx.recv_timeout(Duration::from_secs(5));
+    soltar.send(()).unwrap();
+    let lista: Value = serde_json::from_str(&resposta.expect("a lista ficou esperando o Corretor")).unwrap();
+    assert_eq!(lista["ok"], true, "{lista}");
+    assert!(lista["dados"]["itens"].is_array());
+}
+
 /// Entrar, sair e o usuário desativado: nenhuma resposta pedida numa sessão
 /// chega depois dela (a tarefa esquece o que estava pedido).
 #[test]
@@ -329,11 +366,61 @@ fn sessao_que_muda_esquece_as_consultas_pedidas() {
             let _ = tx3.send(r);
         }),
     );
+    let tx4 = tx.clone();
+    let pedido = s
+        .consultar_impressao(
+            "lista_compra",
+            "",
+            Box::new(move |r| {
+                let _ = tx4.send(r);
+            }),
+        )
+        .unwrap();
+    assert!(s.impressao_vigente(&pedido));
+    ok(&mut s, "caixa_estado", json!({}));
     ok(&mut s, "sair", json!({}));
+    assert!(!s.impressao_vigente(&pedido));
     solta.send(()).unwrap();
     assert!(rx.recv_timeout(Duration::from_millis(800)).is_err(), "nada pedido antes de sair chegou depois");
     drop(s);
     let _ = std::fs::remove_dir_all(&pasta);
+}
+
+#[test]
+fn ser05_extrato_identifica_o_cliente_so_dentro_do_pdf() {
+    let (pasta, _, mut s) = loja("extrato", 0);
+    let mut ficha = ok(&mut s, "pessoa_nova", json!({"papel":"cliente"}));
+    ficha["nome"] = json!("Cliente de teste");
+    let cliente = ok(&mut s, "pessoa_salvar", ficha);
+    let (envia, recebe) = mpsc::channel();
+    s.consultar_impressao("extrato", cliente["id"].as_str().unwrap(), Box::new(move |r| envia.send(r).unwrap()))
+        .unwrap();
+    let resposta: Value = serde_json::from_str(&recebe.recv_timeout(Duration::from_secs(10)).unwrap()).unwrap();
+    assert_eq!(resposta["ok"], true);
+    let dados = &resposta["dados"];
+    assert!(dados["html"].as_str().unwrap().contains("Cliente de teste"));
+    let arquivo = PathBuf::from(dados["caminho"].as_str().unwrap());
+    let nome = arquivo.file_name().unwrap().to_str().unwrap();
+    assert!(nome.starts_with("extrato-") && nome.ends_with(".pdf"));
+    assert!(!nome.contains("clientedeteste"));
+    drop(s);
+    std::fs::remove_dir_all(pasta).unwrap();
+}
+
+#[test]
+fn ser05_mesma_impressao_pelo_leitor_e_pela_consulta_direta() {
+    let (_pasta, _db, mut s) = loja("ser05", 2);
+    for (nome, senha) in [("Ana", "12345678"), ("Bia", "1111")] {
+        entrar(&mut s, nome, senha);
+        for tipo in ["lista_compra", "dre", "caixa", "etiquetas"] {
+            let normal = s.chamar("impressao", &json!({"tipo":tipo, "id":""}).to_string());
+            let (envia, recebe) = mpsc::channel();
+            let pedido = s.consultar_impressao(tipo, "", Box::new(move |r| envia.send(r).unwrap())).unwrap();
+            let retorno = recebe.recv_timeout(Duration::from_secs(10)).unwrap();
+            assert!(s.impressao_vigente(&pedido));
+            assert!(retorno == normal, "resposta diferente para {tipo}");
+        }
+    }
 }
 
 /// T6/T7: restaurar um backup. Enquanto o banco é trocado, a tarefa de
@@ -495,8 +582,384 @@ fn banco_em_memoria_roda_na_hora() {
     assert!(s.leitor_para_teste().is_none());
 }
 
+#[test]
+fn r8_preferencias_com_fila_ocupada_e_fim_antes_de_restaurar_ou_sair() {
+    let _vez = crate::backup::testes::um_por_vez();
+    for restaurar in [false, true] {
+        let (_, db, mut s) = loja(if restaurar { "r8-restaurar" } else { "r8-saida" }, 1);
+        let copia = restaurar.then(|| crate::backup::fazer(&db, false).unwrap());
+        let tela = "busca/TelaPecas";
+        let l = ok(&mut s, "lembranca_ler", json!({"tela":tela}));
+        let edicao = |t: &str| {
+            json!({"tela":tela,"de":l["de"],"geracaoBusca":l["geracaoBusca"],"estado":{"texto":t}}).to_string()
+        };
+        let (pronto, ocupada) = mpsc::channel();
+        let (soltar, parar) = mpsc::channel();
+        let (fim, retornou) = mpsc::channel();
+        assert!(s.guardar_edicao_busca(
+            &edicao("ro"),
+            Box::new(move |ok| {
+                let _ = pronto.send(ok);
+                let _ = parar.recv_timeout(Duration::from_secs(5));
+            })
+        ));
+        assert!(ocupada.recv_timeout(Duration::from_secs(5)).unwrap());
+        assert!(s.guardar_edicao_busca(
+            &edicao("rolam"),
+            Box::new(move |ok| {
+                let _ = fim.send((ok, std::time::Instant::now()));
+            })
+        ));
+        // A fila de buscas está parada entre a primeira e a segunda. Uma preferência
+        // fica em outra linha e deve continuar podendo ser lida e salva.
+        let p = json!({"tela":"TelaPecas","de":l["de"],"estado":{"ordem":"az"}});
+        assert_eq!(ok(&mut s, "lembranca_guardar", p.clone())["guardado"], true);
+        assert_eq!(ok(&mut s, "lembranca_ler", p)["estado"]["ordem"], "az");
+        assert_eq!(retornou.try_recv(), Err(mpsc::TryRecvError::Empty));
+        let liberar = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            soltar.send(()).unwrap();
+        });
+        let limite = if let Some(copia) = copia {
+            ok(&mut s, "backup_restaurar", json!({"arquivo":copia.arquivo,"nuvem":false,"senha":"12345678"}));
+            crate::backup::queda_de_teste::TROCA_EM.with(|t| t.get()).unwrap()
+        } else {
+            ok(&mut s, "sair", json!({}));
+            std::time::Instant::now()
+        };
+        liberar.join().unwrap();
+        let (confirmou, quando) = retornou.try_recv().unwrap();
+        assert!(confirmou && quando <= limite);
+        entrar(&mut s, "Ana", "12345678");
+        assert!(ok(&mut s, "lembranca_ler", json!({"tela":tela}))["estado"].is_null());
+        assert!(!s.guardar_edicao_busca(&edicao("atrasada"), Box::new(|_| {})));
+    }
+}
+
+/// Mesmo quando uma busca não consegue gravar a tempo, Sair encerra a
+/// sessão. A próxima visita não pode receber uma edição da sessão antiga.
+#[test]
+fn r8_sair_com_gravacao_bloqueada_alem_do_prazo_encerra_a_sessao() {
+    let (_, db, mut s) = loja("r8-sair-ocupado", 1);
+    let tela = "busca/TelaPecas";
+    let l = ok(&mut s, "lembranca_ler", json!({"tela":tela}));
+    let p = json!({"tela":tela,"de":l["de"],"geracaoBusca":l["geracaoBusca"],"estado":{"texto":"rolam"}});
+    let trava = rusqlite::Connection::open(db).unwrap();
+    trava.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let (fim, retorno) = mpsc::channel();
+    assert!(s.guardar_edicao_busca(
+        &p.to_string(),
+        Box::new(move |gravou| {
+            // Só a resposta do gravador solta a trava, sem depender da velocidade do computador.
+            trava.execute_batch("ROLLBACK").unwrap();
+            let _ = fim.send(gravou);
+        })
+    ));
+    let saida = chamar(&mut s, "sair", json!({}));
+    assert!(ok(&mut s, "estado", json!({}))["usuario"].is_null(), "a sessão continuou ativa após Sair: {saida}");
+    assert_eq!(saida["ok"], true, "{saida}");
+    assert_eq!(retorno.try_recv(), Ok(false), "não confirmar a edição se o disco não a recebeu");
+    entrar(&mut s, "Ana", "12345678");
+    assert!(ok(&mut s, "lembranca_ler", json!({"tela":tela}))["estado"].is_null());
+    assert!(!s.guardar_edicao_busca(&p.to_string(), Box::new(|_| {})));
+}
+
+/// Uma sequência de teclas não toma a vez de quem já está no balcão.
+/// O primeiro retorno instala o observador na própria linha do gravador.
+#[test]
+fn r8_busca_da_vez_ao_balcao_antes_da_proxima_gravacao() {
+    use crate::dados::vez;
+    let (_, db, mut s) = loja("r8-balcao", 1);
+    let id = peca(&mut s, "Rolamento teste", "Teste");
+    ok(&mut s, "caixa_abrir", json!({"valor":"0"}));
+    let tela = "busca/TelaPecas";
+    let l = ok(&mut s, "lembranca_ler", json!({"tela":tela}));
+    let edicao =
+        |t: &str| json!({"tela":tela,"de":l["de"],"geracaoBusca":l["geracaoBusca"],"estado":{"texto":t}}).to_string();
+    let (pronto, iniciou) = mpsc::channel();
+    let (aviso, ordem) = mpsc::channel();
+    let passou = aviso.clone();
+    assert!(s.guardar_edicao_busca(
+        &edicao("r"),
+        Box::new(move |ok| {
+            vez::no_teste::AO_ESPERAR.with(|g| {
+                *g.borrow_mut() = Some(Box::new(move || {
+                    let _ = passou.send("balcao");
+                }));
+            });
+            let _ = pronto.send(ok);
+        })
+    ));
+    assert!(iniciou.recv_timeout(Duration::from_secs(5)).unwrap());
+    let conn = rusqlite::Connection::open(db).unwrap();
+    let atendendo = vez::no_balcao(&conn).unwrap();
+    let (tx, rx) = mpsc::channel();
+    for t in ["ro", "rol", "rola", "rolam"] {
+        let tx = tx.clone();
+        let aviso = aviso.clone();
+        assert!(s.guardar_edicao_busca(
+            &edicao(t),
+            Box::new(move |ok| {
+                let _ = aviso.send("busca");
+                let _ = tx.send((t, ok));
+            })
+        ));
+    }
+    assert_eq!(ordem.recv_timeout(Duration::from_secs(5)).unwrap(), "balcao");
+    ok(
+        &mut s,
+        "venda_concluir",
+        json!({"itens":[{"produtoId":id,"quantidade":"1"}],
+        "tabela":1,"pagamentos":[{"forma":"dinheiro","valor":"25"}]}),
+    );
+    assert_eq!(rx.try_recv(), Err(mpsc::TryRecvError::Empty));
+    drop(atendendo);
+    for t in ["ro", "rol", "rola", "rolam"] {
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), (t, true));
+    }
+    assert_eq!(ok(&mut s, "lembranca_ler", json!({"tela":tela}))["estado"]["texto"], "rolam");
+}
+
+#[test]
+fn r8_ocupacao_transitoria_conserva_a_primeira_edicao_e_a_ordem() {
+    let (_, db, mut s) = loja("r8-ocupado", 1);
+    let tela = "busca/TelaPecas";
+    let l = ok(&mut s, "lembranca_ler", json!({"tela":tela}));
+    let c = rusqlite::Connection::open(db).unwrap();
+    c.execute_batch(
+        "CREATE TABLE escritas_r8(t TEXT);
+        CREATE TRIGGER r8_inicio AFTER INSERT ON lembranca_tela BEGIN
+            INSERT INTO escritas_r8 SELECT json_extract(NEW.estado_json,'$.texto'); END;
+        CREATE TRIGGER r8_fim AFTER UPDATE ON lembranca_tela BEGIN
+            INSERT INTO escritas_r8 SELECT json_extract(NEW.estado_json,'$.texto'); END;
+        BEGIN IMMEDIATE;",
+    )
+    .unwrap();
+    let (tx, rx) = mpsc::channel();
+    for t in ["ro", "rol", "rola"] {
+        let tx = tx.clone();
+        let p = json!({"tela":tela,"de":l["de"],"geracaoBusca":l["geracaoBusca"],"estado":{"texto":t}});
+        assert!(s.guardar_edicao_busca(
+            &p.to_string(),
+            Box::new(move |ok| {
+                let _ = tx.send((t, ok));
+            })
+        ));
+    }
+    // Mais que os cinco segundos do tempo de espera original do SQLite.
+    let inicio = std::time::Instant::now();
+    let f11 = ok(&mut s, "lembranca_ler", json!({"tela":"busca/TelaOrdens"}));
+    let mesma = ok(&mut s, "lembranca_ler", json!({"tela":tela}));
+    let tempo = inicio.elapsed();
+    // A limpeza da visita aguarda a confirmação. Não pode apagar antes da escrita.
+    let limpar = json!({"tela":tela,"de":l["de"],"geracaoBusca":l["geracaoBusca"],"estado":null});
+    let prematura: Value = serde_json::from_str(&s.chamar("lembranca_guardar", &limpar.to_string())).unwrap();
+    assert_eq!(prematura["ok"], false);
+    eprintln!("R8 leitura de F11 e da busca em trânsito em {tempo:?}");
+    let cedo = rx.recv_timeout(Duration::from_millis(5350).saturating_sub(tempo));
+    c.execute_batch("ROLLBACK").unwrap();
+    assert!(tempo < Duration::from_secs(2), "F11 esperou a fila {tempo:?}");
+    assert_eq!(f11["geracaoBusca"], l["geracaoBusca"]);
+    assert_eq!(mesma["pendente"], true);
+    assert_eq!(mesma["estado"]["texto"], "rola");
+    assert_eq!(ok(&mut s, "estado", json!({}))["geracaoBusca"], l["geracaoBusca"]);
+    assert_eq!(cedo, Err(mpsc::RecvTimeoutError::Timeout));
+    for t in ["ro", "rol", "rola"] {
+        assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), (t, true));
+    }
+    let seq: String = c
+        .query_row("SELECT group_concat(t,',') FROM (SELECT t FROM escritas_r8 ORDER BY rowid)", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(seq, "ro,rol,rola");
+    let terminou = ok(&mut s, "lembranca_ler", json!({"tela":tela}));
+    assert!(terminou.get("pendente").is_none());
+    assert_eq!(terminou["estado"], mesma["estado"]);
+    assert_eq!(ok(&mut s, "lembranca_guardar", limpar)["apagado"], true);
+}
+
+#[test]
+fn r8_edicao_filtrada_nao_apaga_nem_aceita_limpeza_sem_geracao() {
+    let (_, _, mut s) = loja("r8-filtro", 1);
+    let tela = "busca/TelaPecas";
+    let l = ok(&mut s, "lembranca_ler", json!({"tela":tela}));
+    let mut p = json!({"tela":tela,"de":l["de"],"geracaoBusca":l["geracaoBusca"],"estado":{"texto":"vela"}});
+    let (confirmar, confirmada) = mpsc::channel();
+    assert!(s.guardar_edicao_busca(&p.to_string(), Box::new(move |gravou| confirmar.send(gravou).unwrap())));
+    assert!(confirmada.recv_timeout(Duration::from_secs(5)).unwrap());
+    p["estado"] = json!({"senha":"teste"});
+    let aceitou = s.guardar_edicao_busca(&p.to_string(), Box::new(|_| {}));
+    let ler = json!({"tela":tela});
+    assert_eq!(ok(&mut s, "lembranca_ler", ler.clone())["estado"]["texto"], "vela");
+    assert!(!aceitou);
+    let r = ok(&mut s, "lembranca_guardar", json!({"tela":tela,"de":l["de"],"estado":null}));
+    assert_eq!(r["superada"], true);
+    assert_eq!(ok(&mut s, "lembranca_ler", ler.clone())["estado"]["texto"], "vela");
+    p["estado"] = Value::Null;
+    assert_eq!(ok(&mut s, "lembranca_guardar", p)["apagado"], true);
+    assert!(ok(&mut s, "lembranca_ler", ler)["estado"].is_null());
+}
+
+#[test]
+fn r8_grava_cada_tecla_sem_prender_a_lista_ate_o_disco_responder() {
+    let (_, db, mut s) = loja("r8-fila", 2);
+    let tela = "busca/TelaPecas";
+    let antes = ok(&mut s, "lembranca_ler", json!({"tela":tela}));
+    let (livre, recebeu) = mpsc::channel();
+    let (iniciar, iniciou) = mpsc::channel();
+    let (fim, resultados) = mpsc::channel();
+    let arquivo = db.clone();
+    let travar = std::thread::spawn(move || {
+        let c = rusqlite::Connection::open(arquivo).unwrap();
+        c.execute_batch(
+            "CREATE TABLE edicoes_r8(texto TEXT);
+             CREATE TRIGGER r8_um AFTER INSERT ON lembranca_tela BEGIN
+               INSERT INTO edicoes_r8 SELECT json_extract(NEW.estado_json,'$.textos.pecas'); END;
+             CREATE TRIGGER r8_outros AFTER UPDATE ON lembranca_tela BEGIN
+               INSERT INTO edicoes_r8 SELECT json_extract(NEW.estado_json,'$.textos.pecas'); END;
+             BEGIN IMMEDIATE;",
+        )
+        .unwrap();
+        iniciar.send(()).unwrap();
+        let liberou = recebeu.recv_timeout(Duration::from_secs(3)).is_ok();
+        c.execute_batch("ROLLBACK").unwrap();
+        liberou
+    });
+    iniciou.recv().unwrap();
+    let teclas = ["r", "ro", "r", "rol", "rolam"];
+    for (i, t) in teclas.iter().enumerate() {
+        let pedido = json!({"tela":tela,"de":antes["de"],"geracaoBusca":antes["geracaoBusca"],
+                          "estado":{"textos":{"pecas":t},"senha":"nao guardar"}});
+        let tx = fim.clone();
+        assert!(s.guardar_edicao_busca(
+            &pedido.to_string(),
+            Box::new(move |ok| {
+                let _ = tx.send((i, ok));
+            })
+        ));
+    }
+    let resposta = consultar_texto(&mut s, "r8", "produtos_buscar", &json!({"texto":"rolam","limite":20}));
+    assert_eq!(serde_json::from_str::<Value>(&resposta).unwrap()["ok"], true);
+    let preferencia = ok(&mut s, "lembranca_ler", json!({"tela":"TelaPecas"}));
+    assert!(preferencia["estado"].is_null());
+    let precoce = resultados.try_recv();
+    let _ = livre.send(());
+    assert!(travar.join().unwrap(), "a tela esperou o disco para pedir a lista");
+    assert_eq!(precoce, Err(mpsc::TryRecvError::Empty), "confirmou antes de gravar");
+    let depois = ok(&mut s, "lembranca_ler", json!({"tela":tela}));
+    assert_eq!(depois["estado"]["textos"]["pecas"], "rolam");
+    assert!(depois["estado"].get("senha").is_none());
+    for i in 0..teclas.len() {
+        assert_eq!(resultados.recv_timeout(Duration::from_secs(3)).unwrap(), (i, true));
+    }
+    let c = rusqlite::Connection::open(db).unwrap();
+    let gravadas = c
+        .prepare("SELECT texto FROM edicoes_r8 ORDER BY rowid")
+        .unwrap()
+        .query_map([], |l| l.get::<_, String>(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(gravadas, teclas);
+}
+
+#[test]
+fn r8_edicao_nao_sobrevive_a_saida_nem_muda_outras_lembrancas() {
+    let (_, _, mut s) = loja("r8-sair", 1);
+    let tela = "busca/TelaPecas";
+    let antes = ok(&mut s, "lembranca_ler", json!({"tela":tela}));
+    let p = json!({"tela":tela,"de":antes["de"],"geracaoBusca":antes["geracaoBusca"],"estado":{"textos":{"pecas":"rolam"}}});
+    for campo in [
+        json!({"tela":"TelaPecas"}),
+        json!({"de":"outra"}),
+        json!({"acesso":true}),
+        json!({"estado":null}),
+        json!({"limparBuscas":true}),
+        json!({"estadoEsperado":{}}),
+    ] {
+        let mut invalido = p.clone();
+        invalido.as_object_mut().unwrap().extend(campo.as_object().unwrap().clone());
+        assert!(!s.guardar_edicao_busca(&invalido.to_string(), Box::new(|_| {})), "{campo}");
+    }
+    assert!(s.guardar_edicao_busca(&p.to_string(), Box::new(|_| {})));
+    entrar(&mut s, "Ana", "12345678");
+    assert!(!s.guardar_edicao_busca(&p.to_string(), Box::new(|_| {})));
+    assert!(ok(&mut s, "lembranca_ler", json!({"tela":tela}))["estado"].is_null());
+    entrar(&mut s, "Bia", "1111");
+    assert!(!s.guardar_edicao_busca(&p.to_string(), Box::new(|_| {})));
+    assert!(ok(&mut s, "lembranca_ler", json!({"tela":tela}))["estado"].is_null());
+}
+
+/// O processo filho termina sem executar Drop. Com a escrita seguinte
+/// retida pelo próprio teste, só a última edição já confirmada pode voltar.
+#[test]
+fn r8_queda_antes_e_depois_da_confirmacao() {
+    const FILHO: &str = "RUSTINHO_R8_SIMULAR_QUEDA";
+    const TELA: &str = "busca/TelaPecas";
+    if let Some(db) = std::env::var_os(FILHO) {
+        let db = PathBuf::from(db);
+        let mut s = Servico::abrir_para_teste(&db, false).unwrap();
+        entrar(&mut s, "Ana", "12345678");
+        let l = ok(&mut s, "lembranca_ler", json!({"tela":TELA}));
+        let buscar = |t: &str| {
+            json!({"tela":TELA,"de":l["de"],"geracaoBusca":l["geracaoBusca"],
+                                   "estado":{"textos":{"pecas":t}}})
+            .to_string()
+        };
+        let (tx, rx) = mpsc::channel();
+        assert!(s.guardar_edicao_busca(&buscar("rolam"), Box::new(move |r| tx.send(r).unwrap())));
+        assert!(rx.recv_timeout(Duration::from_secs(5)).unwrap());
+        let ocupado = rusqlite::Connection::open(db).unwrap();
+        ocupado.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let (tx, rx) = mpsc::channel();
+        assert!(s.guardar_edicao_busca(&buscar("rolame"), Box::new(move |r| tx.send(r).unwrap())));
+        assert_eq!(rx.recv_timeout(Duration::from_millis(100)), Err(mpsc::RecvTimeoutError::Timeout));
+        std::process::exit(77);
+    }
+    let (_, db, s) = loja("r8-queda", 1);
+    drop(s);
+    let filho = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "testes_consulta::r8_queda_antes_e_depois_da_confirmacao", "--nocapture"])
+        .env(FILHO, &db)
+        .output()
+        .unwrap();
+    assert_eq!(filho.status.code(), Some(77), "{filho:?}");
+    let mut s = Servico::abrir_para_teste(&db, false).unwrap();
+    let ana = id_de(&mut s, "Ana");
+    ok(&mut s, "entrar", json!({"id":ana,"senha":"12345678"}));
+    let estado = ok(&mut s, "lembranca_ler", json!({"tela":TELA}));
+    assert_eq!(estado["estado"]["textos"]["pecas"], "rolam");
+}
+
+#[test]
+fn r8_erro_de_gravacao_nao_confirma_e_a_proxima_tecla_pode_ser_gravada() {
+    let (_, db, mut s) = loja("r8-falha", 1);
+    let tela = "busca/TelaPecas";
+    let l = ok(&mut s, "lembranca_ler", json!({"tela":tela}));
+    let c = rusqlite::Connection::open(db).unwrap();
+    c.execute_batch(
+        "CREATE TRIGGER r8_recusa BEFORE INSERT ON lembranca_tela
+                      WHEN NEW.estado_json LIKE '%falhar%' BEGIN SELECT RAISE(ABORT,'falha de teste'); END;",
+    )
+    .unwrap();
+    for (t, esperado) in [("vel", true), ("falhar", false), ("falhar", false), ("vela", true)] {
+        let (tx, rx) = mpsc::channel();
+        let p = json!({"tela":tela,"de":l["de"],"geracaoBusca":l["geracaoBusca"],"estado":{"textos":{"pecas":t}}});
+        assert!(s.guardar_edicao_busca(&p.to_string(), Box::new(move |r| tx.send(r).unwrap())));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), esperado);
+        let salva: String = c
+            .query_row(
+                "SELECT json_extract(estado_json,'$.textos.pecas') FROM lembranca_tela WHERE tela=?1",
+                [tela],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(salva, if esperado { t } else { "vel" });
+    }
+}
+
 /// T1 na loja grande (as 20.000 peças da 7.5, a mesma do roteiro da digitação
-/// rápida). Só à mão, numa CÓPIA da loja:
+/// rápida). Ao montar a massa pelo teste `montar_lista_continua`, indique
+/// `RUSTINHO_COPIA_PARA_T1=/copia` (pasta nova) além da loja de tela.
 /// `RUSTINHO_LOJA_TESTE=/copia cargo test --release -p rustinho-nucleo --lib -- --ignored t1_loja_grande`.
 /// Confere a mesma resposta do `chamar`, byte a byte, nos textos que a pessoa
 /// digita (a primeira letra sozinha, cada prefixo, o texto inteiro) e mostra

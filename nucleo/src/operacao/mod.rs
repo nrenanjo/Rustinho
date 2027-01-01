@@ -11,5 +11,6 @@ pub mod financeiro;
 pub mod oficina;
 pub mod pagar;
 pub mod painel;
+mod rateio;
 pub mod receber;
 pub mod vendas;

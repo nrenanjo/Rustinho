@@ -33,13 +33,31 @@ fn bloco_do_rotulo(qml: &str) -> &str {
     &qml[inicio..fim]
 }
 
-/// Resolve as cores da Cerejeira noite, inclusive aliases do Tema.qml.
-fn cor(tema_qml: &str, paleta_qml: &str, nome: &str) -> (u8, u8, u8) {
-    let paleta = paleta_qml
+/// A cor de um papel da Cerejeira noite, como está escrita na Paleta019 (`"#RRGGBB"`).
+fn papel_da_noite<'a>(paleta_qml: &'a str, papel: &str) -> &'a str {
+    paleta_qml
         .split_once("\"cerejeira-noite\": {")
         .and_then(|(_, modo)| modo.split_once('}'))
         .expect("modo cerejeira-noite na Paleta019")
-        .0;
+        .0
+        .split(',')
+        .filter_map(|campo| campo.split_once(':'))
+        .find_map(|(k, valor)| (k.trim() == papel).then(|| valor.trim()))
+        .unwrap_or_else(|| panic!("{papel} na Paleta019"))
+}
+
+fn rgb(nome: &str, hex: &str) -> (u8, u8, u8) {
+    let h = hex
+        .strip_prefix("\"#")
+        .and_then(|h| h.strip_suffix('"'))
+        .filter(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+        .unwrap_or_else(|| panic!("{nome} sem cor #RRGGBB: {hex}"));
+    let v = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).unwrap();
+    (v(0), v(2), v(4))
+}
+
+/// Resolve as cores da Cerejeira noite, inclusive aliases do Tema.qml.
+fn cor(tema_qml: &str, paleta_qml: &str, nome: &str) -> (u8, u8, u8) {
     let mut chave = nome;
     let mut visitadas = Vec::new();
     let hex = loop {
@@ -55,21 +73,19 @@ fn cor(tema_qml: &str, paleta_qml: &str, nome: &str) -> (u8, u8, u8) {
             break expr;
         }
         if let Some(papel) = expr.strip_prefix("paleta.").or_else(|| expr.strip_prefix("paletaNoturna.")) {
-            break paleta
-                .split(',')
-                .filter_map(|campo| campo.split_once(':'))
-                .find_map(|(k, valor)| (k.trim() == papel).then(|| valor.trim()))
-                .unwrap_or_else(|| panic!("{papel} na Paleta019"));
+            break papel_da_noite(paleta_qml, papel);
         }
         chave = expr;
     };
-    let h = hex
-        .strip_prefix("\"#")
-        .and_then(|h| h.strip_suffix('"'))
-        .filter(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()))
-        .unwrap_or_else(|| panic!("{nome} sem cor #RRGGBB: {hex}"));
-    let v = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).unwrap();
-    (v(0), v(2), v(4))
+    rgb(nome, hex)
+}
+
+/// O corpo de uma função do Tema.qml, com os espaços normalizados.
+fn funcao_do_tema(tema_qml: &str, nome: &str) -> String {
+    let inicio = tema_qml.find(&format!("    function {nome}(")).unwrap_or_else(|| panic!("{nome} no Tema"));
+    let corpo = &tema_qml[inicio..];
+    let fim = corpo.find("\n    }").unwrap_or_else(|| panic!("o fim de {nome} no Tema"));
+    corpo[..fim].split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn contraste(a: (u8, u8, u8), b: (u8, u8, u8)) -> f64 {
@@ -115,11 +131,21 @@ fn h05_contraste_do_rotulo_nas_superficies_escuras_do_roxo() {
     let paleta = ler("app/base/Paleta019.qml");
     let fundo_roxo = cor(&tema, &paleta, "fundo");
     let faixa_escura = cor(&tema, &paleta, "roxoFaixaEscura");
-    let apagado_claro = cor(&tema, &paleta, "roxoApagadoClaro");
+    // `Tema.apagadoNo`: numa superfície escura, o contorno dos campos da noite, se ele tem contraste de texto ali; se não
+    // tem, a tinta suave da noite.
+    let regra = funcao_do_tema(&tema, "apagadoNo");
+    for parte in ["escura(sup) ? paletaNoturna.contornoCampo :", ">= 4.5 ? cor : tintaSuaveNo(sup)"] {
+        assert!(regra.contains(parte), "a regra do apagadoNo mudou: {regra}");
+    }
+    let suave = funcao_do_tema(&tema, "tintaSuaveNo");
+    assert!(suave.contains("(escura(sup) ? paletaNoturna : paletaDiurna).tintaSuave"), "{suave}");
+    let contorno = rgb("contornoCampo", papel_da_noite(&paleta, "contornoCampo"));
+    let tinta_suave = rgb("tintaSuave", papel_da_noite(&paleta, "tintaSuave"));
     let vermelho_claro = cor(&tema, &paleta, "roxoVermelhoClaro");
     let apagado_fixo = (0x5A, 0x2D, 0x63); // Rótulo fixo do Planeta Roxo anterior.
     for (nome, sup) in [("fundo roxo", fundo_roxo), ("faixa escura", faixa_escura)] {
-        for (qual, c) in [("apagado claro", apagado_claro), ("vermelho claro", vermelho_claro)] {
+        let apagado = if contraste(contorno, sup) >= 4.5 { contorno } else { tinta_suave };
+        for (qual, c) in [("apagado", apagado), ("vermelho claro", vermelho_claro)] {
             let r = contraste(c, sup);
             assert!(r >= 4.5, "{qual} sobre {nome}: {r:.2}:1 (< 4,5)");
         }
@@ -435,7 +461,8 @@ fn sem_parenteses_de_fora(e: &str) -> &str {
 /// A expressão (mascarada) só pode dar texto fixo do programa: uma string,
 /// `qsTr("…")`, uma soma só de textos fixos ou um ternário cujos ramos são
 /// todos assim. Qualquer outra coisa (um campo, uma função, uma soma com um
-/// campo) é dado.
+/// campo) é dado. O `?.` (o campo de algo que pode não existir) e o `??` não
+/// são o `?` do ternário.
 fn so_texto_fixo(e: &str) -> bool {
     let e = sem_parenteses_de_fora(e);
     let literal = |s: &str| {
@@ -466,13 +493,20 @@ fn so_texto_fixo(e: &str) -> bool {
         return true;
     }
     // Ternário: a condição pode ser qualquer coisa; os ramos, só texto fixo.
+    // (`c ?.5 : 1` é ternário: depois de `?.` com um algarismo vem um número.)
+    let do_ternario = |s: &str, k: usize| {
+        let b = s.as_bytes();
+        let dobrado = b.get(k + 1) == Some(&b'?') || k > 0 && b[k - 1] == b'?';
+        let campo = b.get(k + 1) == Some(&b'.') && !b.get(k + 2).is_some_and(u8::is_ascii_digit);
+        !dobrado && !campo
+    };
     let mut nivel = 0;
     let mut pergunta = None;
     for (k, c) in e.char_indices() {
         match c {
             '(' | '[' | '{' => nivel += 1,
             ')' | ']' | '}' => nivel -= 1,
-            '?' if nivel == 0 => {
+            '?' if nivel == 0 && do_ternario(e, k) => {
                 pergunta = Some(k);
                 break;
             }
@@ -486,7 +520,7 @@ fn so_texto_fixo(e: &str) -> bool {
         match c {
             '(' | '[' | '{' => nivel += 1,
             ')' | ']' | '}' => nivel -= 1,
-            '?' if nivel == 0 => aninhados += 1,
+            '?' if nivel == 0 && do_ternario(resto, k) => aninhados += 1,
             ':' if nivel == 0 => {
                 if aninhados == 0 {
                     return so_texto_fixo(&resto[..k]) && so_texto_fixo(&resto[k + 1..]);
@@ -550,17 +584,12 @@ fn h10_componentes_de_texto_em_texto_puro() {
 
 /// Os textos formatados de propósito (`textFormat` diferente de texto puro):
 /// arquivo e um pedaço da expressão do texto. Os dados deles passam por
-/// `Tema.escapar()` (trava `h10_textos_formatados_escapam_os_dados`) ou não
-/// têm dado (o link "Mostrar todos (n)" da seção de backup: texto fixo e uma
-/// contagem). Um texto formatado só com texto fixo não precisa estar aqui.
+/// `Tema.escapar()` (trava `h10_textos_formatados_escapam_os_dados`). Um texto formatado só com texto fixo não precisa estar aqui.
 const FORMATADOS_DE_PROPOSITO: &[(&str, &str)] = &[
     ("app/qml/Notificacao.qml", "raiz.linha()"),
-    ("app/qml/TelaPeca.qml", "Tema.escapar(itemGrade.modelData.variacao"),
     ("app/qml/TelaConfiguracoes.qml", "Tema.escapar(linhaRef.modelData.oQue)"),
     ("app/qml/TelaConfiguracoes.qml", "Tema.escapar(linhaPend.modelData.textoMotivo)"),
     ("app/qml/TelaConfiguracoes.qml", "\"<b>\" + Tema.escapar(modelData.oQue)"),
-    ("app/qml/TelaConfiguracoes.qml", "\"<b>\" + Tema.escapar(modelData.quando)"),
-    ("app/qml/SecaoBackup.qml", "Mostrar todos (\" + lista.length"),
 ];
 
 /// Exceções (lista fechada): arquivo, um pedaço da expressão e o porquê.
@@ -613,7 +642,7 @@ const CONTROLES_COM_ROTULO_PADRAO: &[&str] = &[
 /// `Label` com dado têm `textFormat` (o texto puro, ou um dos formatados de
 /// propósito); os componentes de texto já são puros; um controle do Qt com
 /// dado tem o `contentItem` próprio (o rótulo padrão é AutoText); uma dica
-/// (`ToolTip.text`) com dado só entre as exceções. Texto fixo do programa (uma
+/// (`ToolTip.text`) com dado passa por `Tema.dicaSegura()` ou está entre as exceções. Texto fixo do programa (uma
 /// string, ou um ternário de strings) não precisa: não tem marcação.
 #[test]
 fn h10_textos_de_dado_declaram_o_formato() {
@@ -636,7 +665,10 @@ fn h10_textos_de_dado_declaram_o_formato() {
             if let Some(dica) = obj.prop("ToolTip.text") {
                 if !so_texto_fixo(&String::from_utf8(mascarado(dica)).unwrap()) {
                     vistos += 1;
+                    // `Tema.dicaSegura` devolve o texto pronto para o formato automático do balãozinho.
+                    let protegida = dica.trim().starts_with("Tema.dicaSegura(") && dica.trim().ends_with(')');
                     match EXCECOES.iter().position(|(a, p, _)| *a == arquivo && dica.contains(p)) {
+                        None if protegida => {}
                         Some(i) => excecoes_usadas[i] = true,
                         None => {
                             fora.push(format!("{arquivo}:{}: {} › ToolTip.text com dado: {dica}", obj.linha, obj.tipo))
@@ -818,6 +850,10 @@ fn h10_leitura_dos_qml_da_trava() {
     assert!(fixo(objs[3].prop("text").unwrap()), "ternário de strings é texto fixo");
     assert_eq!(objs[4].prop("id"), Some("msg"));
     assert!(!fixo("\"R$ \" + x") && !fixo("x || \"—\"") && fixo("qsTr(\"Ok\")") && fixo("''"));
+    // O `?.` e o `??` não abrem um ternário, nem na condição nem num ramo.
+    assert!(fixo("a?.b ? \"x\" : \"y\"") && fixo("a?.b === c?.d ? \"x\" : (e ?? f) ? \"y\" : \"z\""));
+    assert!(!fixo("a?.b") && !fixo("x ?? \"—\"") && !fixo("a?.b ?? \"—\"") && !fixo("a?.b ? c?.d : \"y\""));
+    assert!(!fixo("c ? x?.y : \"z\"") && !fixo("c ? \"z\" : x?.y") && !fixo("c ? \"z\" : x ?? \"w\""));
     assert!(fixo("\"Um texto \" + \"comprido\"") && fixo("c ? \"a\" + \"b\" : \"d\"") && !fixo("\"a\" + n + \"b\""));
     // RC4-1: o componente em linha, o Button de dentro de um alias e o
     // contentItem com o IconLabel são lidos como objetos (com o tipo certo).

@@ -287,7 +287,7 @@ def main():
         shutil.copy(os.path.join(RAIZ, "app", "base", "ServicosDaTela.qml"), os.path.join(mod, "ServicosDaTela.qml"))
         shutil.copy(os.path.join(RAIZ, "app", "base", "Paleta019.qml"), os.path.join(mod, "Paleta019.qml"))
         # O runner não embute o qrc da aplicação. Resolva os recursos nas cópias.
-        for nome in ("Tema.qml", "Aviso.qml"):
+        for nome in ("Tema.qml", "Aviso.qml", "Sombra.qml"):
             arq = Path(mod) / nome
             url = (Path(RAIZ) / "app").as_uri() + "/"
             arq.write_text(arq.read_text(encoding="utf-8").replace("qrc:/qt/qml/rustinho/", url), encoding="utf-8")
@@ -307,7 +307,8 @@ def main():
                            capture_output=True, text=True, errors="replace", timeout=180)
         print(r.stdout + r.stderr)
         passou = (r.returncode == 0 and "Totals:" in r.stdout and " 0 failed" in r.stdout
-                  and " 0 skipped" in r.stdout and not faltam)
+                  and " 0 skipped" in r.stdout and not faltam
+                  and not any(erro in r.stdout + r.stderr for erro in ("TypeError:", "ReferenceError:", "Cannot open:")))
         print("RESULTADO:", "T072 A1, A2, A4, M3 e B4 provados (9 casos)" if passou else "REPROVOU")
         return 0 if passou else 1
     finally:

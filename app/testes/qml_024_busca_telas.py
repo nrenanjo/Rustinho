@@ -14,6 +14,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent / "bancada024"))
 import bancada  # noqa: E402
 
+# O que o Financeiro pergunta ao Api enquanto está à vista (ConferirConsulta): nenhum pedido em andamento.
+API = bancada.API.rstrip()[:-1] + """    signal conferirConsultas()
+    function comandoAtivo() { return false }
+}
+"""
 FUNCOES = [("vender", "Vender / Receber"), ("pecas", "Peças"), ("estoque", "Estoque"), ("painel", "Painel")]
 MENU = {"ok": True, "dados": {"todos": [
     {"id": i, "titulo": t, "icone": "carrinho", "disponivel": True, "fixo": False, "podeFixar": True} for i, t in FUNCOES]}}
@@ -33,7 +38,10 @@ TestCase {
     property var w: null
 
     function initTestCase() {
-        Api.respostas = {menu: MENU, avisos_do_dia: AVISOS}
+        // A busca de cada tela (R8, BuscasDaTela): recusada, o programa avisa, e o recado empurra a tela que vai ser medida.
+        Api.respostas = {menu: MENU, avisos_do_dia: AVISOS,
+                         lembranca_ler: () => ({ok: true, dados: {de: "u1", estado: null}}),
+                         lembranca_guardar: d => ({ok: true, dados: d.estado === null ? {guardado: false, apagado: true} : {guardado: true}})}
         const c = Qt.createComponent("rustinho/Main.qml")
         compare(c.status, Component.Ready, c.errorString())
         w = c.createObject(null)
@@ -155,7 +163,8 @@ TestCase {
                             continue
                         for (const t of [0.15, 0.3, 0.5, 0.7, 0.85]) {
                             const a = fora(t).map(Math.floor), b = dentro(t).map(Math.floor)
-                            if (a[0] < 0 || a[1] < 0 || a[0] >= w.width || a[1] >= w.height || b[1] < 0 || b[1] >= w.height)
+                            // Com o abismo aberto, a tela (e a foto dela) é mais baixa que a janela.
+                            if (a[0] < 0 || a[1] < 0 || a[0] >= com.width || a[1] >= com.height || b[1] < 0 || b[1] >= com.height)
                                 continue
                             const r = razao(com.pixel(a[0], a[1]), com.pixel(b[0], b[1])), s = razao(sem.pixel(a[0], a[1]), sem.pixel(b[0], b[1]))
                             if (Math.abs(r - s) > 0.03 && r < 1.2) {
@@ -175,4 +184,4 @@ TestCase {
 
 if __name__ == "__main__":
     raiz = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parents[2]
-    raise SystemExit(bancada.rodar(raiz, CENA, casos=["BuscaTelas024::" + c for c in sys.argv[2:]], tempo=900))
+    raise SystemExit(bancada.rodar(raiz, CENA, api=API, casos=["BuscaTelas024::" + c for c in sys.argv[2:]], tempo=900))

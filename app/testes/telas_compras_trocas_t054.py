@@ -2,21 +2,26 @@
 """T054 a T058 (pedidos do proprietário de 20/11/2026), na tela de verdade.
 
 Compras (T054):
-  C1  com 350 notas de outro CNPJ, a busca continua dentro da janela (a lista
-      "Não importadas" não empurra o resto da tela para fora);
-  C2  rolando a lista com a roda do mouse, a última nota aparece na área da
-      lista, com o Ver e o Descartar na mesma linha;
-  C3  Descartar na última: o título conta uma a menos na hora e a lista não
+  (0.9.20, decisões do dono de 29 e 30/12/2026: a tela só diz quantas são, e
+  "Ver as notas" abre a lista no abismo; a nota tocada toma o lugar da lista no
+  mesmo vão, e fechá-la traz a lista de volta.)
+  C1  com 350 notas de outro CNPJ, a busca continua dentro da janela (elas são
+      uma linha só, e não empurram o resto da tela para fora);
+  C2  "Ver as notas" abre a lista no vão; rolando-a com a roda do mouse, a
+      última nota aparece na área da lista, com o Descartar na mesma linha;
+  C3  Descartar na última: a tela conta uma a menos na hora e a lista não
       volta para o começo (a nota de cima continua à vista);
-  C4  Ver numa nota abre a janelinha daquela nota;
+  C4  o clique numa nota abre a janelinha daquela nota, e só dela;
   C5  com a janelinha aberta, o "Mostrar valores" do canto da tela continua no
       mesmo lugar, um só (não duplicado), e responde ao clique: os números aparecem na janelinha e o
       controle vira "Esconder valores" (016 T080: o nome do ícone); outro clique esconde de novo;
-  C6  "Descartar nota" na janelinha tira a nota da lista na hora;
-  C7  fechada a janelinha, o controle volta ao lugar de sempre e funciona;
+  C6  "Descartar nota" na janelinha tira a nota da lista na hora, e a lista
+      volta no mesmo vão;
+  C7  fechada a lista pela seta, o controle volta ao lugar de sempre e funciona;
   C8  o mesmo em janelas menores (1024 x 600, 800 x 520, 640 x 480 e
       340 x 480, a menor que o programa aceita): a busca à vista, a última
-      nota alcançável e o controle clicável com a janelinha aberta.
+      nota alcançável e o controle clicável com a janelinha aberta; o Esc volta
+      da nota à lista, e da lista à tela.
 
 Trocas e devoluções (T055), com Orçamentos como referência:
   T1  os três botões ficam acima da barra de busca, e a barra ocupa a largura
@@ -31,7 +36,7 @@ Financeiro › A pagar e Cheques (T056):
   F1  A pagar: Em aberto, Pagas e Todas numa linha (com Categorias à direita),
       acima da busca; a busca na largura toda; os cartões, as abas e o Lançar
       conta no lugar (FC1, o mesmo em Cheques, com Em carteira e Todos);
-  F2  trocar o filtro não mexe nos filtros nem na busca (FC2);
+  F2  filtros e busca ficam no lugar. Em Cheques, sobem juntos ao sair o resumo (FC2);
   F3  a busca recebe o texto (FC3);
   F4  em janelas menores, filtros, Categorias e busca dentro da janela, a busca
       embaixo e larga (mais da metade da área), nada escondido (FC4).
@@ -48,7 +53,7 @@ Pendências de identificação XML, a partir de Peças (T058; migrado na T038 da
 016 para o assistente TelaPendenciasXml, a porta única da D22: a janela com as
 pílulas "Trazer cadastros" / "Pendências de identificação (N)" e a pendência
 aberta uma a uma deixaram de existir):
-  P1  a faixa de Peças (abrirPendenciasXml) abre o assistente na triagem, sem
+  P1  a faixa de Peças abre o assistente na triagem, sem
       abrir peça nenhuma;
   P2  as pílulas "Trazer cadastros" e "Pendências de identificação (N)" não
       existem mais; alternar 4 vezes entre a triagem e "Peças novas" muda só a
@@ -69,8 +74,10 @@ Precisa de: Xvfb, xdotool, ImageMagick (import), cargo. Sempre pelo
 rodar_isolado.sh (rede isolada).
 """
 
+import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -103,20 +110,16 @@ def conferir(codigo, nome, certo, detalhe=""):
     print(("✔ " if certo else "✘ ") + f"{codigo} {nome}" + ("" if certo else f" — {detalhe}"), flush=True)
 
 
-def notas(n):
-    """Notas de outro CNPJ como a tela as guarda depois da importação (o mesmo
-    caminho do caso D do telas_navegacao_etapa1.py). Campos curtos: o --props
-    é um argumento só, e o sistema limita o tamanho dele."""
-    return [{
-        "arquivo": f"nota-{i:03d}.xml", "lojaNome": "Loja", "lojaDocumento": "11.444.777/0001-61",
-        "emitenteNome": f"FORNECEDOR {i:03d}", "emitenteDocumento": "12.345.678/0001-95",
-        "destinatarioNome": "OUTRA", "destinatarioDocumento": "11.222.333/0001-81",
-        "numero": str(1000 + i), "serie": "1", "emissao": "08/10/2026", "total": "1,00", "itens": [],
-    } for i in range(1, n + 1)]
+def montar_loja(pasta, notas=0):
+    dados = {"RUSTINHO_LOJA_TESTE": pasta, "RUSTINHO_NOTAS_T054": str(notas)}
+    base._aux_nucleo.executar("lojas_de_teste", "montar_geometria", dados, raiz=base.RAIZ)
 
 
-def montar_loja(pasta):
-    base._aux_nucleo.executar("lojas_de_teste", "montar_geometria", {"RUSTINHO_LOJA_TESTE": pasta}, raiz=base.RAIZ)
+def loja_nova(modelo):
+    """Uma cópia só para esta janela: o que se procura fica guardado por pessoa, e a janela seguinte abriria com ele."""
+    pasta = os.path.join(tempfile.mkdtemp(prefix="rustinho-copia-t054-"), "loja")
+    shutil.copytree(modelo, pasta)
+    return pasta
 
 
 def esperar_janela():
@@ -172,62 +175,102 @@ class Tela:
 
 
 def faixa_visivel(t):
-    """(alto, baixo) da área em que o meio de uma linha de "Não importadas"
-    fica com folga dentro da lista. Com o programa novo, pela geometria da
-    lista (objectName "listaNaoImportadas"); com o de antes, do título (meia altura e o espaço até a
-    lista, 23) até a borda de cima da busca (meia busca, 27, e o espaço, 14),
-    menos o acabamento da faixa (16 nas janelas baixas, 22 nas outras: usa o
-    menor) e 20 de folga (as linhas têm 50 de altura). Uma linha cortada pela
-    borda da lista além disso não conta como à vista (o clique nela pode cair
-    fora da lista)."""
+    """(alto, baixo) da área em que o nome do arquivo de uma nota fica com
+    folga dentro da lista (objectName "listaNaoImportadas"). Uma linha cortada
+    pela borda da lista além disso não conta como à vista (o clique nela pode
+    cair fora da lista)."""
     lista = u.geos(t).get("listaNaoImportadas")
-    if lista:
-        # A lista de verdade (T054-R6 + D-IMG-4): em linhas de 2 andares (fornecedor/nota + arquivo embaixo),
-        # o nome do arquivo da última linha fica ~15 px acima da borda inferior, 100% visível.
-        return lista[1] + 10, lista[1] + lista[3] - 8
-    # O programa de antes (06520fa) não tem a lista: a conta pelas medidas do layout.
-    titulo = achar(t, "Não importad")
-    busca = achar(t, "Fornecedor, número da nota ou peça")
-    if not titulo or not busca:
+    if not lista:
         return None
-    return titulo[0][1] + 23 + 20, busca[0][1] - 27 - 14 - 16 - 20
+    # A lista de verdade (T054-R6 + D-IMG-4): em linhas de 2 andares (fornecedor/nota + arquivo embaixo),
+    # o nome do arquivo da última linha fica ~15 px acima da borda inferior, 100% visível.
+    return lista[1] + 10, lista[1] + lista[3] - 8
+
+
+def abrir_lista(rr):
+    """"Ver as notas". Devolve o que está errado na lista dentro do vão, ou ""."""
+    rr.clicar("Ver as notas")
+    return no_vao(rr)
+
+
+def no_vao(rr):
+    return base.janelinha_no_vao(rr.esperar_vao(lambda t: base.janelinha_no_vao(t) == ""))
+
+
+def na_tela(t):
+    """A tela sem janelinha nenhuma, com o vão fechado."""
+    vao = base.vao_da_tela(t)
+    return not base.geos_de(t, "fundoDaJanelinha") and vao["altura"] == 0 and vao["parado"]
+
+
+def quantas(n):
+    return f"{n} notas são de outro CNPJ."
+
+
+def notas_na_lista(t):
+    # A P85 também mostra arquivos no cartão por trás da lista do abismo.
+    lista = u.geos(t).get("listaNaoImportadas")
+    return [(x, y, tx) for x, y, tx in achar(t, "nota-") if lista and u.dentro(x, y, lista)]
 
 
 def linha_da_nota(t, numero):
-    return achar(t, f"nota-{numero:03d}.xml")
+    return [r for r in notas_na_lista(t) if f"nota-{numero:03d}.xml" in r[2]]
 
 
-def botao_na_linha(t, texto, y):
-    # D-IMG-4: a linha agora mostra fornecedor/nota em destaque acima do arquivo (2 linhas de texto).
-    return [(x, by, tx) for x, by, tx in igual(t, texto) if abs(by - y) <= 26]
+def botao_na_linha(t, texto, linha):
+    # O fornecedor pode ocupar várias linhas. Confira o botão no retângulo da própria nota.
+    return [(x, y, tx) for x, y, tx in igual(t, texto) if linha and u.dentro(x, y, linha)]
+
+
+def botao_inteiro(t, botao, largura, altura):
+    """Conferir a área de clique da ação na linha, inclusive a borda de baixo. Na janela de 340 × 480 a lista do vão tem 72 pontos e
+    a linha, 88: ela rola por dentro, e no fim da lista o botão aparece com no mínimo 32 dos 40 pontos dele."""
+    lista = u.geos(t).get("listaNaoImportadas")
+    if not lista or not botao:
+        return False
+    x, y, w, h = lista
+    bx, by, texto = botao[0]
+    for cx, cy, linha in t:
+        if not linha.startswith("TOQUE:botao|") or abs(cx - bx) > 1 or abs(cy - by) > 1:
+            continue
+        _, _, _, nome, area, ligado = linha.split("|")
+        if nome == texto and ligado == "1":
+            a, b, l, alt = map(float, area.split(","))
+            a_vista = min(b + alt, y + h, altura) - max(b, y, 0)
+            return (l > 0 and alt > 0 and a >= max(x, 0) - 1 and a + l <= min(x + w, largura) + 1
+                    and a_vista >= (alt - 1 if h >= 88 else 32))
+    return False
 
 
 def ir_ao_fim(tela, rr, ultimo, limite=40):
-    """Rola a lista até a nota `ultimo` ficar na área da lista. Devolve os textos."""
+    """Rola a lista com a roda até a nota `ultimo` ficar na área da lista. Devolve os textos."""
     t = rr.textos()
     parada = 0
     anterior = None
     for _ in range(limite):
         area = faixa_visivel(t)
         linha = linha_da_nota(t, ultimo)
-        if area and linha and area[0] < linha[0][1] < area[1]:
+        if area is None or linha and area[0] < linha[0][1] < area[1]:
             return t
-        primeira = [x for x in achar(t, "nota-") if area and area[0] < x[1] < area[1]]
-        if not primeira:
-            return t
-        # A lista não rola (a primeira linha à vista não muda): desiste.
-        parada = parada + 1 if primeira[0][2] == anterior else 0
+        # A lista não rola (nem ela, nem o cartão em volta mudam de lugar): desiste. Na janela pequena o vão mostra uma linha por
+        # vez, e às vezes nenhuma inteira: por isso conta o lugar da rolagem, e não a linha à vista.
+        lugar = (base.rolagem_de(t, "listaNaoImportadas"), area)
+        parada = parada + 1 if lugar == anterior else 0
         if parada >= 3:
             return t
-        anterior = primeira[0][2]
-        # O ponteiro no meio da lista (nunca numa linha cortada pela borda).
-        tela.rolar(primeira[0][0], (area[0] + area[1]) // 2, 25)
+        anterior = lugar
+        x, _, larg, _ = u.geos(t)["listaNaoImportadas"]
+        tela.rolar(int(x + larg / 3), int(area[0] + area[1]) // 2, 25)
         t = rr.textos()
     return t
 
 
-def casos_compras(modelo, fotos, w, h, completo):
-    rr = u.Rustinho(modelo, "TelaCompras", {"naoImportadas": notas(N)}, fotos, f"compras_{w}x{h}")
+def casos_compras(fotos, w, h, completo):
+    # Cada janela recebe a própria fila. Ver relê o XML fictício, e o descarte
+    # exercitado por C3 e C6 não afeta as próximas medidas.
+    pasta = tempfile.mkdtemp(prefix="rustinho-compras-t054-")
+    montar_loja(pasta, N)
+    rr = u.Rustinho(pasta, "TelaCompras", {}, fotos, f"compras_{w}x{h}")
     tela = Tela(rr)
     sufixo = "" if completo else f" ({w} x {h})"
     pre = "C" if completo else f"C8-{w}x{h}-"
@@ -240,53 +283,64 @@ def casos_compras(modelo, fotos, w, h, completo):
         _, _, ww, wh = tela.janela()
         t = rr.textos()
         rr.foto("-0")
-        busca = achar(t, "Fornecedor, número da nota ou peça")
+        busca = igual(t, "Buscar compra ou data de emissão") or igual(t, "Buscar por fornecedor, número da nota, chave, peça ou emissão")
+        area_busca = retangulo(t, busca[0][2]) if busca else None
         conferir(pre + "1", "a busca continua dentro da janela com 350 notas" + sufixo,
-                 busca and 0 < busca[0][1] < wh, f"busca em {busca[:1]}, janela {ww} x {wh}")
+                 area_busca and area_busca[1] >= 0 and area_busca[1] + area_busca[3] <= wh,
+                 f"busca em {area_busca}, janela {ww} x {wh}")
         olho_antes = igual(t, "Mostrar valores")
 
+        errado = abrir_lista(rr)
         t = ir_ao_fim(tela, rr, N)
         rr.foto("-1-fim")
         area = faixa_visivel(t)
         ultima = linha_da_nota(t, N)
         ok = bool(area and ultima and area[0] < ultima[0][1] < area[1] and ultima[0][1] < wh)
-        ver = botao_na_linha(t, "Ver", ultima[0][1]) if ultima else []
-        descartar = botao_na_linha(t, "Descartar", ultima[0][1]) if ultima else []
-        conferir(pre + "2", "a última nota aparece na lista, com Ver e Descartar" + sufixo,
-                 ok and ver and descartar and descartar[0][0] < ww,
-                 f"área {area}, última {ultima[:1]}, Ver {ver[:1]}, Descartar {descartar[:1]}")
+        linha = u.geos(t).get(f"notaDeOutroCnpj{N - 1}")
+        descartar = botao_na_linha(t, "Descartar", linha)
+        conferir(pre + "2", "Ver as notas abre a lista no vão, e a última nota aparece nela, com o Descartar" + sufixo,
+                 errado == "" and ok and linha and u.dentro(*ultima[0][:2], linha) and botao_inteiro(t, descartar, ww, wh),
+                 f"no vão: {errado or 'certa'}, área {area}, última {ultima[:1]}, linha {linha}, Descartar {descartar[:1]}")
 
         if completo and ok and descartar:
             tela.clicar_ponto(descartar[0][0], descartar[0][1])
             time.sleep(0.8)
-            t = rr.textos()
+            t = rr.esperar_vao(lambda x: base.pilula_no_vao(x, "A nota 502 foi descartada.") == "", 3)
             rr.foto("-2-descartou")
+            conta = igual(t, quantas(N - 1)) and not linha_da_nota(t, N)
+            aviso = base.pilula_no_vao(t, "A nota 502 foi descartada.")
+            # O aviso do descarte divide o vão com a lista por uns segundos, e ela encolhe. Quando ele passa, a última de agora
+            # está no fim dela: a lista não voltou ao começo.
+            t = rr.esperar_vao(lambda x: not base.pilulas_do_vao(x), 14)
+            rr.foto("-2-sem-o-aviso")
             area = faixa_visivel(t)
             vizinha = linha_da_nota(t, N - 1)
             conferir("C3", "Descartar: conta uma a menos na hora e a lista fica onde estava",
-                     achar(t, f"Não importadas: {N - 1} notas") and not linha_da_nota(t, N)
+                     conta and aviso == "" and base.janelinha_no_vao(t) == "" and not base.pilulas_do_vao(t)
                      and vizinha and area and area[0] < vizinha[0][1] < area[1],
-                     f"título {achar(t, 'Não importad')[:1]}, vizinha {vizinha[:1]}, área {area}")
+                     f"conta {achar(t, 'de outro CNPJ.')[:1]}, aviso: {aviso or 'certo'}, vizinha {vizinha[:1]}, área {area}")
         elif completo:
             conferir("C3", "Descartar: conta uma a menos na hora e a lista fica onde estava", False,
                      "sem a última nota à vista, não deu para descartar")
 
-        # Ver numa nota à vista (a de cima da que sumiu, ou a primeira à vista).
+        # O clique numa nota à vista (a de cima da que sumiu, ou a última à vista).
         t = rr.textos()
         area = faixa_visivel(t)
-        visiveis = [x for x in achar(t, "nota-") if area and area[0] < x[1] < min(area[1], wh)]
+        visiveis = [x for x in notas_na_lista(t) if area and area[0] < x[1] < min(area[1], wh)]
         alvo = visiveis[-1] if visiveis else None
-        ver = botao_na_linha(t, "Ver", alvo[1]) if alvo else []
-        if ver:
-            tela.clicar_ponto(ver[0][0], ver[0][1])
-            time.sleep(1.2)
+        if alvo:
+            tela.clicar_ponto(alvo[0], alvo[1])
+            rr.esperar_vao(lambda x: achar(x, "CNPJ da nota é diferente") and base.janelinha_no_vao(x) == "")
+        errado = no_vao(rr)
         t = rr.textos()
         rr.foto("-3-ver")
         abriu = achar(t, "CNPJ da nota é diferente")
         nome_alvo = alvo[2].split(" — ")[0] if alvo else "?"
         if completo:
-            conferir("C4", "Ver abre a janelinha daquela nota", abriu and len(achar(t, nome_alvo)) >= 2,
-                     f"alvo {nome_alvo}, janelinha {abriu[:1]}")
+            conferir("C4", "o clique na nota abre a janelinha dela, no lugar da lista",
+                     abriu and errado == "" and [x[2] for x in achar(t, "nota-")] == [nome_alvo]
+                     and achar(t, "O destinatário da nota 501 não é a loja"),
+                     f"alvo {nome_alvo}, janelinha {abriu[:1]}, no vão: {errado or 'certa'}, {achar(t, 'nota-')[:3]}")
 
         # C5: o controle do canto com a janelinha aberta.
         olho = igual(t, "Mostrar valores")
@@ -301,7 +355,7 @@ def casos_compras(modelo, fotos, w, h, completo):
             time.sleep(0.8)
             t2 = rr.textos()
             rr.foto("-4-olho-aberto")
-            clicou = bool(achar(t2, "11.222.333/0001-81") and igual(t2, "Esconder valores")
+            clicou = bool(achar(t2, "11.444.777/0001-61") and igual(t2, "Esconder valores")
                           and achar(t2, "CNPJ da nota é diferente"))
             um_so = um_so and len(igual(t2, "Esconder valores")) + len(igual(t2, "Mostrar valores")) == 1
             esc = igual(t2, "Esconder valores")
@@ -309,7 +363,7 @@ def casos_compras(modelo, fotos, w, h, completo):
                 tela.clicar_ponto(esc[0][0], esc[0][1])
                 time.sleep(0.8)
             t3 = rr.textos()
-            fechou_de_novo = bool(igual(t3, "Mostrar valores") and not achar(t3, "11.222.333/0001-81")
+            fechou_de_novo = bool(igual(t3, "Mostrar valores") and not achar(t3, "11.444.777/0001-61")
                                   and achar(t3, "CNPJ da nota é diferente"))
         else:
             fechou_de_novo = False
@@ -320,24 +374,26 @@ def casos_compras(modelo, fotos, w, h, completo):
                  f"clique mostrou {clicou}, esconder de novo {fechou_de_novo}")
 
         if completo and abriu:
-            antes = achar(rr.textos(), "Não importadas:")
             rr.clicar("Descartar nota")
-            time.sleep(1)
-            t = rr.textos()
+            t = rr.esperar_vao(lambda x: achar(x, "Notas de outro CNPJ") and base.janelinha_no_vao(x) == "")
             rr.foto("-5-descartar-nota")
-            n_antes = int(antes[0][2].split(":")[1].split()[0]) if antes else -1
-            conferir("C6", "Descartar nota na janelinha tira a nota da lista na hora",
-                     not achar(t, "CNPJ da nota é diferente") and achar(t, f"Não importadas: {n_antes - 1} notas")
-                     and not [x for x in achar(t, nome_alvo)],
-                     f"antes {antes[:1]}, depois {achar(t, 'Não importad')[:1]}")
-            t = rr.textos()
+            conferir("C6", "Descartar nota na janelinha tira a nota da lista na hora, e a lista volta no mesmo vão",
+                     not achar(t, "CNPJ da nota é diferente") and igual(t, quantas(N - 2)) and not achar(t, nome_alvo)
+                     and achar(t, "nota-") and base.janelinha_no_vao(t) == "",
+                     f"conta {achar(t, 'de outro CNPJ.')[:1]}, a nota {achar(t, nome_alvo)[:1]}, "
+                     f"no vão: {base.janelinha_no_vao(t) or 'certa'}")
+            # O aviso do descarte ("A nota 501 foi descartada.") está no vão com a lista: passa sozinho antes de a pessoa sair.
+            rr.esperar_vao(lambda x: not base.pilulas_do_vao(x), 14)
+            rr.clicar_seta_de_cima()
+            rr.esperar_vao(na_tela)
+            t = rr.textos_para_clicar()  # logo que o vão fecha, o clique ainda é descartado (N6)
             olho = igual(t, "Mostrar valores")
             if olho:
                 tela.clicar_ponto(olho[0][0], olho[0][1])
                 time.sleep(0.8)
             t2 = rr.textos()
-            conferir("C7", "fechada a janelinha, o controle volta ao lugar e funciona",
-                     olho and olho_antes and abs(olho[0][0] - olho_antes[0][0]) <= 2
+            conferir("C7", "fechada a lista pela seta, o controle volta ao lugar e funciona",
+                     na_tela(t) and olho and olho_antes and abs(olho[0][0] - olho_antes[0][0]) <= 2
                      and abs(olho[0][1] - olho_antes[0][1]) <= 2 and igual(t2, "Esconder valores"),
                      f"olho {olho[:1]} (antes {olho_antes[:1]}), depois do clique {igual(t2, 'Esconder valores')[:1]}")
             esc = igual(t2, "Esconder valores")
@@ -346,13 +402,19 @@ def casos_compras(modelo, fotos, w, h, completo):
                 time.sleep(0.6)
         elif abriu:
             xdo("key", "Escape")
-            time.sleep(0.6)
+            t = rr.esperar_vao(lambda x: achar(x, "Notas de outro CNPJ") and base.janelinha_no_vao(x) == "")
+            voltou = bool(achar(t, "Notas de outro CNPJ") and not achar(t, "CNPJ da nota é diferente"))
+            xdo("key", "Escape")
+            t = rr.esperar_vao(na_tela)
+            conferir(pre + "6", "o Esc volta da nota à lista, e da lista à tela, sem descartar nada" + sufixo,
+                     voltou and na_tela(t) and igual(t, quantas(N)),
+                     f"voltou à lista {voltou}, tela {na_tela(t)}, conta {achar(t, 'de outro CNPJ.')[:1]}")
     finally:
         rr.fechar()
 
 
 def casos_trocas(modelo, fotos, w, h, completo):
-    rr = u.Rustinho(modelo, "TelaTrocas", {}, fotos, f"trocas_{w}x{h}")
+    rr = u.Rustinho(loja_nova(modelo), "TelaTrocas", {}, fotos, f"trocas_{w}x{h}")
     tela = Tela(rr)
     sufixo = "" if completo else f" ({w} x {h})"
     try:
@@ -365,9 +427,9 @@ def casos_trocas(modelo, fotos, w, h, completo):
         t = rr.textos()
         rr.foto("-0")
         botoes = [igual(t, n) for n in ("Devolver", "Vales-troca", "Já devolvidas")]
-        dica = achar(t, "Número da venda (está no comprovante)")
+        dica = dica_de_devolver(t)
         rb = retangulo(t, "Devolver")
-        rd = [r for r in u.rets(t) if simples(r[6]).startswith(simples("Número da venda (está no comprovante)"))]
+        rd = [r for r in u.rets(t) if simples(r[6]).startswith(tuple(map(simples, DICAS_DE_DEVOLVER)))]
         copiar = igual(t, "Copiar a busca")
         todos = all(botoes) and dica
         acima = todos and max(b[0][1] for b in botoes) + 20 < dica[0][1]
@@ -382,13 +444,13 @@ def casos_trocas(modelo, fotos, w, h, completo):
             time.sleep(1)
             t = rr.textos()
             rr.foto("-1-vales")
-            sem_busca = not achar(t, "Número da venda") and not achar(t, "Cliente, número da venda ou peça")
+            sem_busca = not dica_de_devolver(t) and not achar(t, "cliente ou peça")
             lugar_v = [igual(t, n)[0][:2] if igual(t, n) else None for n in ("Devolver", "Vales-troca", "Já devolvidas")]
             rr.clicar("Já devolvidas")
             time.sleep(1)
             t = rr.textos()
             rr.foto("-2-feitas")
-            dica_f = achar(t, "Cliente, número da venda ou peça")
+            dica_f = achar(t, "Buscar por devolução, venda, cliente ou peça")
             lugar_f = [igual(t, n)[0][:2] if igual(t, n) else None for n in ("Devolver", "Vales-troca", "Já devolvidas")]
             conferir("T2", "cada botão com a busca dele, e os botões não mudam de lugar",
                      sem_busca and dica_f and dica_f[0][1] > max(p[1] for p in lugar) + 20
@@ -398,7 +460,7 @@ def casos_trocas(modelo, fotos, w, h, completo):
             rr.clicar("Devolver")
             time.sleep(1)
             t = rr.textos()
-            d = achar(t, "Número da venda (está no comprovante)")
+            d = dica_de_devolver(t)
             if d:
                 tela.clicar_ponto(d[0][0], d[0][1])
                 time.sleep(0.4)
@@ -421,12 +483,34 @@ def casos_trocas(modelo, fotos, w, h, completo):
 def casos_financeiro(modelo, fotos, secao, w, h, completo):
     """T056: A pagar e Cheques com os filtros numa linha própria e a busca embaixo."""
     if secao == "pagar":
-        filtros, dica_txt, nome = ("Em aberto", "Pagas", "Todas"), "Procurar: descrição, fornecedor, nota ou categoria", "F"
+        filtros, dica_txt, nome = ("Em aberto", "Pagas", "Todas"), "Buscar conta, fornecedor, categoria ou número da nota", "F"
     else:
         filtros, dica_txt, nome = ("Em carteira", "Todos"), "Procurar: número, quem assinou, cliente ou banco", "FC"
-    rr = u.Rustinho(modelo, "TelaFinanceiro", {"secao": secao}, fotos, f"fin_{secao}_{w}x{h}")
+    pasta = loja_nova(modelo)
+    rr = u.Rustinho(pasta, "TelaFinanceiro", {"secao": secao}, fotos, f"fin_{secao}_{w}x{h}")
     tela = Tela(rr)
     sufixo = "" if completo else f" ({w} x {h})"
+
+    def medir_filtros(textos):
+        # "Em carteira" também é o título de um cartão. Medir as pílulas.
+        alvos = [linha for linha in textos if linha[2].startswith("RET:") and linha[2].split("|", 3)[2] == "Pilulas"]
+        caixas = [retangulo(alvos, f) for f in filtros]
+        centros = [(r[0] + r[2] / 2, r[1] + r[3] / 2) if r else None for r in caixas]
+        return centros, caixas
+
+    def filtro_escolhido():
+        # Uma lista vazia pode parecer idêntica mesmo quando o clique falhou.
+        banco = os.path.join(pasta, "rustinho.db")
+        c = sqlite3.connect(f"file:{banco}?mode=ro", uri=True)
+        try:
+            consulta = c.execute("""SELECT l.estado_json FROM lembranca_tela l JOIN usuario u ON u.id = l.usuario_id
+                                    WHERE u.nome='Ana' AND l.tela='busca/TelaFinanceiro'""").fetchone()
+            estado = json.loads(consulta[0]) if consulta else {}
+            filtro = estado.get("vistas", {}).get(secao)
+            return filtro, estado.get("textos", {}).get(f"{secao}/{filtro}")
+        finally:
+            c.close()
+
     try:
         esperar_janela()
         time.sleep(0.5)
@@ -436,45 +520,62 @@ def casos_financeiro(modelo, fotos, secao, w, h, completo):
         _, _, ww, wh = tela.janela()
         t = rr.textos()
         rr.foto("-0")
-        fs = [igual(t, f) for f in filtros]
+        fs, caixas = medir_filtros(t)
         rd = [r for r in u.rets(t) if simples(r[6]).startswith(simples(dica_txt[:30]))]
         dica = achar(t, dica_txt[:30])
         copiar = igual(t, "Copiar a busca")
         abas = igual(t, "A pagar") if secao == "pagar" else igual(t, "Cheques")
-        acima = all(fs) and dica and max(f[0][1] for f in fs) + 20 < dica[0][1]
+        acima = all(fs) and dica and max(f[1] for f in fs) + 20 < dica[0][1]
         largura = bool(rd and copiar and rd[0][0] < 150 and copiar[-1][0] > ww - 120)
         extra = True
         detalhe_extra = ""
         if secao == "pagar":
             cat = igual(t, "Categorias")
             lancar = igual(t, "Lançar conta")
-            extra = bool(cat and fs[0] and abs(cat[0][1] - fs[0][0][1]) <= 8 and dica and cat[0][1] < dica[0][1] - 20
+            extra = bool(cat and fs[0] and abs(cat[0][1] - fs[0][1]) <= 8 and dica and cat[0][1] < dica[0][1] - 20
                          and lancar)
             detalhe_extra = f", Categorias {cat[:1]}, Lançar conta {lancar[:1]}"
-        cartoes = achar(t, "Total a pagar") if secao == "pagar" else achar(t, "Em carteira")
         if completo:
+            def cartoes(textos):
+                rotulos = [linha for linha in textos if linha[2].startswith("RET:") and linha[2].split("|", 3)[2] == "Rotulo"]
+                nomes = ("Total a pagar",) if secao == "pagar" else ("Em carteira", "Pode depositar", "Próximos 30 dias", "Devolvidos")
+                return [retangulo(rotulos, n) for n in nomes]
+
             conferir(f"{nome}1", f"{'A pagar' if secao == 'pagar' else 'Cheques'}: os filtros numa linha acima da busca, "
                                  "a busca na largura toda, os cartões e as abas no lugar",
-                     acima and largura and extra and cartoes and abas,
-                     f"filtros {[f[:1] for f in fs]}, dica {rd[:1]}, copiar {copiar[-1:]}, janela {ww}{detalhe_extra}")
-            lugar = [f[0][:2] for f in fs]
-            rr.clicar(filtros[-1])
+                     acima and largura and extra and all(cartoes(t)) and abas,
+                     f"filtros {fs}, dica {rd[:1]}, copiar {copiar[-1:]}, janela {ww}{detalhe_extra}")
+            lugar = fs
+            clicou = rr.clicar(filtros[-1])
             time.sleep(1.2)
             t = rr.textos()
             rr.foto("-1-filtro")
-            lugar2 = [igual(t, f)[0][:2] if igual(t, f) else None for f in filtros]
+            lugar2, _ = medir_filtros(t)
             d2 = achar(t, dica_txt[:30])
-            conferir(f"{nome}2", "trocar o filtro não mexe nos filtros nem na busca",
-                     lugar2 == lugar and d2 and dica and d2[0][:2] == dica[0][:2],
-                     f"filtros {lugar} → {lugar2}, busca {dica[:1]} → {d2[:1]}")
             if d2:
                 tela.clicar_ponto(d2[0][0], d2[0][1])
                 time.sleep(0.4)
                 xdo("type", "--delay", "60", "energia")
-                time.sleep(1.2)
+            # O filtro é guardado junto da busca, depois que há texto.
+            esperado = "todas" if secao == "pagar" else "todos"
+            limite = time.monotonic() + 5
+            escolhido, texto = filtro_escolhido()
+            while clicou and d2 and texto != "energia" and time.monotonic() < limite:
+                time.sleep(0.1)
+                escolhido, texto = filtro_escolhido()
+            # P124: em Todos saem os quatro números (86 px mais 12 de intervalo em 1920×1080).
+            subida = 98 if secao == "cheques" else 0
+            resumo = not any(cartoes(t)) if subida else all(cartoes(t))
+            conferir(f"{nome}2", "filtros e busca só sobem o espaço do resumo que saiu",
+                     clicou and escolhido == esperado and resumo and all(lugar)
+                     and lugar2 == [(x, y - subida) for x, y in lugar]
+                     and d2 and dica and d2[0][:2] == (dica[0][0], dica[0][1] - subida),
+                     f"escolhido {escolhido}, filtros {lugar} → {lugar2}, busca {dica[:1]} → {d2[:1]}")
             t = rr.textos()
             rr.foto("-2-busca")
-            conferir(f"{nome}3", "a busca recebe o texto", achar(t, "energia"), f"{achar(t, 'energia')[:1]}")
+            conferir(f"{nome}3", "a busca recebe e guarda o texto no filtro escolhido",
+                     achar(t, "energia") and texto == "energia" and escolhido == esperado,
+                     f"campo {achar(t, 'energia')[:1]}, guardado {texto!r} em {escolhido}")
         else:
             # BUG-20261120-FN34: na janela mínima (340 x 480), a tela Financeiro rola verticalmente
             # até os filtros, Categorias e a busca ficarem inteiros dentro da janela.
@@ -484,20 +585,19 @@ def casos_financeiro(modelo, fotos, secao, w, h, completo):
                     tela.rolar(ww // 2, wh // 2, 12, para_baixo=True)
                     t = rr.textos()
                     rr.foto("-1-rolado")
-                    fs = [igual(t, f) for f in filtros]
+                    fs, caixas = medir_filtros(t)
                     rd = [r for r in u.rets(t) if simples(r[6]).startswith(simples(dica_txt[:30]))]
                     dica = achar(t, dica_txt[:30])
                     copiar = igual(t, "Copiar a busca")
-                    acima = all(fs) and dica and max(f[0][1] for f in fs) + 20 < dica[0][1]
-            larg_busca = rd[0][2] if rd else 0
-            dentro = all(fs) and all(0 <= r[0] and r[0] + r[2] <= ww + 1 and 0 <= r[1] and r[1] + r[3] <= wh + 1
-                                     for f in filtros for r in [retangulo(t, f)] if r) and copiar and copiar[-1][0] < ww
+                    acima = all(fs) and dica and max(f[1] for f in fs) + 20 < dica[0][1]
+            dentro = all(caixas) and all(0 <= r[0] and r[0] + r[2] <= ww + 1 and 0 <= r[1] and r[1] + r[3] <= wh + 1
+                                          for r in caixas + rd[:1]) and copiar and copiar[-1][0] < ww
             if secao == "pagar":
                 rc = retangulo(t, "Categorias")
                 dentro = dentro and rc and rc[0] + rc[2] <= ww + 1 and 0 <= rc[1] and rc[1] + rc[3] <= wh + 1
             conferir(f"{nome}4-{w}x{h}", "filtros e busca dentro da janela, a busca embaixo e larga" + sufixo,
                      acima and dentro and copiar and rd and copiar[-1][0] - rd[0][0] > 0.5 * (ww - 64),
-                     f"filtros {[f[:1] for f in fs]}, dica {rd[:1]}, copiar {copiar[-1:]}, janela {ww} x {wh}"
+                     f"filtros {fs}, dica {rd[:1]}, copiar {copiar[-1:]}, janela {ww} x {wh}"
                      f"{detalhe_extra}")
     finally:
         rr.fechar()
@@ -505,8 +605,8 @@ def casos_financeiro(modelo, fotos, secao, w, h, completo):
 
 def casos_ordens(modelo, fotos, w, h, completo):
     """T057: Ordens de serviço com os filtros numa linha própria e a busca embaixo."""
-    filtros, dica_txt = ("Abertas", "Prontas", "Entregues", "Todas"), "Placa, cliente, carro ou número da OS"
-    rr = u.Rustinho(modelo, "TelaOrdens", {}, fotos, f"ordens_{w}x{h}")
+    filtros, dica_txt = ("Abertas", "Prontas", "Entregues", "Todas"), "Placa, cliente, carro"
+    rr = u.Rustinho(loja_nova(modelo), "TelaOrdens", {}, fotos, f"ordens_{w}x{h}")
     tela = Tela(rr)
     sufixo = "" if completo else f" ({w} x {h})"
     try:
@@ -602,7 +702,8 @@ def tem_obj(t, nome):
 
 def clicar_obj(rr, nome):
     """Clica no centro do item com esse objectName (as linhas GEO: trazem o centro nas duas primeiras colunas)."""
-    for x, y, tx in rr.textos():
+    # O "Guardado às" move a barra e o programa descarta o clique até o vão parar (N6).
+    for x, y, tx in rr.textos_para_clicar():
         if tx.startswith(f"GEO:{nome}:"):
             Tela(rr).clicar_ponto(int(x), int(y))
             time.sleep(1.0)
@@ -622,6 +723,15 @@ def esperar_pagina(rr, esperada, segundos=15):
         time.sleep(0.5)
 
 
+# A dica da busca de "Devolver": a da janela larga e a da estreita (PDF de 19/12).
+DICAS_DE_DEVOLVER = ("Buscar por número, cliente ou peça", "Venda, cliente ou peça")
+
+
+def dica_de_devolver(t):
+    return [a for a in achar(t, DICAS_DE_DEVOLVER[0]) or achar(t, DICAS_DE_DEVOLVER[1])
+            if simples(a[2]).startswith(tuple(map(simples, DICAS_DE_DEVOLVER)))]
+
+
 def peca_atras(t):
     """Peças abriu uma ficha de peça (o que nenhum caso deste grupo pode fazer). Só o "Código interno": o
     "Nome da peça" também é o título da coluna de Peças novas no assistente (T038, t038j: o P2, o P3, o P6 e o P7
@@ -636,12 +746,13 @@ def pilulas_antigas(t):
 
 def casos_pendencias(modelo, fotos):
     """T058, migrado na T038 da 016: o assistente de pendências aberto pela faixa de Peças (1920 x 1080)."""
-    rr = u.Rustinho(modelo, "TelaPecas", {"abrirPendenciasXml": True}, fotos, "pendencias")
+    rr = u.Rustinho(modelo, "TelaPecas", {}, fotos, "pendencias")
     try:
         esperar_janela()
         time.sleep(0.5)
         rr.redimensionar(1920, 1080)
         rr.entrar("Ana")
+        rr.abrir_assistente_de_pecas()
         t = esperar_pagina(rr, "triagem")
         rr.foto("-0")
         m = modelo_do_assistente(t)
@@ -716,7 +827,7 @@ def casos_pendencias(modelo, fotos):
         rr.foto("-4-esc")
         conferir("P5", "o Esc faz o mesmo que a seta: volta à triagem e, na triagem, fecha o assistente; Peças intacta",
                  volta_esc and pagina(t) is None and pilha(t) == no_assistente - 1 and not peca_atras(t)
-                 and achar(t, "Qualquer código, nome, modelo"),
+                 and achar(t, "Buscar peça por código, descrição"),
                  f"voltou à triagem {volta_esc}, página depois {pagina(t)}, pilha {pilha(t)} (era {no_assistente}), "
                  f"peça atrás {peca_atras(t)}")
     finally:
@@ -728,12 +839,13 @@ def caso_senha_por_cima(modelo, fotos):
     caixa, o assistente abre sem senha (só o descarte é do gerente: p.exigir("pendencia_xml") no lote); o descarte
     pede a senha do gerente por cima do assistente, e o Esc fecha só a senha: o assistente continua em Peças novas,
     com as 2 linhas (nada gravado; a conferência no banco é a T-05 de telas_pendencias_xml_016.py)."""
-    rr = u.Rustinho(modelo, "TelaPecas", {"abrirPendenciasXml": True}, fotos, "pendencias_caixa")
+    rr = u.Rustinho(modelo, "TelaPecas", {}, fotos, "pendencias_caixa")
     try:
         esperar_janela()
         time.sleep(0.5)
         rr.redimensionar(1920, 1080)
         rr.entrar("Bia")
+        rr.abrir_assistente_de_pecas()
         t = esperar_pagina(rr, "triagem")
         abriu_sem_senha = pagina(t) == "triagem" and not achar(t, PEDIDO_SENHA) \
             and not achar(t, "Importar cadastros: autorize o acesso")
@@ -743,13 +855,11 @@ def caso_senha_por_cima(modelo, fotos):
         clicar_obj(rr, "nomeLinha0")
         time.sleep(1.0)
         clicar_obj(rr, "descartarLinha0")
-        time.sleep(0.8)
-        t = rr.textos()
+        t = rr.esperar_vao(lambda tx: base.pilula_com(tx, "Guardado às") is not None, 8)
         aviso = bool(achar(t, "Para descartar 1 item, um gerente precisa confirmar."))
         clicar_obj(rr, "botaoCadastrar")
-        time.sleep(1.5)
-        t = rr.textos()
-        senha = bool(achar(t, PEDIDO_SENHA))
+        t = rr.esperar_vao(lambda tx: achar(tx, PEDIDO_SENHA) and not base.janelinha_no_vao(tx))
+        senha = bool(achar(t, PEDIDO_SENHA)) and not base.janelinha_no_vao(t)
         rr.foto("-0-senha")
         xdo("key", "Escape")
         time.sleep(1.2)
@@ -786,19 +896,19 @@ def main():
             sys.exit(f"Xvfb não abriu na tela {TELA}")
         montar_loja(modelo)
         if "C" in casos:
-            casos_compras(modelo, fotos, 1280, 760, True)
+            casos_compras(fotos, 1280, 760, True)
             for w, h in TAMANHOS_MENORES:
-                casos_compras(modelo, fotos, w, h, False)
+                casos_compras(fotos, w, h, False)
         else:
             if "1" in casos:
-                casos_compras(modelo, fotos, 1280, 760, True)
+                casos_compras(fotos, 1280, 760, True)
             meio = len(TAMANHOS_MENORES) // 2
             if "2" in casos:
                 for w, h in TAMANHOS_MENORES[:meio]:
-                    casos_compras(modelo, fotos, w, h, False)
+                    casos_compras(fotos, w, h, False)
             if "3" in casos:
                 for w, h in TAMANHOS_MENORES[meio:]:
-                    casos_compras(modelo, fotos, w, h, False)
+                    casos_compras(fotos, w, h, False)
         if "T" in casos:
             casos_trocas(modelo, fotos, 1920, 1080, True)
             for w, h in ((1280, 760),) + TAMANHOS_MENORES:
@@ -829,4 +939,5 @@ def main():
     sys.exit(1 if errados or passaram else 0)
 
 
-main()
+if __name__ == "__main__":
+    main()

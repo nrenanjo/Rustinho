@@ -8,8 +8,8 @@ cobrança continua funcionando com o Olho fechado.
 
 A5 (decisão do dono, complemento da 0.9.15): o campo onde se digita o valor
 continua legível (é a entrada da cobrança) e mostra o que se digita, sem
-reexibir os outros valores; com a janela de receber aberta, nem o F12 nem o
-clique no Olho mudam o Olho (fechado continua fechado, aberto continua aberto).
+reexibir os outros valores. A T121 permite usar o F12 e o botão enquanto a
+janela de receber está aberta, sem confirmar nem fechar a cobrança.
 
 Usa a mesma loja de teste e o mesmo jeito de ler a tela de `telas_d09.py`.
 
@@ -125,13 +125,14 @@ def main():
             time.sleep(1.5)
             tudo_certo &= janela_sem_valores("receber › janela de receber: Olho fechado, sem valores", r, "-7")
             tudo_certo &= campo_legivel("receber › janela de receber: o campo do valor continua legível", r, "-7a")
-            # A5: F12 e o clique no Olho com a janela aberta não mudam nada.
+            # T121. O clique fecha o mesmo olho que o F12 abriu.
             xdo("key", "F12")
             time.sleep(1)
-            tudo_certo &= janela_sem_valores("receber › janela aberta: F12 não abre o Olho", r, "-7b")
+            tudo_certo &= olho("receber › janela aberta: F12 revela", r, "-7b", False)
             xdo("mousemove", str(olho_xy[0]), str(olho_xy[1]), "click", "1")
             time.sleep(1)
-            tudo_certo &= janela_sem_valores("receber › janela aberta: o clique no Olho não abre", r, "-7c")
+            tudo_certo &= janela_sem_valores("receber › janela aberta: o clique cobre", r, "-7c")
+            tudo_certo &= recebimentos(pasta) == antes
             # A5: o campo ativo mostra o que se digita, e o resto continua escondido.
             xdo("key", "ctrl+a")
             xdo("type", "--delay", "60", "60,00")
@@ -164,7 +165,10 @@ def main():
             tudo_certo &= olho("receber › janela de receber: Olho aberto, valores aparecem", r, "-10", False)
             xdo("key", "F12")
             time.sleep(1)
-            tudo_certo &= olho("receber › janela aberta: F12 não fecha o Olho", r, "-10b", False)
+            tudo_certo &= janela_sem_valores("receber › janela aberta: F12 fecha", r, "-10b")
+            xdo("key", "F12")
+            time.sleep(1)
+            tudo_certo &= olho("receber › F12 reabre sem receber", r, "-10c", False)
             xdo("key", "Escape")
             time.sleep(1)
             ok = recebimentos(pasta) == antes

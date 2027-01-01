@@ -70,36 +70,8 @@ fn ler_sessao(l: &rusqlite::Row) -> rusqlite::Result<Sessao> {
 
 // ------------------------------------------------------------- caixa da loja toda (016 T076)
 
-/// A chave da loja (viaja para todos os computadores) com o dispositivo do computador da gaveta; vazia = desligada
-/// (cada computador com o seu caixa, como sempre).
-pub const CHAVE_GAVETA: &str = "caixa_loja_gaveta";
-
-/// O dispositivo do computador da gaveta, com a opção ligada.
-pub fn gaveta_da_loja(conn: &Connection) -> Resultado<Option<String>> {
-    Ok(crate::config::ler(conn, CHAVE_GAVETA)?.map(|v| v.trim().to_string()).filter(|v| !v.is_empty()))
-}
-
-/// Com a opção ligada e este computador fora da gaveta: o dispositivo da gaveta.
-fn fora_da_gaveta(conn: &Connection, dispositivo: &str) -> Resultado<Option<String>> {
-    Ok(gaveta_da_loja(conn)?.filter(|g| g != dispositivo))
-}
-
-/// O nome do computador da gaveta, para as mensagens.
-pub fn nome_da_gaveta(conn: &Connection, gaveta: &str) -> Resultado<String> {
-    if crate::config::ler(conn, "dispositivo_id")?.as_deref() == Some(gaveta) {
-        return crate::config::nome_caixa(conn);
-    }
-    let nome: Option<String> = conn
-        .query_row(
-            "SELECT nome FROM sync_par WHERE dispositivo = ?1 AND nome <> ''
-             UNION ALL SELECT caixa_nome FROM caixa_sessao WHERE dispositivo = ?1 AND caixa_nome <> ''
-             LIMIT 1",
-            [gaveta],
-            |l| l.get(0),
-        )
-        .optional()?;
-    Ok(nome.unwrap_or_else(|| "computador da gaveta".into()))
-}
+use crate::config::fora_da_gaveta;
+pub use crate::config::{gaveta_da_loja, nome_da_gaveta, CHAVE_GAVETA};
 
 /// O caixa onde entra o que este computador vende ou recebe: o próprio, se estiver aberto (quem já tinha o caixa
 /// aberto quando a opção foi ligada termina nele); com a opção ligada, o caixa aberto da gaveta.
@@ -154,13 +126,8 @@ fn exigir_a_gaveta(conn: &Connection, dispositivo: &str) -> Resultado<()> {
 /// D-T076-P1: com a opção ligada, dinheiro só entra e sai na gaveta. Fora dela (e sem caixa próprio ainda aberto),
 /// recusa o que tiraria ou poria dinheiro (`o_que`: o que fazer, ex.: "cancele esta venda por lá").
 pub fn exigir_gaveta_para_dinheiro(conn: &Connection, dispositivo: &str, o_que: &str) -> Resultado<()> {
-    if let Some(g) = fora_da_gaveta(conn, dispositivo)? {
-        if sessao_aberta(conn, dispositivo)?.is_none() {
-            return Err(Erro::validacao(format!(
-                "Dinheiro só entra e sai na gaveta, que fica no {}: {o_que}",
-                nome_da_gaveta(conn, &g)?
-            )));
-        }
+    if let Some(nome) = crate::config::outra_gaveta_obrigatoria(conn, dispositivo)? {
+        return Err(Erro::validacao(format!("Dinheiro só entra e sai na gaveta, que fica no {nome}: {o_que}")));
     }
     Ok(())
 }
@@ -282,6 +249,7 @@ pub fn abrir(
 }
 
 /// Sangria (tira dinheiro da gaveta) ou suprimento (põe).
+#[cfg(any(test, feature = "ancoras-de-teste"))]
 pub fn movimentar(
     conn: &Connection,
     dispositivo: &str,
@@ -311,7 +279,7 @@ pub fn movimentar_com_conta(
 /// Como [`movimentar_com_conta`], com a operação que causou o movimento
 /// (`origem` = tipo e id; D-14).
 #[allow(clippy::too_many_arguments)]
-fn movimentar_de(
+pub(crate) fn movimentar_de(
     conn: &Connection,
     dispositivo: &str,
     usuario_id: &str,
@@ -420,6 +388,7 @@ pub struct PorForma {
 #[serde(rename_all = "camelCase")]
 pub struct Movimento {
     pub tipo: String,
+    pub comissao: bool,
     pub valor: String,
     pub motivo: String,
     pub usuario: String,
@@ -563,6 +532,10 @@ fn recebido_depois_na_sessao(conn: &Connection, sessao_id: &str) -> Resultado<(i
 /// fechar (o dinheiro dessas operações fica onde elas foram feitas, veja
 /// [`compensar_caixa_fechado`]).
 pub fn resumo(conn: &Connection, sessao_id: &str) -> Resultado<Resumo> {
+    resumo_de(conn, sessao_id, None)
+}
+
+pub(crate) fn resumo_de(conn: &Connection, sessao_id: &str, apenas: Option<&str>) -> Resultado<Resumo> {
     let sessao = conn
         .query_row(
             "SELECT s.id, s.caixa_nome, s.aberto_em, COALESCE(u.nome, ''), s.valor_inicial, s.fechado_em
@@ -641,12 +614,48 @@ pub fn resumo(conn: &Connection, sessao_id: &str) -> Resultado<Resumo> {
     let dinheiro_recebido: i64 = recebido.iter().find(|s| s.0 == "dinheiro").map(|s| s.1).unwrap_or(0);
     let total_recebido = numeros::somar(recebido.iter().map(|s| s.1)).ok_or_else(numeros::grande_demais)?;
     let mut c = conn.prepare_cached(
-        "SELECT m.tipo, m.valor, m.motivo, COALESCE(u.nome, ''), m.criado_em
-           FROM caixa_movimento m LEFT JOIN usuario u ON u.id = m.usuario_id
-          WHERE m.sessao_id = ?1 ORDER BY m.criado_em",
+        "WITH movimentos AS (
+            SELECT id,tipo,valor,motivo,usuario_id,criado_em,origem_tipo,origem_id,sessao_id
+              FROM caixa_movimento WHERE sessao_id=?1
+            UNION ALL
+            SELECT 'acerto:'||m.id,'sangria',m.valor,'Acerto de entrada repetida',a.usuario_id,a.quando,
+                   m.origem_tipo,m.origem_id,m.sessao_id
+              FROM caixa_movimento m JOIN saida_estorno_repetido a ON a.entrada_id=m.id AND a.pagamento_id=m.origem_id
+             WHERE m.sessao_id=?1 AND m.origem_tipo='pagamento_estornado' AND m.tipo='suprimento'
+            UNION ALL
+            SELECT 'acerto:'||m.id,'suprimento',m.valor,'Estorno da devolução repetida da ordem',
+                   a.conferido_por,a.conferido_em,m.origem_tipo,m.origem_id,m.sessao_id
+              FROM caixa_movimento m JOIN ordem_acerto a ON a.id=m.origem_id
+             WHERE m.sessao_id=?1 AND m.origem_tipo='ordem_acerto' AND m.tipo='sangria' AND a.situacao='estornado'
+        ), classificados AS MATERIALIZED (
+            SELECT m.id,m.tipo,m.valor,m.motivo,COALESCE(u.nome,'') AS usuario,m.criado_em,
+                   COALESCE((
+                     SELECT MAX(CASE WHEN ?2 IS NOT NULL AND f.usuario_id IS NOT ?2 AND
+                              f.usuario_id NOT IN (SELECT anterior FROM usuario_vinculo WHERE principal=?2)
+                              THEN 2 ELSE 1 END)
+                       FROM pagamento p JOIN comissao_fechamento f ON f.conta_pagar_id=p.conta_pagar_id
+                       LEFT JOIN caixa_movimento original ON original.id=p.caixa_movimento_id
+                      WHERE
+                       (p.caixa_movimento_id=m.id OR (m.origem_tipo='pagamento_estornado' AND p.id=m.origem_id)
+                        OR (m.tipo='suprimento' AND m.origem_id IS NULL AND p.sessao_id=m.sessao_id AND p.estornado_em IS NOT NULL
+                            AND m.valor=p.valor+p.juros-p.desconto-p.credito AND m.usuario_id=p.estornado_por
+                            AND (m.motivo='Estorno do pagamento: ' || substr(original.motivo,length('Pagamento: ')+1)
+                              OR (m.motivo LIKE 'Estorno do pagamento: %' AND date(m.criado_em)=date(p.estornado_em)))))
+                    ),0) AS classe
+            FROM movimentos m LEFT JOIN usuario u ON u.id=m.usuario_id
+        ), mov AS (
+            SELECT *, classe=2 AS ocultar FROM classificados)
+         SELECT tipo,SUM(valor),CASE WHEN ocultar THEN 'Comissões do dia' ELSE motivo END,
+                CASE WHEN ocultar THEN '' ELSE usuario END,
+                CASE WHEN ocultar THEN date(criado_em,'localtime') ELSE criado_em END AS instante, classe<>0
+           FROM mov GROUP BY ocultar,tipo,CASE WHEN ocultar THEN date(criado_em,'localtime') ELSE id END
+           ORDER BY instante",
     )?;
-    let movs: Vec<(String, i64, String, String, String)> = c
-        .query_map([sessao_id], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?, l.get(4)?)))?
+    type LinhaMovimento = (String, i64, String, String, String, bool);
+    let movs: Vec<LinhaMovimento> = c
+        .query_map(params![sessao_id, apenas], |l| {
+            Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?, l.get(4)?, l.get(5)?))
+        })?
         .collect::<Result<_, _>>()?;
     let sangrias =
         numeros::somar(movs.iter().filter(|m| m.0 == "sangria").map(|m| m.1)).ok_or_else(numeros::grande_demais)?;
@@ -685,6 +694,7 @@ pub fn resumo(conn: &Connection, sessao_id: &str) -> Resultado<Resumo> {
             .into_iter()
             .map(|m| Movimento {
                 tipo: m.0,
+                comissao: m.5,
                 valor: numeros::escrever_dinheiro(m.1),
                 motivo: m.2,
                 usuario: m.3,
@@ -791,7 +801,10 @@ pub fn fechar(
     let r = resumo(conn, &sessao.id)?;
     let observacoes = observacoes.trim().chars().take(500).collect::<String>();
     conn.execute(
-        "UPDATE caixa_sessao SET fechado_em = ?2, fechado_por = ?3, contado = ?4, esperado = ?5, observacoes = ?6 WHERE id = ?1",
+        "UPDATE caixa_sessao SET fechado_em = ?2, fechado_por = ?3, contado = ?4, esperado = ?5, observacoes = ?6,
+             repasses_desfeitos_em_aberto = (SELECT json_group_array(id) FROM repasse_desfeito
+                                              WHERE aguarda_fechamento=?1)
+           WHERE id = ?1",
         params![sessao.id, tempo::agora(), usuario_id, contado, r.esperado_dinheiro, observacoes],
     )?;
     // D-T076-P3: guarda as vendas que já estavam aqui (e a marca de que fechou aqui, `venda_id` vazio): a que chegar
@@ -992,6 +1005,70 @@ pub fn historico(conn: &Connection, dispositivo: &str, limite: i64) -> Resultado
     Ok(linhas.collect::<Result<_, _>>()?)
 }
 
+/// Só a tela de Caixa pede o histórico inteiro. Os demais consumidores de caixa_estado
+/// continuam lendo apenas as sessões recentes.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Fechamento {
+    #[serde(flatten)]
+    sessao: Sessao,
+    fechado_por: String,
+    contado: String,
+    esperado: String,
+    diferenca: String,
+    diferenca_centavos: Option<i64>,
+    observacoes: String,
+}
+
+fn fechamentos(conn: &Connection, dispositivo: &str) -> Resultado<Vec<Fechamento>> {
+    let mut c = conn.prepare(
+        "SELECT s.id, s.caixa_nome, s.aberto_em, COALESCE(u.nome, ''), s.valor_inicial, s.fechado_em,
+                COALESCE(f.nome, ''), s.contado, s.esperado, COALESCE(s.observacoes, '')
+           FROM caixa_sessao s LEFT JOIN usuario u ON u.id = s.aberto_por
+           LEFT JOIN usuario f ON f.id = s.fechado_por
+          WHERE s.dispositivo = ?1 AND s.fechado_em IS NOT NULL ORDER BY s.aberto_em DESC, s.id",
+    )?;
+    let mut lista = Vec::new();
+    let mut linhas = c.query([dispositivo])?;
+    while let Some(l) = linhas.next()? {
+        let contado: Option<i64> = l.get(7)?;
+        let esperado: Option<i64> = l.get(8)?;
+        // Sem o esperado gravado, não atribuir uma diferença ao caixa antigo.
+        let diferenca = match (contado, esperado) {
+            (Some(a), Some(b)) => Some(a.checked_sub(b).ok_or_else(numeros::grande_demais)?),
+            _ => None,
+        };
+        lista.push(Fechamento {
+            sessao: ler_sessao(l)?,
+            fechado_por: l.get(6)?,
+            contado: contado.map(numeros::escrever_dinheiro).unwrap_or_default(),
+            esperado: esperado.map(numeros::escrever_dinheiro).unwrap_or_default(),
+            diferenca: diferenca.map(numeros::escrever_dinheiro).unwrap_or_default(),
+            diferenca_centavos: diferenca,
+            observacoes: l.get(9)?,
+        });
+    }
+    Ok(lista)
+}
+
+#[test]
+fn historico_usa_so_a_conferencia_gravada_na_gaveta() {
+    let b = crate::banco::Banco::em_memoria().unwrap();
+    let (c, d) = (&b.conn, &b.dispositivo);
+    let u = crate::usuarios::criar(c, d, "Ana", "1234", true).unwrap().id;
+    abrir(c, d, &u, "Balcão", "40").unwrap();
+    fechar(c, d, &u, "35", "Conferido").unwrap();
+    abrir(c, d, &u, "Balcão", "50").unwrap();
+    assert!(fechamentos(c, "outra").unwrap().is_empty());
+    let h = fechamentos(c, d).unwrap();
+    assert_eq!(h.len(), 1);
+    assert_eq!(h[0].fechado_por, "Ana");
+    assert_eq!(h[0].esperado, "40,00");
+    assert_eq!(h[0].contado, "35,00");
+    assert_eq!(h[0].diferenca_centavos, Some(-500));
+    assert_eq!(h[0].observacoes, "Conferido");
+}
+
 // ------------------------------------------------------------- comandos das telas
 
 pub use comandos::COMANDOS;
@@ -1003,7 +1080,7 @@ mod comandos {
     use serde_json::{json, Value};
 
     use crate::despacho::{ler, marcar_feita, Classe, Comando, Id, Pedido};
-    use crate::erro::Resultado;
+    use crate::erro::{Erro, Resultado};
     use crate::{caixa, config};
 
     pub const COMANDOS: &[Comando] = &[
@@ -1018,19 +1095,24 @@ mod comandos {
         Comando { nome: "caixa_loja_salvar", classe: Classe::Gerente("caixa_loja"), funcao: caixa_loja_salvar },
     ];
 
-    fn caixa_estado(p: &mut Pedido, _dados: Value) -> Resultado<Value> {
+    fn caixa_estado(p: &mut Pedido, dados: Value) -> Resultado<Value> {
+        let apenas = (!p.pode_ler("caixa_comissoes")?).then_some(p.usuario_id);
         let s = caixa::sessao_aberta(p.conn, p.disp)?;
         let resumo = match &s {
-            Some(s) => Some(caixa::resumo(p.conn, &s.id)?),
+            Some(s) => Some(caixa::resumo_de(p.conn, &s.id, apenas)?),
             None => None,
         };
         // 016 T076: com o caixa da loja toda, fora da gaveta, a tela mostra o caixa da loja (aberto ou não) e o
         // histórico dele.
         let gaveta = caixa::gaveta_da_loja(p.conn)?;
         let sou_gaveta = gaveta.as_deref() == Some(p.disp);
-        let (da_loja, historico) = match gaveta.as_deref().filter(|_| !sou_gaveta) {
-            Some(g) => (caixa::sessao_aberta(p.conn, g)?, caixa::historico(p.conn, g, 30)?),
-            None => (None, caixa::historico(p.conn, p.disp, 30)?),
+        let outra = gaveta.as_deref().filter(|_| !sou_gaveta);
+        let da_loja = outra.map(|g| caixa::sessao_aberta(p.conn, g)).transpose()?.flatten();
+        let local = outra.unwrap_or(p.disp);
+        let historico = if dados["historicoCompleto"] == true {
+            json!(caixa::fechamentos(p.conn, local)?)
+        } else {
+            json!(caixa::historico(p.conn, local, 30)?)
         };
         let gaveta_json = match &gaveta {
             Some(g) => json!({ "dispositivo": g, "nome": caixa::nome_da_gaveta(p.conn, g)? }),
@@ -1065,9 +1147,10 @@ mod comandos {
     }
 
     fn caixa_abrir(p: &mut Pedido, dados: Value) -> Resultado<Value> {
-        let d: Valor = ler(dados)?;
         let nome = config::nome_caixa(p.conn)?;
         let tx = p.conn.transaction()?;
+        crate::recuperacao::confirmar_janelinha(&tx, p.disp, p.usuario_id, "caixa_abrir", &dados)?;
+        let d: Valor = ler(dados)?;
         caixa::abrir(&tx, p.disp, p.usuario_id, &nome, &d.valor)?;
         let resposta = Value::Null;
         marcar_feita(&tx, p.operacao.as_ref(), &resposta)?;
@@ -1076,8 +1159,9 @@ mod comandos {
     }
 
     fn caixa_movimentar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
-        let d: Valor = ler(dados)?;
         let tx = p.conn.transaction()?;
+        crate::recuperacao::confirmar_janelinha(&tx, p.disp, p.usuario_id, "caixa_movimentar", &dados)?;
+        let d: Valor = ler(dados)?;
         caixa::movimentar_com_conta(&tx, p.disp, p.usuario_id, &d.tipo, &d.valor, &d.motivo, Some(&d.conta))?;
         let resposta = Value::Null;
         marcar_feita(&tx, p.operacao.as_ref(), &resposta)?;
@@ -1087,9 +1171,18 @@ mod comandos {
 
     fn caixa_fechar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
         let d: Valor = ler(dados)?;
+        let apenas = (!p.pode_ler("caixa_comissoes")?).then_some(p.usuario_id);
         let tx = p.conn.transaction()?;
         let id = caixa::fechar(&tx, p.disp, p.usuario_id, &d.valor, &d.motivo)?;
-        let resposta = json!(caixa::resumo(&tx, &id)?);
+        // Uma venda pode chegar durante a confirmação. Até o commit, a recusa desfaz todo o fechamento.
+        let resumo = caixa::resumo_de(&tx, &id, apenas)?;
+        if d.sessao_conferida.is_some_and(|s| s != id) {
+            return Err(Erro::campo("sessaoConferida", "O caixa mudou. Reabra a tela e confira a contagem."));
+        }
+        if d.esperado_conferido.is_some_and(|v| v != resumo.esperado) {
+            return Err(Erro::campo("esperadoConferido", "O valor esperado mudou. Confira a gaveta antes de fechar."));
+        }
+        let resposta = json!(resumo);
         marcar_feita(&tx, p.operacao.as_ref(), &resposta)?;
         tx.commit()?;
         Ok(resposta)
@@ -1103,7 +1196,8 @@ mod comandos {
 
     fn caixa_resumo(p: &mut Pedido, dados: Value) -> Resultado<Value> {
         let d: Id = ler(dados)?;
-        Ok(json!(caixa::resumo(p.conn, &d.id)?))
+        let apenas = (!p.pode_ler("caixa_comissoes")?).then_some(p.usuario_id);
+        Ok(json!(caixa::resumo_de(p.conn, &d.id, apenas)?))
     }
 
     // O vale-troca aparece à parte no Receber (só quando há vale).
@@ -1116,11 +1210,13 @@ mod comandos {
     }
 
     #[derive(Deserialize, Default)]
-    #[serde(default)]
+    #[serde(default, rename_all = "camelCase")]
     struct Valor {
         tipo: String,
         valor: String,
         motivo: String,
         conta: String,
+        sessao_conferida: Option<String>,
+        esperado_conferido: Option<String>,
     }
 }

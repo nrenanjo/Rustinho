@@ -10,7 +10,8 @@ que não existe (`CUPS_SERVER`), então nada sai em impressora nenhuma.
 Confere, na tela de Estoque (botão "Imprimir lista"):
 
   I1 com a impressão direta ligada e a impressora ausente, a tela avisa que
-     não imprimiu e que abriu o PDF ("Não imprimiu na impressora; abri o PDF.");
+     não imprimiu e que abriu o PDF ("Não imprimiu na impressora; abri o PDF."), numa pílula do vão que parte a tela
+     (0.9.20; dono, 29 e 30/12/2026), inteira, e o toque nela a dispensa;
   I2 o PDF foi criado (o caminho que a ponte devolve existe);
   I3 com a impressão direta desligada, o PDF é o esperado: nenhum aviso de
      que não imprimiu;
@@ -45,6 +46,37 @@ PEDIDOS_ABRIR = os.path.join(XDG_FALSO, "pedidos.txt")
 with open(os.path.join(XDG_FALSO, "xdg-open"), "w", encoding="utf-8") as _f:
     _f.write('#!/bin/sh\nprintf "%s\\n" "$*" >> "' + PEDIDOS_ABRIR + '"\nexit 0\n')
 os.chmod(os.path.join(XDG_FALSO, "xdg-open"), 0o755)
+# SER-05. O roteiro solta o pedido depois da resposta da janela.
+# Se travar, a impressora simulada sai sozinha e a conferência reprova.
+with open(os.path.join(XDG_FALSO, "lp"), "w", encoding="utf-8") as _f:
+    _f.write("""#!/bin/sh
+cd "$(dirname "$0")" || exit 1
+cat > recebeu.pdf
+head -c 5 recebeu.pdf | grep -q '^%PDF-' || exit 1
+if [ -e sucesso ]; then
+    : > entregue
+    exit 0
+fi
+if [ -e reentrada ]; then
+    : > esperando
+    i=0
+    while [ ! -e voltou ] && [ "$i" -lt 260 ]; do
+        sleep 0.05
+        i=$((i+1))
+    done
+    : > acabou
+    exit 1
+fi
+: > iniciou
+i=0
+while [ ! -e liberou ] && [ "$i" -lt 85 ]; do
+    sleep 0.05
+    i=$((i+1))
+done
+: > terminou
+exit 1
+""")
+os.chmod(os.path.join(XDG_FALSO, "lp"), 0o755)
 os.environ["PATH"] = XDG_FALSO + os.pathsep + os.environ.get("PATH", "")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import telas_unidades as u  # noqa: E402
@@ -93,6 +125,8 @@ def main():
 
     def conferir(codigo, nome, certo, detalhe=""):
         resultados[codigo] = (bool(certo), nome, detalhe)
+        if not certo:
+            print(f"Falhou {codigo} {nome}", flush=True)
 
     try:
         if xvfb.poll() is not None:
@@ -115,8 +149,17 @@ def main():
             time.sleep(2.0)
             if not rr.clicar("Imprimir lista"):
                 raise RuntimeError("não achei o botão Imprimir lista")
+            fila = Path(XDG_FALSO)
+            fim = time.monotonic() + 6
+            while not (fila / "iniciou").exists() and time.monotonic() < fim:
+                time.sleep(0.05)
+            durante = rr.textos()
+            conferir("I5", "a janela respondeu enquanto a impressora esperava",
+                     durante and (fila / "iniciou").exists() and not (fila / "terminou").exists()
+                     and not pedidos_pdf())
+            (fila / "liberou").touch()
             time.sleep(1.5)
-            t = rr.textos()
+            t = rr.esperar_vao(lambda tx: u.base.pilula_com(tx, AVISO) is not None)
             rr.foto("-1-direto-sem-impressora")
             avisos = [tx for _, _, tx in t if "imprimiu" in tx.lower() or "impressora" in tx.lower()]
             novos = pdfs(pasta) - antes
@@ -124,16 +167,16 @@ def main():
             info.append(f"PDFs novos: {sorted(os.path.basename(p) for p in novos)}")
             pedidos = pedidos_pdf()
             info.append(f"pedidos de abrir (xdg-open falso): {[os.path.basename(x) for x in pedidos]}")
+            pilula = u.base.pilula_com(t, AVISO)
             conferir("I1", "impressão direta ligada e sem impressora: a tela avisa que não imprimiu e abriu o PDF",
-                     AVISO in [tx for _, _, tx in t], f"textos {avisos}")
+                     pilula is not None and pilula["frase"] == AVISO and not pilula["cortada"]
+                     and u.base.dentro_do_vao(pilula["ret"], u.base.vao_da_tela(t)), f"textos {avisos}; pílula {pilula}")
             conferir("I2", "o PDF foi criado", len(novos) == 1 and pedidos == [Path(x).as_uri() for x in novos], f"{novos} {pedidos}")
 
             # T051: o erro permanece até o toque. A segunda impressão
             # começa sem o aviso da primeira e com a tela já assentada.
-            cartao = u.geos(t).get("cartaoDoAviso")
-            if not cartao:
-                raise RuntimeError("não achei o cartão do erro de impressão")
-            rr.clicar_em(cartao)
+            if not rr.clicar_na_pilula(AVISO, "frase"):
+                raise RuntimeError("não achei a pílula do erro de impressão")
 
             fim = time.monotonic() + 8
             while time.monotonic() < fim:
@@ -160,6 +203,39 @@ def main():
                      not avisos2 and len(atualizados) == 1
                      and pedidos_pdf() == pedidos + [Path(x).as_uri() for x in atualizados],
                      f"textos {avisos2}; PDFs gravados {atualizados}")
+            conferir("I6", "cada impressão tem seu próprio arquivo",
+                     len(atualizados) == 1 and atualizados[0] not in antes)
+            direto(pasta, True)
+            (fila / "reentrada").touch()
+            if not rr.clicar("Imprimir lista"):
+                raise RuntimeError("não achei a impressão antes da troca de sessão")
+            fim = time.monotonic() + 5
+            while not (fila / "esperando").exists() and time.monotonic() < fim:
+                time.sleep(0.05)
+            base.xdo("key", "Escape")
+            time.sleep(0.9)
+            if not rr.clicar("Usuários"):
+                raise RuntimeError("não achei Usuários no Início")
+            time.sleep(0.9)
+            if not rr.clicar("Sair"):
+                raise RuntimeError("não achei Sair em Usuários")
+            rr.entrar("Ana")
+            voltou = any(tx == "Imprimir lista" for _, _, tx in rr.textos())
+            livre = (fila / "esperando").exists() and not (fila / "acabou").exists()
+            (fila / "voltou").touch()
+            time.sleep(1)
+            esperados = pedidos + [Path(x).as_uri() for x in atualizados]
+            conferir("I7", "sair e entrar com a mesma pessoa invalida o retorno pendente",
+                     voltou and livre and (fila / "acabou").exists() and pedidos_pdf() == esperados
+                     and set(pdfs(pasta)) == set(antes).union(atualizados)
+                     and all(tx != AVISO for _, _, tx in rr.textos()))
+            (fila / "sucesso").touch()
+            if not rr.clicar("Imprimir lista"):
+                raise RuntimeError("não achei a impressão na nova sessão")
+            time.sleep(1)
+            conferir("I8", "a impressora aceitou o novo pedido sem abrir o PDF",
+                     (fila / "entregue").exists() and pedidos_pdf() == esperados
+                     and any(tx == "Enviado para a impressora." for _, _, tx in rr.textos()))
         finally:
             rr.fechar()
         if pedidos_pdf() != pedidos + [Path(x).as_uri() for x in atualizados]:
@@ -167,6 +243,32 @@ def main():
         with open(rr.saida, errors="replace") as f:
             erros = [ln.strip() for ln in f if re.search(r"TypeError|ReferenceError", ln)]
         conferir("I4", "nenhum TypeError/ReferenceError no registro", not erros, f"{erros[:3]}")
+        rr = u.Rustinho(pasta, "TelaCaixa", {}, fotos, "fechar_imprimir")
+        try:
+            rr.entrar("Ana")
+            time.sleep(1)
+            if not rr.clicar("Fechar caixa"):
+                raise RuntimeError("faltou Fechar caixa")
+            time.sleep(0.8)
+            base.xdo("type", "123")
+            if not rr.clicar("Fechar e imprimir"):
+                raise RuntimeError("faltou Fechar e imprimir")
+            time.sleep(0.8)
+            botoes = [(x, y) for x, y, tx in rr.textos() if tx == "Fechar o caixa"]
+            if not botoes:
+                raise RuntimeError("faltou confirmação do fechamento")
+            x, y = rr.ponto(*max(botoes, key=lambda p: p[1]))
+            base.xdo("mousemove", str(x), str(y), "click", "1")
+            time.sleep(1.5)
+            textos = [tx for _, _, tx in rr.textos()]
+            with sqlite3.connect(Path(pasta, "rustinho.db").as_uri() + "?mode=ro", uri=True) as loja:
+                abertas = loja.execute("SELECT count(*) FROM caixa_sessao WHERE fechado_em IS NULL").fetchone()[0]
+            conferir("I9", "fechar e imprimir atualiza o caixa sem travar a leitura",
+                     abertas == 0 and "Abrir caixa" in textos and "Fechar caixa" not in textos
+                     and not any("terminando a operação anterior" in tx for tx in textos),
+                     f"sessões abertas {abertas}, tela atualizada {'Abrir caixa' in textos}")
+        finally:
+            rr.fechar()
     finally:
         shutil.rmtree(pasta, ignore_errors=True)
         xvfb.terminate()
@@ -184,7 +286,7 @@ def main():
             reprovado = True
     certas = sum(1 for c in resultados.values() if c[0])
     print(f"\n{certas} de {len(resultados)} conferências certas; fotos em {fotos}")
-    sys.exit(1 if reprovado or len(resultados) != 4 else 0)
+    sys.exit(1 if reprovado or len(resultados) != 9 else 0)
 
 
 if __name__ == "__main__":

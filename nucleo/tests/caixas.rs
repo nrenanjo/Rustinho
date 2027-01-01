@@ -580,7 +580,7 @@ fn o1_regravar_sem_mudanca_nao_grava_alteracao() {
 
 /// A nota de exemplo (emitente 11.222.333/0001-81; itens FAG-32206 com GTIN,
 /// N1100 e OL5W30 sem GTIN), numa pasta só dela.
-const NFE_EXEMPLO: &str = include_str!("nfe_exemplo.xml");
+const NFE_EXEMPLO: &str = include_str!("pki/xml/r13_venda.xml");
 const GTIN_FAG: &str = "7891234567895";
 
 fn nota_numa_pasta(nome: &str) -> String {

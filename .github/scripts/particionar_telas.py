@@ -34,6 +34,10 @@ import threading
 import time
 
 EXCLUIDOS = {
+    # Dev4 de computador. Estes três só abrem o desenho de celular, mesmo no Xvfb.
+    "telas_i8_busca_celular.py",
+    "telas_i8_revisao.py",
+    "telas_toque_celular.py",
     "telas_seletor_nativo.py",
     # T023, parecer 120 A-1: só pelo executor, fora da CI. A campanha L5 leva ~30 min por Qt (estoura a unidade).
     # Os dados da dev.2 estão aposentados desde a 0.9.20 (a loja antiga é recusada; decisão do proprietário).
@@ -50,6 +54,7 @@ EXCLUIDOS = {
     # 016 T024: o botão "Print" do código de recuperação. Precisa do build de teste (--teste-destino-salvar responde
     # ao diálogo de salvar do sistema) e, para o P7, do programa da loja em RUSTINHO_PROGRAMA_LOJA. Só pelo executor.
     "telas_t024_print.py",
+    "telas_busca_inicio_t120.py",  # Diagnóstico de quadros exclusivo do build de teste, sem carga concorrente.
     # 016 T077: aposentado. Media a luz creme do Canvas antigo; a luz magenta difusa pedida pelo dono a deixa sem
     # validade. Quem mede a luz agora é o `telas_luz_difusa_t077.py`. O arquivo fica porque o `qml_luz_escolher.py`
     # ainda usa a função de escolha das fotos dele.
@@ -368,7 +373,8 @@ def catalogo(raiz):
                 "peso": PESOS_SEGUNDOS.get(stem, 90),
             })
 
-    return unidades
+    # O roteiro de Voltar tem duas execuções. A de computador continua obrigatória.
+    return [u for u in unidades if u["env"].get("RUSTINHO_CASOS_CELULAR") != "1"]
 
 
 def particionar(unidades, total_shards):
@@ -475,6 +481,7 @@ def executar_unidades(
         log_u = os.path.join(logs_dir, u["id"] + ".log")
 
         env = dict(os.environ if env_base is None else env_base)
+        env.pop("RUSTINHO_CASOS_CELULAR", None)
         env.update(u["env"])
         env["RUSTINHO_TELA"] = display
         env["HOME"] = home_w

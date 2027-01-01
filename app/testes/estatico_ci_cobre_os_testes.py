@@ -25,6 +25,10 @@ import sys
 
 # Não são testes da CI. Cada um com o motivo; um arquivo novo nunca entra aqui sem motivo.
 FERRAMENTAS = {
+    # Dev4 de computador. Correspondem às três exclusões de particionar_telas.
+    "telas_i8_busca_celular.py": "roteiro exclusivo de celular, fora do escopo de Windows e Linux",
+    "telas_i8_revisao.py": "roteiro exclusivo de celular, fora do escopo de Windows e Linux",
+    "telas_toque_celular.py": "roteiro exclusivo de celular, fora do escopo de Windows e Linux",
     "_aux_nucleo.py": "módulo auxiliar dos roteiros de tela (importado, não roda sozinho)",
     "_abismo_piloto.py": "módulo auxiliar dos telas_abismo_*.py (importado, não roda sozinho)",
     "capturas_t042.py": "só tira fotos para a conferência manual da T042",
@@ -39,7 +43,9 @@ FERRAMENTAS = {
     "telas_t023_fechamento.py": "monta 9000 notas e pode sair inconclusivo (2) pelo tempo; só pelo executor",
     "telas_t023_cartao.py": "precisa do build de teste (--teste-cartao-codigo) e da entrada do núcleo; só pelo executor",
     "telas_t024_print.py": "precisa do build de teste (--teste-destino-salvar) e do programa da loja; só pelo executor",
+    "telas_busca_inicio_t120.py": "requer --diagnostico-lista=inicio-t120 e a loja de 20 mil peças, medido isoladamente",
     "t024_gravacao.py": "precisa do build de teste (--teste-salvar-cartao); só pelo executor",
+    "print_ao_fechar.py": "precisa do build de teste (--teste-fechar-gravando); só pelo executor",
     "telas_luz_guia_temas.py": "aposentado na T077 (mede a luz antiga); o qml_luz_escolher.py usa funções dele",
     "janela_que_nao_carrega.sh": "monta uma cópia do programa com erro de propósito no Main.qml; só pelo executor",
 }

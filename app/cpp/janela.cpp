@@ -1,6 +1,9 @@
 #include "rustinho/cpp/janela.h"
 
 #include <QtGui/QGuiApplication>
+#include <QtGui/QKeyEvent>
+#include <QtGui/QMouseEvent>
+#include <QtGui/QWheelEvent>
 #include <QtGui/QIcon>
 #include <QtCore/QByteArray>
 #include <QtCore/QDir>
@@ -25,14 +28,13 @@
 #endif
 
 
-#if !defined(Q_OS_ANDROID) && !defined(Q_OS_IOS)
+#if defined(RUSTINHO_BUILD_DE_TESTE) && !defined(Q_OS_ANDROID) && !defined(Q_OS_IOS)
 #include <QtCore/QPointer>
 #include <QtCore/QVariant>
 #include <QtGui/QMouseEvent>
 #include <QtGui/QPointingDevice>
 
-// Diagnóstico da lista de encomendas (telas_lista_que_muda). Vê todos os eventos do programa, por isso só existe com as
-// duas opções de teste; no uso comum, nada é instalado.
+// O filtro só existe na compilação de teste e ainda exige as duas opções de diagnóstico.
 class RegistroK2 final : public QObject {
     QString modo;
     QPointer<QObject> tela;
@@ -85,10 +87,46 @@ public:
     }
 };
 #endif
+// T121. Só a atividade da pessoa na janela renova a autorização.
+// Não copiar texto, posição, cliques gerados pelo programa ou inércia da rolagem.
+void rustinho_tecla_ou_mouse() noexcept;
+
+class AtividadeNaJanela final : public QObject {
+public:
+    explicit AtividadeNaJanela(QObject *pai) : QObject(pai) {}
+    bool eventFilter(QObject *objeto, QEvent *evento) override
+    {
+        if (!objeto->isWindowType() || !evento->spontaneous())
+            return false;
+        switch (evento->type()) {
+        case QEvent::KeyPress:
+        case QEvent::KeyRelease:
+            if (!static_cast<QKeyEvent *>(evento)->isAutoRepeat())
+                rustinho_tecla_ou_mouse();
+            break;
+        case QEvent::MouseMove:
+        case QEvent::MouseButtonPress:
+        case QEvent::MouseButtonRelease:
+        case QEvent::MouseButtonDblClick:
+            if (static_cast<QMouseEvent *>(evento)->source() == Qt::MouseEventNotSynthesized)
+                rustinho_tecla_ou_mouse();
+            break;
+        case QEvent::Wheel:
+            if (static_cast<QWheelEvent *>(evento)->phase() != Qt::ScrollMomentum)
+                rustinho_tecla_ou_mouse();
+            break;
+        default:
+            break;
+        }
+        return false;
+    }
+};
+
 void rustinho_preparar_janela()
 {
+    qApp->installEventFilter(new AtividadeNaJanela(qApp));
 
-#if !defined(Q_OS_ANDROID) && !defined(Q_OS_IOS)
+#if defined(RUSTINHO_BUILD_DE_TESTE) && !defined(Q_OS_ANDROID) && !defined(Q_OS_IOS)
     const auto args = QCoreApplication::arguments();
     QString modo;
     for (const auto &arg : args)

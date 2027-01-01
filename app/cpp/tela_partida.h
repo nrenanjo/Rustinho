@@ -30,6 +30,8 @@ class QSinglePointEvent;
 //   0 até corte                o mesmo lugar
 //   corte até corte + vao      A - vao até A        (o abismo)
 //   corte + vao até A          corte até A - vao    (a parte de baixo, que desceu `vao`)
+//
+// Com uma janelinha dentro do vão (`noLugar`), tudo já está onde se vê, e a tela em volta não responde: nada troca de lugar.
 class EntradaPartida : public QObject
 {
     Q_OBJECT
@@ -40,6 +42,8 @@ class EntradaPartida : public QObject
     Q_PROPERTY(bool ligada MEMBER m_ligada NOTIFY ligadaMudou)
     Q_PROPERTY(qreal corte READ corte WRITE setCorte NOTIFY medidasMudaram)
     Q_PROPERTY(qreal vao READ vao WRITE setVao NOTIFY medidasMudaram)
+    // Há uma janelinha no vão: `corte` e `vao` dizem só onde estão as pílulas, para a roda chegar a elas.
+    Q_PROPERTY(bool noLugar MEMBER m_noLugar NOTIFY noLugarMudou)
     // Enquanto a tela se move (N6): o toque que começa agora não vai para lugar nenhum, até soltar.
     Q_PROPERTY(bool descartar MEMBER m_descartar NOTIFY descartarMudou)
     // Há um botão ou dedo apertado. Só volta a falso depois de a soltura ser entregue às telas.
@@ -67,10 +71,15 @@ signals:
     void ligadaMudou();
     void medidasMudaram();
     void descartarMudou();
+    void noLugarMudou();
     void gestoMudou();
     void densidadeMudou();
     // A roda do mouse em cima do abismo. Vai direto a ele: com uma janelinha aberta, o Qt a engoliria antes.
     void rodaNoAbismo(const QPoint &angulo, const QPoint &pontos);
+    // O lugar de dentro em que a pessoa apertou, e uma tecla: quem abre o vão quer saber qual foi o último gesto dela. Vem
+    // antes de a tela receber.
+    void apertou(qreal x, qreal y);
+    void teclou();
 
 private:
     enum Lado { Tela, Abismo };
@@ -107,6 +116,7 @@ private:
     const QPointerEvent *m_entregando = nullptr; // o evento já trocado, a caminho das telas
     bool m_ligada = true;
     bool m_descartar = false;
+    bool m_noLugar = false;
     bool m_gesto = false;
     bool m_conferenciaPedida = false;
     bool m_revisaoPedida = false;
@@ -129,14 +139,24 @@ class TelaRemontada : public QQuickItem
     QML_ELEMENT
     // A altura do abismo agora: as últimas linhas deste item, que vão para o começo dele.
     Q_PROPERTY(qreal vao READ vao WRITE setVao NOTIFY vaoMudou)
+    // Com uma janelinha no vão, este item fica atrás dele, e o vão é desenhado depois, já no lugar. Aqui só anda a tela: o que
+    // está entre o começo deste item e o corte sobe `sobe`, e o que está embaixo do corte desce até o fim do vão. `corte` é
+    // onde o vão começa, contado do começo deste item.
+    Q_PROPERTY(bool noLugar MEMBER m_noLugar WRITE setNoLugar NOTIFY lugarMudou)
+    Q_PROPERTY(qreal corte MEMBER m_corte WRITE setCorte NOTIFY lugarMudou)
+    Q_PROPERTY(qreal sobe MEMBER m_sobe WRITE setSobe NOTIFY lugarMudou)
 
 public:
     explicit TelaRemontada(QQuickItem *pai = nullptr);
     qreal vao() const { return m_vao; }
     void setVao(qreal vao);
+    void setNoLugar(bool noLugar);
+    void setCorte(qreal corte);
+    void setSobe(qreal sobe);
 
 signals:
     void vaoMudou();
+    void lugarMudou();
 
 protected:
     QSGNode *updatePaintNode(QSGNode *antigo, UpdatePaintNodeData *) override;
@@ -144,4 +164,7 @@ protected:
 
 private:
     qreal m_vao = 0;
+    bool m_noLugar = false;
+    qreal m_corte = 0;
+    qreal m_sobe = 0;
 };

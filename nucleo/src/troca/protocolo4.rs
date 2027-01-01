@@ -67,6 +67,7 @@ pub enum Dominio {
     /// O caixa novo prova que tem a chave privada das chaves do pedido.
     Pedido,
     /// Um caixa aprovado (com o gerente) aprova outro.
+    #[cfg(test)]
     Aprovacao,
     /// Um caixa aprovado (com o gerente) retira outro.
     Retirada,
@@ -78,6 +79,7 @@ impl Dominio {
     fn marca(self) -> &'static [u8] {
         match self {
             Dominio::Pedido => b"rustinho/p4/pedido\0",
+            #[cfg(test)]
             Dominio::Aprovacao => b"rustinho/p4/caixa-aprovado\0",
             Dominio::Retirada => b"rustinho/p4/caixa-retirado\0",
             Dominio::Anuncio => b"rustinho/p4/anuncio\0",
@@ -194,7 +196,8 @@ impl Identidade {
 
     /// O segredo comum X25519 com a chave pública de outro caixa (para o
     /// canal da etapa 4; aqui só para provar que a chave guardada é a mesma).
-    pub fn segredo_comum(&self, publica_do_outro: &Chave) -> [u8; 32] {
+    #[cfg(test)]
+    fn segredo_comum(&self, publica_do_outro: &Chave) -> [u8; 32] {
         self.troca.diffie_hellman(&x25519_dalek::PublicKey::from(*publica_do_outro)).to_bytes()
     }
 
@@ -301,6 +304,7 @@ impl Identidade {
     /// Troca a senha que sela a identidade guardada em `caminho` (por exemplo,
     /// quando a senha escolhida na decisão A7 muda). Confere a senha atual e
     /// grava o selo novo no lugar do antigo de uma vez só.
+    #[cfg(test)]
     pub fn trocar_senha_em(caminho: &Path, senha_atual: &str, senha_nova: &str) -> Resultado<()> {
         let id = Identidade::abrir_de(caminho, senha_atual)?;
         gravar(caminho, &id.selar(senha_nova)?)

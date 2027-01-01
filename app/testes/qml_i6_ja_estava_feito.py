@@ -42,6 +42,9 @@ TestCase {
     name: "I6"
     Item {
         id: janela
+        // Sem o abismo servindo, o avisar() do Main usa o cartão.
+        property bool abismoServe: false
+        QtObject { id: filaDoAbismo; property int total: 0 }
         QtObject {
             id: aviso
             property string ultimo: ""
@@ -117,7 +120,7 @@ def runner():
 def main():
     qmltestrunner = runner()
     main_qml = open(os.path.join(RAIZ, "app", "qml", "Main.qml"), encoding="utf-8").read()
-    m = re.search(r"^    function avisar\(texto, tipo\) \{\n.*?^    \}\n", main_qml, re.S | re.M)
+    m = re.search(r"^    function avisar\(texto, tipo, opcoes\) \{\n.*?^    \}\n", main_qml, re.S | re.M)
     if not m:
         sys.exit("não achei a função avisar no Main.qml")
     pasta = tempfile.mkdtemp(prefix="rustinho-qml-i6-")

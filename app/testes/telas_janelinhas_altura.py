@@ -162,8 +162,16 @@ def preencher(r, rotulo, texto):
     if not cands:
         raise RuntimeError(f"INSTRUMENTAÇÃO: nenhum campo logo abaixo do rótulo {rotulo!r}")
     _, _, x, y, w, h = sorted(cands)[0]
-    xdo("mousemove", str(int(x + w / 2)), str(int(y + h / 2)), "click", "1")
-    time.sleep(0.4)
+    # O aviso de rascunho pode bloquear o clique durante o movimento do vão.
+    for _ in range(3):
+        r.textos_para_clicar()
+        xdo("mousemove", str(int(x + w / 2)), str(int(y + h / 2)), "click", "1")
+        time.sleep(0.4)
+        t = r.textos()
+        if any(s == rotulo and (rx, ry, "TESTE_ROTULO_COM_FOCO") in t for rx, ry, s in t):
+            break
+    else:
+        raise RuntimeError(f"o campo {rotulo!r} não recebeu o foco")
     xdo("key", "ctrl+a")
     xdo("type", "--delay", "70", texto)
     time.sleep(0.6)

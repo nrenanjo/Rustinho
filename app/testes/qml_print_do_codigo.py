@@ -23,6 +23,7 @@ tirada do próprio `Main.qml`. O `Sistema` é simulado: responde o que o caso pe
      avisa e apaga os dados do cartão. A janelinha do código continua aberta.
   2. A gravação lenta que falha: avisa em palavras simples e o diálogo abre de novo, com os dados ainda guardados.
   3. A pergunta da nuvem que chega depois (um disco parado): "Salvar aqui mesmo assim" pede a gravação no mesmo endereço.
+  3b. O arquivo já existe: só se pede a substituição depois de confirmar e no mesmo endereço.
   4. A recusa que sai na hora (a pasta das cópias) não mostra a espera.
   5. A janelinha do código que fecha durante a gravação (o "Fechar mesmo assim"): os dados saem da memória e a resposta
      ainda é avisada; a pergunta da nuvem, sem o que gravar, não aparece.
@@ -36,6 +37,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 RAIZ = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), "..", ".."))
 
@@ -45,6 +47,8 @@ QtObject {
     property var respostas: []
     property var pedidos: []
     property int dialogos: 0
+    property int cancelamento: 0
+    function desistir_cartao(n) { cancelamento = n; return true }
     signal salvou(int pedido, string resposta)
     function nome_do_print(geradoEm) { return "Rustinho-2026-12-22.png" }
     // O diálogo de salvar dos testes: o 1º responde um lugar; os outros, "cancelar".
@@ -72,11 +76,20 @@ Item {
 
     ApplicationWindow {
         id: janela
+        Component.onCompleted: ServicosDaTela.registrar(janela)
+        Component.onDestruction: ServicosDaTela.desregistrar(janela)
         width: 900
         height: 700
         visible: true
         property var avisos: []
         property var pergunta: null
+        property var estado: ({usuario:{id:"g1",gerente:true}})
+        property var abertas: []
+        function registrarJanelinha(p, aberta) {
+            abertas = abertas.filter(x => x !== p)
+            if (aberta) abertas = abertas.concat([p])
+        }
+        readonly property int linhasDoQr: codigoDeRecuperacao.matriz.length
         property int batidas: 0
         // Enquanto se mede, cada batida anota a hora de verdade (o relógio da janela não conta o tempo em que ela parou)
         // e quanto, até ali, a linha da janela trabalhou e esperou a vez no processador, em ms.
@@ -147,6 +160,8 @@ Item {
             Sistema.pedidos = []
             Sistema.respostas = []
             Sistema.dialogos = 0
+            Sistema.cancelamento = 0
+            janela.estado = {usuario:{id:"g1",gerente:true}}
             janela.avisos = []
             janela.pergunta = null
             janela.requestActivate()
@@ -335,6 +350,23 @@ Item {
             tryVerify(() => espera.opened)
         }
 
+        function test_3b_substituicao() {
+            comecarLenta(11)
+            Sistema.salvou(11, JSON.stringify({situacao:"substituir",erro:""}))
+            verify(janela.pergunta !== null, "não pediu autorização para substituir")
+            compare(janela.pergunta.botao, "Substituir")
+            compare(janela.pergunta.outro, "Escolher outro lugar")
+            compare(Sistema.pedidos.length, 1)
+            Sistema.respostas = [{ situacao: "salvando", pedido: 12 }]
+            janela.pergunta.funcao()
+            compare(Sistema.pedidos.length, 2)
+            compare(Sistema.pedidos[1].mesmoAssim, true)
+            compare(Sistema.pedidos[1].endereco, "file:///casa/a.png")
+            Sistema.salvou(12, JSON.stringify({situacao:"salvo",erro:""}))
+            tryVerify(() => !espera.visible)
+            compare(janela.oPrint.dados, "")
+        }
+
         function test_4_a_recusa_na_hora_nao_mostra_a_espera() {
             tocarEmPrint({ situacao: "copias", erro: "" })
             compare(janela.avisos.length, 1)
@@ -343,6 +375,26 @@ Item {
             verify(!espera || !espera.visible, "mostrou a espera sem gravar")
         }
 
+        function test_4b_fim_da_autorizacao_data() {
+            return [{tag:"sessao"}, {tag:"cargo"}, {tag:"outro gerente"}]
+        }
+        function test_4b_fim_da_autorizacao(d) {
+            comecarLenta(31)
+            verify(janela.abertas.length>=2, "faltou registrar uma das janelinhas")
+            if(d.tag==="sessao") Api.sessaoEncerrada("Entre de novo.")
+            else janela.estado = {usuario:{id:d.tag==="cargo"?"g1":"g2",gerente:d.tag!=="cargo"}}
+            compare(janela.codigo,"","não deixe o código à vista enquanto fecha a janela")
+            compare(janela.linhasDoQr,0)
+            compare(janela.oPrint.dados,"")
+            compare(janela.oPrint.enderecoDoPedido,"")
+            compare(Sistema.cancelamento,31)
+            tryVerify(()=>!janela.codigoAberto && !espera.visible)
+            Sistema.salvou(31, JSON.stringify({situacao:"erro",erro:"A imagem não foi salva."}))
+            compare(janela.avisos.length,1)
+            verify(janela.avisos[0].includes("não foi salva"))
+            compare(janela.pergunta,null)
+            tryVerify(()=>janela.abertas.length===0)
+        }
         function test_5_o_codigo_fecha_durante_a_gravacao() {
             comecarLenta(11)
             janela.fechar()
@@ -365,6 +417,7 @@ Item {
         }
 
         function test_6_o_cartao_sem_qr() {
+            Api.registros = 0
             for (const comQr of [true, false]) {
                 janela.mostrar(comQr)
                 tryVerify(() => janela.codigoAberto)
@@ -375,11 +428,43 @@ Item {
                 verify(texto.visible && texto.width > 200 && !texto.truncated, "o código não está inteiro à vista")
                 const anotei = janela.botao("Anotei")
                 tryVerify(() => anotei.enabled)
+                const antes = Api.registros
+                Api.falhar = true
+                mouseClick(anotei)
+                compare(Api.registros, antes + 1)
+                verify(janela.codigoAberto && janela.codigo.length > 0)
+                verify(janela.avisos.some(a => a.includes("Tente de novo")))
+                Api.falhar = false
                 mouseClick(anotei)
                 tryVerify(() => !janela.codigoAberto)
+                compare(Api.registros, antes + 2)
                 compare(janela.codigo, "")
                 compare(Sistema.pedidos.length, 0)
             }
+        }
+
+        function test_7_sair_sem_confirmar_nao_diz_que_anotou() {
+            Api.registros = 0
+            janela.mostrar(true)
+            tryVerify(() => janela.codigoAberto)
+            janela.fechar()
+            tryVerify(() => !janela.codigoAberto)
+            compare(Api.registros, 0)
+        }
+
+        QtObject {
+            id: tela
+            property var loja: ({texto:"Loja de teste"})
+            property var caixa: ({texto:"Caixa de teste"})
+            property var nome: ({texto:"Pessoa de teste"})
+            property var senha: ({texto:""})
+            property var senha2: ({texto:""})
+            function depoisDeComecar() {}
+%COMECO%
+        }
+        function test_8_criacao_informa_que_a_tela_confirma_o_codigo() {
+            tela.comecar()
+            compare(Api.confirma, true)
         }
     }
 }
@@ -457,29 +542,59 @@ def janelinha_do_codigo(main_qml):
 def main():
     with open(os.path.join(RAIZ, "app", "qml", "Main.qml"), encoding="utf-8") as f:
         janelinha = janelinha_do_codigo(f.read())
+    with open(os.path.join(RAIZ, "app", "qml", "TelaBoasVindas.qml"), encoding="utf-8") as f:
+        boas_vindas = f.read()
+    inicio = boas_vindas.index("    function comecar() {")
+    comeco = boas_vindas[inicio:boas_vindas.index("    function depoisDeComecar(", inicio)]
     pasta = tempfile.mkdtemp(prefix="rustinho-qml-print-")
     try:
         mod = os.path.join(pasta, "rustinho")
         os.makedirs(mod)
         singletons = {"Sistema": SISTEMA,
-                      "Api": "pragma Singleton\nimport QtQuick\nQtObject { function cancelarAperto(n) {} }\n"}
+                      "Api": """pragma Singleton
+import QtQuick
+QtObject {
+    property int registros: 0
+    signal sessaoEncerrada(string motivo)
+    property bool confirma: false
+    function chamarDemorado(cmd, dados, texto, fim) {
+        confirma = cmd === "configurar_inicio" && dados.mostraCodigo === true
+    }
+    property bool falhar: false
+    function cancelarAperto(n) {}
+    function chamar(cmd, dados) {
+        if (cmd !== "codigo_de_recuperacao_anotado" || Object.keys(dados || {}).length)
+            throw Error("Confirmação inesperada")
+        ++registros
+        return falhar ? {ok:false, erro:"Tente de novo"} : {ok:true}
+    }
+}
+"""}
         for nome, texto in singletons.items():
             with open(os.path.join(mod, nome + ".qml"), "w", encoding="utf-8") as f:
                 f.write(texto)
         linhas = ["module rustinho", "singleton Tema 1.0 Tema.qml", "Paleta019 1.0 Paleta019.qml",
                   "singleton ServicosDaTela 1.0 ServicosDaTela.qml"]
         linhas += [f"singleton {nome} 1.0 {nome}.qml" for nome in singletons]
+        def copiar_qml(origem):
+            texto = origem.read_text(encoding="utf-8")
+            # Os recursos do executável precisam de caminho local no qmltestrunner.
+            for pasta_local in ("icone", "fontes"):
+                local = (Path(RAIZ) / "app" / pasta_local).as_uri() + "/"
+                texto = texto.replace(f"qrc:/qt/qml/rustinho/{pasta_local}/", local)
+            (Path(mod) / origem.name).write_text(texto, encoding="utf-8")
+
         for nome in ("Tema", "Paleta019", "ServicosDaTela"):
-            shutil.copy(os.path.join(RAIZ, "app", "base", nome + ".qml"), mod)
+            copiar_qml(Path(RAIZ) / "app/base" / (nome + ".qml"))
         for arquivo in sorted(os.listdir(os.path.join(RAIZ, "app", "qml"))):
             if arquivo.endswith(".qml") and arquivo != "Main.qml":
-                shutil.copy(os.path.join(RAIZ, "app", "qml", arquivo), mod)
+                copiar_qml(Path(RAIZ) / "app/qml" / arquivo)
                 linhas.append(f"{arquivo[:-4]} 1.0 {arquivo}")
         with open(os.path.join(mod, "qmldir"), "w", encoding="utf-8") as f:
             f.write("\n".join(linhas) + "\n")
         teste = os.path.join(pasta, "tst_print_do_codigo.qml")
         with open(teste, "w", encoding="utf-8") as f:
-            f.write(TESTE.replace("%JANELINHA%", janelinha))
+            f.write(TESTE.replace("%JANELINHA%", janelinha).replace("%COMECO%", comeco))
         with open(os.path.join(pasta, "vigia.js"), "w", encoding="utf-8") as f:
             f.write(VIGIA)
         ok, inconclusiva = rodar(pasta, teste)
