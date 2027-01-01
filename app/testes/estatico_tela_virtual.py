@@ -12,6 +12,7 @@ import tempfile
 AQUI = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, AQUI)
 import tela_virtual  # noqa: E402
+import telas_t081_escolha  # noqa: E402
 import telas_t024b_abertura  # noqa: E402
 
 
@@ -77,6 +78,34 @@ exit 0''')
     except subprocess.TimeoutExpired:
         pass
 
+# T081 e T083 usam a mesma escolha. Uma leitura durante a rolagem não é o alvo final.
+# A presença do visto desloca o texto dentro do botão. Sem o visto, os dois centros coincidem.
+class EscolhaEmMovimento:
+    def __init__(self, aceita):
+        self.aceita = aceita
+        self.leituras = 0
+        self.toques = []
+
+    def textos_para_clicar(self):
+        self.leituras += 1
+        y = 656 if self.leituras == 1 else 632
+        marcado = self.aceita and self.toques == [(424, 632)]
+        return [(640, 517, "GEO:fundoDaJanelinha:280,289,720,455"),
+                (424, 428, "Ficar com o de agora"), (437, 428, "Ficar com o de agora"),
+                (363, y - 105, "Local"), (424, y, "Ficar com o de agora"),
+                (437 if marcado else 424, y, "Ficar com o de agora")]
+
+    def clicar_em(self, x, y):
+        self.toques.append((x, y))
+
+
+for aceita in (True, False):
+    tela = EscolhaEmMovimento(aceita)
+    confirmou = telas_t081_escolha.escolher(tela, "Local", "Ficar com o de agora")
+    if tela.toques != [(424, 632)] or confirmou != aceita:
+        falhas.append(f"escolha no rascunho com a lista rolando: toques={tela.toques}, aceitou={aceita}, confirmou={confirmou}")
+
+
 proibido = re.compile(r'\[\s*"Xvfb",|\["xdotool",\s*(\*|"mousemove")')
 for nome in sorted(os.listdir(AQUI)):
     if nome.endswith(".py") and nome not in ("tela_virtual.py", os.path.basename(__file__)):
@@ -85,9 +114,11 @@ for nome in sorted(os.listdir(AQUI)):
         for n, linha in enumerate(texto.splitlines(), 1):
             if proibido.search(linha):
                 falhas.append(f"{nome}:{n}: use o tela_virtual")
-        # Sem a própria pasta no sys.path, `python3 -I` não acha o auxiliar.
-        if re.search(r"^import tela_virtual\b", texto, re.M) and not re.search(
-                r"^sys\.path\.(insert|append)\(.*__file__|^sys\.path\.(insert|append)\(.*\bAQUI\b", texto, re.M):
+        # Sem a própria pasta no sys.path antes dele, `python3 -I` não acha o auxiliar.
+        usa = re.search(r"^import tela_virtual\b", texto, re.M)
+        if usa and not re.search(
+                r"^sys\.path\.(insert|append)\(.*(__file__|\bAQUI\b)"
+                r"|^sys\.path\[:0\] = \[str\((AQUI|Path\(__file__\)\.resolve\(\)\.parent)\)[,\]]", texto[:usa.start()], re.M):
             falhas.append(f"{nome}: ponha a pasta do roteiro no sys.path antes do import tela_virtual")
 
 # Os roteiros de shell e os YAML da CI.

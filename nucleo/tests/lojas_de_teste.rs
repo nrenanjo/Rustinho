@@ -15,7 +15,7 @@ use comum::*;
 use serde_json::json;
 
 const LOJA_CNPJ: &str = "11444777000161";
-const EXEMPLO: &str = include_str!("nfe_exemplo.xml");
+const EXEMPLO: &str = include_str!("pki/xml/r13_venda.xml");
 
 /// K06 (dev.3.3, passo 1.3) — a loja do roteiro `app/testes/telas_lista_pecas.py`:
 /// - Ana (gerente, senha 1234);
@@ -144,6 +144,13 @@ fn montar_lista_continua() {
         f["precos"][0]["lucro"] = json!("");
         l.ok("produto_salvar", f);
     }
+    // T1 usa o núcleo de teste. Guardar a mesma massa antes de preparar
+    // a entrada de Ana para o executável de desktop (estavel/comum.rs).
+    if let Some(destino) = std::env::var_os("RUSTINHO_COPIA_PARA_T1") {
+        let pasta_t1 = std::path::PathBuf::from(destino);
+        std::fs::create_dir(&pasta_t1).unwrap();
+        l.conexao().backup(rusqlite::MAIN_DB, pasta_t1.join("rustinho.db"), None).unwrap();
+    }
     l.para_o_programa();
     l.fechar();
 }
@@ -167,6 +174,49 @@ fn montar_geometria() {
     }
     for i in 1..=12 {
         l.peca(&format!("PECA DE GEOMETRIA {i:02}"), "", "10,00", "5");
+    }
+    let n: usize = std::env::var("RUSTINHO_NOTAS_T054").map_or(0, |s| s.parse().unwrap());
+    if n > 0 {
+        // C2 usa a lista toda. C3 a C6 abrem ou descartam as duas últimas
+        // notas, com os XMLs assinados e intactos do acervo de testes.
+        assert!(n >= 2);
+        l.executar("INSERT INTO config (chave, valor) VALUES ('loja_cnpj', '11222333000181')");
+        let notas = pasta.join("notas-t054");
+        std::fs::create_dir(&notas).unwrap();
+        let c = l.conexao();
+        let disp: String =
+            c.query_row("SELECT valor FROM config WHERE chave='dispositivo_id'", [], |r| r.get(0)).unwrap();
+        let ana: String = c.query_row("SELECT id FROM usuario WHERE nome='Ana'", [], |r| r.get(0)).unwrap();
+        let resumos = (1..=n - 2)
+            .map(|i| {
+                let nome = format!("nota-{i:03}.xml");
+                serde_json::from_value(json!({
+                    "numero": (1000+i).to_string(), "serie":"1", "emitenteNome":format!("FORNECEDOR {i:03}"),
+                    "destinatarioDocumento": LOJA_CNPJ, "emissao":"08/10/2026", "total":"1,00",
+                    "arquivos":[{"nome":nome, "caminho":notas.join(&nome)}]
+                }))
+                .unwrap()
+            })
+            .collect();
+        rustinho_nucleo::compras::espera::depois_de_importar(&c, &disp, &ana, &[], resumos, &[]).unwrap();
+        for (i, xml) in [
+            (n - 1, include_str!("pki/xml/acervo/exportacao/compras/nf501.xml")),
+            (n, include_str!("pki/xml/acervo/exportacao/compras/nf502.xml")),
+        ] {
+            std::fs::write(notas.join(format!("nota-{i:03}.xml")), xml).unwrap();
+        }
+        let lote = l.ok("compra_importar", json!({"caminhos":[notas], "guardarEspera":true}));
+        assert_eq!(lote["compras"], json!([]));
+        assert_eq!(lote["erros"], json!([]));
+        let fila = l.ok("compras_espera", json!({}));
+        assert_eq!(fila["notas"].as_array().unwrap().len(), n);
+        for i in [n - 1, n] {
+            let nota = &fila["notas"][i - 1];
+            assert_eq!(nota["arquivo"], format!("nota-{i:03}.xml"));
+            let ficha = l.ok("compras_espera_nota", json!({"id": nota["id"]}));
+            assert_eq!(ficha["aviso"], "");
+            assert!(!ficha["itens"].as_array().unwrap().is_empty());
+        }
     }
     l.para_o_programa();
     l.fechar();
@@ -455,6 +505,16 @@ fn entrar_por_convite_p4() {
     );
     let _ = p4_esperar(&troca, "fim.txt", 300);
     let _ = motor.encerrar(std::time::Duration::from_secs(10));
+}
+
+/// P8. O segundo caixa já foi convidado, sincronizou e ficou desligado. A
+/// resposta na própria conexão precisa confirmar a retirada na tela da loja.
+#[test]
+#[ignore = "só à mão: reconectar o caixa de teste com a tela de Usuários aberta no outro"]
+fn reconectar_caixa_p4() {
+    let pasta = std::env::var_os("RUSTINHO_LOJA_TESTE").expect("pasta do caixa de teste");
+    let caminho = std::path::PathBuf::from(pasta).join("rustinho.db");
+    rustinho_nucleo::sync::puxar(&caminho, "127.0.0.1:47810", 0).expect("o caixa não retomou a troca");
 }
 
 /// T014 — a loja (Ana gerente, um cliente, a troca ligada) para o Rustinho de

@@ -57,31 +57,6 @@ def tem(tx, pedaco):
     return any(s in base.simples(x) for x in tx)
 
 
-def abrir_rascunhos(rr, voltas=8):
-    """Abre a tela dos Rascunhos pela pílula do Início. A pílula é a última da grade: com o aviso da queda e o
-    alerta do encerramento, ela fica abaixo da parte visível da janela de teste (1280×760), e um clique na posição
-    dela cairia fora da janela (a37b, 14/12). Rola o Início com a roda do mouse até a pílula ficar visível e parada, e
-    só então clica (como o abrir_rascunhos do telas_dev1c_recuperacao.py)."""
-    antes = None
-    for _ in range(voltas):
-        _, _, _, altura = tema.janela_do_rustinho()
-        pos = [(x, y) for x, y, t in rr.textos() if t == "Rascunhos"]
-        if pos and 0 < pos[0][1] < altura - 20:
-            if pos[0] == antes:
-                px, py = rr.ponto(*pos[0])
-                base.xdo("mousemove", str(px), str(py), "click", "1")
-                return True
-            antes = pos[0]
-            time.sleep(0.4)
-            continue
-        antes = None
-        px, py = rr.ponto(640, 400)
-        base.xdo("mousemove", str(px), str(py))
-        base.xdo("click", "--repeat", "8", "--delay", "40", "5")
-        time.sleep(0.6)
-    return False
-
-
 def main():
     fotos = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="rustinho-fotos-t094-")
     os.makedirs(fotos, exist_ok=True)
@@ -162,7 +137,7 @@ def rodar(pasta, fotos):
     try:
         rr.entrar("Ana")
         esperar(rr, lambda tx: "Rascunhos" in tx)
-        if not abrir_rascunhos(rr):
+        if not rr.abrir_rascunhos():
             print(f"? a pílula Rascunhos não ficou visível para o clique (foto {rr.foto('-inicio')}): INCONCLUSIVO")
             return 2
         tx = esperar(rr, lambda tx: "Continuar" in tx and tem(tx, "Carrinho (1 item"))
@@ -170,7 +145,7 @@ def rodar(pasta, fotos):
             print(f"? o carrinho guardado não está nos Rascunhos (foto {rr.foto('-rascunhos')}): INCONCLUSIVO")
             return 2
         rr.clicar("Continuar")
-        aviso = f"A peça \"{nome}\" foi apagada e saiu do carrinho."
+        aviso = f"A peça “{nome}” foi apagada e saiu do carrinho."
         tx = esperar(rr, lambda tx: aviso in tx, 12)
         foto = rr.foto("-continuado")
         ok("ao continuar, o aviso diz o nome da peça apagada e que ela saiu do carrinho", aviso in tx, foto)

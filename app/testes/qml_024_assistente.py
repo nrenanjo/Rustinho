@@ -27,6 +27,7 @@ API = bancada.API.replace("function cancelarAperto(n) {}", """function cancelarA
     function comResumo(cmd, dados) { return dados }
     function chamarDemorado(cmd, dados, texto, depois) { depois(responder(cmd, dados)) }
     function gravarDemorado(cmd, dados, texto, depois, chave) { depois(responder(cmd, dados)) }
+    property bool consultasSuspensas: false
     function gerentesParaEscolher() { return [] }""")
 
 
@@ -135,7 +136,10 @@ TestCase {
                            depoisDe: i + p.quantidade < l.length ? pagina[pagina.length - 1].id : null})
             },
             xml_lote_listar: () => ok(lotes.map(l => Object.assign({}, l, {itens: undefined}))),
-            xml_lote_itens: p => ok((lotes.find(l => l.id === p.lote) || {itens: []}).itens),
+            xml_lote_itens: p => {
+                const itens = (lotes.find(l => l.id === p.lote) || {itens: []}).itens
+                return ok(p.preverDesfazer ? {itens:itens, desativarCriadas:false} : itens)
+            },
             xml_lote_aplicar: p => {
                 if (recusa.lote) return recusa.lote
                 if (p.tipo === "certezas") {
@@ -156,8 +160,11 @@ TestCase {
             },
             produto_abrir: p => fichas[p.id] ? ok(fichas[p.id]) : {ok: false, erro: "Prova"},
             produtos_buscar: ok({itens: [{id: "achada", codigo: "900", nome: "Peça achada", marca: "", preco: "10,00", precoPadrao: "10,00", estoque: "3", unidade: "UN", ativo: true, aplicacoes: "", local: ""}], total: 1}),
+            lembranca_ler: p => Api.lerLembranca(p, w.estado, null),
+            lembranca_guardar: p => Api.guardarLembranca(p, w.estado),
             trabalho_abrir: () => guardado === "" ? {ok: true, dados: null} : ok(JSON.parse(guardado)),
             trabalho_guardar: p => {
+                if (recusa.guardar) return recusa.guardar
                 guardado = JSON.stringify({resumo: {id: "r1", atualizadoTexto: "24/12/2026 14:32"}, estado: p.estado})
                 return ok({id: "r1", guardadoHora: "14:32"})
             },
@@ -200,6 +207,10 @@ TestCase {
         }
         w.trocarPara("TelaPecas", {})
         wait(20)
+        // O aviso de um caso não fica para o seguinte: o vão aberto tira altura da página.
+        if (w.estado.modoSeguro) w.estado = Object.assign({}, w.estado, {modoSeguro: false})
+        w.avisosDoAbismo.esvaziar()
+        tryVerify(() => !w.telaPartida || !w.telaPartida.aberto && !w.telaPartida.movendo, 3000, "o vão não fechou")
     }
     function tamanho(l, a) { w.width = l; w.height = a; tryVerify(() => Tema.largura === l && Tema.altura === a, 2000) }
 
@@ -241,9 +252,15 @@ TestCase {
             r.contentY = Math.max(0, Math.min(r.contentHeight - r.height, b.mapToItem(r.contentItem, 0, 0).y - 40))
             wait(20)
         }
+        prontoParaClique(b)
+        mouseClick(b)
+    }
+    // Aqui o clique vai direto à tela de dentro: quem prova o caminho dele pelo vão é o qml_023_abismo.
+    function oVaoParou() { tryVerify(() => !w.telaPartida || !w.telaPartida.descartando, 3000, "o vão não parou") }
+    function prontoParaClique(b) {
+        oVaoParou()
         parar(b)
         tryVerify(() => !ServicosDaTela.descartandoCliqueNaLista && !ServicosDaTela.conferindoLinhaDoToque && !ServicosDaTela.descartandoCliqueNoMovimento, 3000)
-        mouseClick(b)
     }
     // Um aviso que chega ou sai empurra a tela inteira, devagar: o clique espera o botão parar.
     function parar(b) {
@@ -282,6 +299,19 @@ TestCase {
         }
         fuzzyCompare(l[1].x - l[0].x - l[0].width, 18, 0.5)
     }
+    // Acabou antes de o rascunho nascer: nada a guardar, e o "Guardado às" não passa por cima do Fim.
+    function test_acabou_nao_guarda_rascunho_data() { return [{tag: "falta uma", acabou: false}, {tag: "acabou", acabou: true}] }
+    function test_acabou_nao_guarda_rascunho(d) {
+        nova("n1", forns[0])
+        abrir()
+        tela.associadas = 1
+        if (d.acabou) espera = []
+        tela.carregar(d.acabou ? "fim" : "triagem")
+        assentou()
+        tela.mudou()
+        wait(2600)
+        compare(quantos("trabalho_guardar"), d.acabou ? 0 : 1, "GUARDOU_O_QUE_ACABOU")
+    }
     function test_so_escolhas_vira_o_proximo_passo() {
         escolha("e1", "codigo_original", forns[0], ["a"])
         abrir()
@@ -298,7 +328,7 @@ TestCase {
         abrir()
         compare(texto("fraseTriagem"), "279 itens de XML para conferir. O Rustinho já separou tudo em três montes.")
         compare(texto("barraResolvidas"), "58 de 337 resolvidas")
-        compare(texto("rotuloDaPagina"), "Peças")
+        compare(texto("rotuloDaPagina"), "Assistente de XML")
         const c = monte("cartaoCertezas"), n = monte("cartaoNovas"), e = monte("cartaoEscolhas")
         compare([c.numero, c.frase, c.chamada, c.apoio], ["58", "já associadas", "Feito pelo Rustinho", "49 pelo código de barras · 9 pelo código do fornecedor"])
         compare([n.numero, n.frase, n.chamada, n.apoio], ["241", "peças novas", "Seu próximo passo", "17 nomes merecem um olhar · 224 parecem prontos"])
@@ -315,7 +345,7 @@ TestCase {
         compare(texto("botaoVerFeito"), "Ver o que foi feito")
         compare(texto("tituloFornecedor"), "Por fornecedor")
         compare(texto("tituloMotivo"), "As 38 escolhas, por motivo")
-        compare(texto("textoGerente"), "2 esperam o gerente, em Diferenças entre caixas.")
+        compare(texto("textoGerente"), "2 itens para conferir em Duplicatas.")
         compare([0, 1, 2, 3, 4].map(i => texto("nomeMotivo" + i) + " | " + texto("dicaMotivo" + i) + " | " + texto("totalMotivo" + i)),
                 ["Já existe peça com a mesma descrição | é a mesma ou é nova? | 14", "O código do fornecedor está ligado a mais de uma peça | qual delas? | 7",
                  "O código de barras aponta para uma peça e o código do fornecedor para outra | qual vale? | 6",
@@ -350,8 +380,8 @@ TestCase {
         gerente("g1", forns[0])
         abrir()
         const m = monte("cartaoEscolhas")
-        compare([m.numero, m.frase, m.apoio, m.botoes.length], ["1", "espera o gerente", "(não está na tela)", 0])
-        compare(texto("textoGerente"), "1 espera o gerente, em Diferenças entre caixas.")
+        compare([m.numero, m.frase, m.apoio, m.botoes.length], ["1", "em Duplicatas", "(não está na tela)", 0])
+        compare(texto("textoGerente"), "1 item para conferir em Duplicatas.")
     }
     // A conta das decisões e o "Fazer o mesmo nos outros" usam a mesma regra: tirando um grupo por vez, dá o mesmo número.
     function test_uma_decisao_e_um_grupo_de_iguais() {
@@ -392,6 +422,180 @@ TestCase {
         // Nenhuma ficha aberta para contar: só a peça desativada precisa olhar a dela.
         compare(quantos("produto_abrir"), 0, "a Visão geral abriu fichas para contar")
     }
+    // 016 T040. Encontrar o mesmo objeto já ligado a uma peça diferente,
+    // inclusive quando o fechamento dos botões ainda estava sendo animado.
+    function test_t040_reuso_da_linha() {
+        for (let i = 0; i < 100; ++i) nova("n" + i, forns[0])
+        abrir()
+        tela.irPara("novas")
+        tryVerify(() => tela.listaNovas && tela.listaNovas.noLugar)
+        const lista = tela.listaNovas
+        tela.focarLinha(0, "nome")
+        const linha = lista.currentItem, editor = linha.campoNome, antes = linha.pid
+        tryVerify(() => editor.activeFocus && linha.extra === 44)
+        keyClick(Qt.Key_A, Qt.ControlModifier)
+        keyClick(Qt.Key_X)
+        verify(editor.canUndo)
+        const digitado = editor.text
+        compare(tela.nomeDe(antes), digitado)
+        tela.focarLinha(1, "caixa")
+        verify(!linha.aberta && linha.extra > 0, "faltou o início do fechamento")
+        for (const i of [40, 80, 20, 60, 95]) {
+            tela.focarLinha(i, "caixa")
+            lista.forceLayout()
+            if (linha && linha.pid !== antes && lista.itemAtIndex(linha.index) === linha) break
+        }
+        verify(linha && linha.pid !== antes && lista.itemAtIndex(linha.index) === linha, "não exercitou o mesmo editor")
+        compare(linha.extra, 0, "a peça nova herdou os botões da anterior")
+        verify(!linha.aberta && !editor.canUndo && !editor.canRedo)
+        const depois = linha.pid, outroNome = "PECA NOVA " + depois
+        compare(editor.text, outroNome)
+        linha.receberCursor("nome")
+        verify(editor.activeFocus)
+        tryCompare(linha, "extra", 44)
+        keyClick(Qt.Key_Z, Qt.ControlModifier)
+        compare(editor.text, outroNome)
+        compare(tela.nomeDe(depois), outroNome)
+        compare(tela.nomeDe(antes), digitado)
+        tela.focarLinha(0, "nome")
+        compare(lista.currentItem.campoNome.text, digitado)
+    }
+
+    function test_t018_par_recusado_pelo_nucleo() {
+        nova("a", forns[0])
+        nova("b", forns[0])
+        nova("c", forns[0])
+        abrir()
+        tela.irPara("novas")
+        assentou()
+        tela.tratarErroDoLote({campo: "linhas:" + JSON.stringify(["b", "a"]), erro: "Par repetido"})
+        compare(tela.contagemNovas().problemas, 2)
+        verify(tela.problemaDe("a").includes(tela.nomeDe("b")))
+        verify(tela.problemaDe("b").includes(tela.nomeDe("a")))
+        tela.mudarNome("b", "NOME CORRIGIDO")
+        verify(tela.problemaDe("a").includes("NOME CORRIGIDO"))
+        tela.tratarErroDoLote({campo: "linha:c", erro: "Confira a unidade"})
+        for (const id of ["a", "b"]) {
+            tela.alternar(id)
+            compare(tela.contagemNovas().problemas, 1)
+            compare(tela.problemaDe("c"), "Confira a unidade")
+            tela.alternar(id)
+            compare(tela.contagemNovas().problemas, 3)
+            tela.descartar(id)
+            compare(tela.contagemNovas().problemas, 1)
+            tela.voltarAtras(id)
+            compare(tela.contagemNovas().problemas, 3)
+            tela.ligar(id, "achada")
+            compare(tela.contagemNovas().problemas, 1)
+            tela.voltarAtras(id)
+            compare(tela.contagemNovas().problemas, 3)
+        }
+        compare(quantos("xml_lote_aplicar"), 0)
+    }
+
+    function test_t018_par_no_filtro() {
+        nova("a", forns[0])
+        nova("b", forns[0])
+        nova("c", forns[1])
+        abrir()
+        tela.irPara("novas")
+        assentou()
+        tela.tratarErroDoLote({campo: "linhas:" + JSON.stringify(["b", "a"]), erro: "Par repetido"})
+        compare(tela.contagemNovas().problemas, 2)
+        tela.escolherFiltroNovas("f:" + forns[0])
+        assentou()
+        compare(tela.ordemNovas.length, 2)
+        compare(tela.contagemNovas().problemas, 2, "perdeu o par ao filtrar")
+        tela.escolherFiltroNovas("f:" + forns[1])
+        assentou()
+        compare(tela.ordemNovas.length, 1)
+        compare(tela.contagemNovas().problemas, 0)
+        tela.escolherFiltroNovas("")
+        assentou()
+        compare(tela.ordemNovas.length, 3)
+        compare(tela.contagemNovas().problemas, 2, "o par não voltou em Todos")
+        Api.respostas.xml_triagem = f => {
+            const r = triagem(f)
+            for (const item of r.dados.itens)
+                if (item.pendenciaId === "b") item.impressao = "outra"
+            return r
+        }
+        tela.escolherFiltroNovas("f:" + forns[0])
+        assentou()
+        compare(tela.ordemNovas.length, 2)
+        compare(tela.contagemNovas().problemas, 0, "ficou o aviso antigo depois da mudança")
+        compare(quantos("xml_lote_aplicar"), 0)
+    }
+
+    function test_t018_descartar_com_nome_invalido() {
+        nova("a", forns[0])
+        nova("b", forns[1])
+        abrir()
+        tela.irPara("novas")
+        assentou()
+        tela.mudarNome("a", "x".repeat(121))
+        tela.tratarErroDoLote({campo: "linha:a", erro: "Corrija o nome"})
+        compare(tela.contagemNovas().problemas, 1)
+        tela.descartar("a")
+        compare(tela.contagemNovas().problemas, 0)
+        compare(tela.problemaDe("a"), "")
+        tela.voltarAtras("a")
+        compare(tela.problemaDe("a"), "Corrija o nome")
+        tela.descartar("a")
+        tela.escolherFiltroNovas("f:" + forns[1])
+        assentou()
+        compare(tela.contagemNovas().problemas, 0)
+        tela.escolherFiltroNovas("")
+        assentou()
+        tela.voltarAtras("a")
+        compare(tela.problemaDe("a"), "Corrija o nome", "perdeu o aviso durante a troca de fornecedor")
+        tela.mudarNome("a", "CORRIGIDO")
+        compare(tela.contagemNovas().problemas, 0)
+        compare(quantos("xml_lote_aplicar"), 0)
+    }
+
+    function test_t040_filtro_sem_reler_as_mesmas_paginas() {
+        for (let i = 0; i < 402; ++i) nova("n" + i, forns[i % 2])
+        // O núcleo faz a triagem por id. A lista e as páginas seguem a data
+        // de criação antes do id. Usar ordens distintas no mesmo conjunto.
+        Api.respostas.xml_triagem = f => {
+            const r = triagem(f)
+            r.dados.itens.sort((a,b) => a.pendenciaId.localeCompare(b.pendenciaId))
+            return r
+        }
+        abrir()
+        tela.irPara("novas")
+        assentou()
+        const paginas = quantos("xml_pendencias_pagina"), triagens = quantos("xml_triagem")
+        verify(paginas >= 3)
+        tela.mudarNome("n0", "NOME DO PRIMEIRO")
+        tela.alternar("n2")
+        tela.escolherFiltroNovas("f:" + forns[1])
+        assentou()
+        compare(quantos("xml_triagem"), triagens + 1)
+        compare(tela.ordemNovas.length, 201)
+        compare(tela.ordemNovas[0], "n1")
+        compare(tela.ordemNovas[200], "n401")
+        compare(tela.infoNovas.n1.codigoOriginal, "Cn1")
+        compare(tela.nomeDe("n401"), "PECA NOVA n401")
+        compare(quantos("xml_pendencias_pagina"), paginas, "pediu novamente as páginas sem mudança")
+        // Outra peça ganha uma descrição diferente no mesmo id entre as duas leituras.
+        espera[1].descricao = "NOME ATUALIZADO NA NOTA"
+        espera[1].original = "NOVO"
+        espera[1].vale = true
+        tela.carregar("novas")
+        assentou()
+        verify(quantos("xml_pendencias_pagina") > paginas)
+        compare(tela.nomeDe("n1"), espera[1].descricao)
+        compare(tela.infoNovas.n1.codigoOriginal, "NOVO")
+        verify(tela.infoNovas.n1.valeConferir)
+        tela.escolherFiltroNovas("")
+        assentou()
+        compare(tela.ordemNovas.length, 402)
+        compare(tela.nomeDe("n0"), "NOME DO PRIMEIRO")
+        verify(!tela.marcada("n2"))
+    }
+
     // O número de cada motivo é o do núcleo.
     function test_motivo_pela_conta_do_nucleo() {
         escolha("e1", "codigo_original", forns[0], ["a"])
@@ -440,7 +644,7 @@ TestCase {
         const antes = quantos("xml_triagem")
         const l = item("linhaFornecedor1"), r = item("rolagemTriagem")
         r.contentY = r.contentHeight - r.height
-        wait(40)
+        prontoParaClique(l)
         mouseDoubleClickSequence(l)
         tryVerify(() => tela.filtroFornecedor === forns[1], 2000)
         assentou()
@@ -542,8 +746,9 @@ TestCase {
         abrir()
         const r = item("rolagemTriagem")
         r.contentY = r.contentHeight - r.height
-        wait(40)
-        mouseDoubleClickSequence(item("motivo2"))
+        const linha = item("motivo2")
+        prontoParaClique(linha)
+        mouseDoubleClickSequence(linha)
         tryCompare(tela, "pagina", "escolhas")
         wait(60)
         compare(tela.indiceEscolha, 0)
@@ -652,7 +857,7 @@ TestCase {
         compare(quem(), "botaoDesfazerCertezas", "a lista tomou o cursor")
         compare(tela.pagina, "triagem")
     }
-    // Só o gerente resolve o que falta: não há botão de abrir, e a tela fica com o cursor.
+    // Restam só disputas em Duplicatas. Sem botão principal, a tela fica com o cursor.
     function test_cursor_sem_principal() {
         gerente("g1", forns[0])
         gerente("g2", forns[1])
@@ -700,22 +905,26 @@ TestCase {
 
     // ================================================================== O gerente
 
-    function test_linha_do_gerente_data() { return [{tag: "pode", pode: true}, {tag: "não pode", pode: false}] }
+    function test_linha_do_gerente_data() { return [{tag: "gerente", pode: true}, {tag: "caixa", pode: false}] }
     function test_linha_do_gerente(d) {
         pode = d.pode
+        if (!d.pode)
+            w.estado = Object.assign({}, w.estado, {usuario: {id: "u2", nome: "Bia", papel: "caixa", gerente: false}})
         nova("n1", forns[0])
         gerente("g1", forns[0])
         gerente("g2", forns[0])
         abrir()
-        compare(texto("textoGerente"), "2 esperam o gerente, em Diferenças entre caixas.")
-        compare(texto("botaoDiferencas"), d.pode ? "Abrir Diferenças entre caixas" : "(não está na tela)")
-        compare(texto("chameGerente"), d.pode ? "(não está na tela)" : "Para isto, chame um gerente.")
-        compare(texto("tituloMotivo"), "Com o gerente")
+        compare(tela.daLoja.usuario.gerente, d.pode)
+        compare(texto("textoGerente"), "2 itens para conferir em Duplicatas.")
+        compare(texto("botaoDiferencas"), "Abrir Diferenças entre caixas")
+        verify(item("botaoDiferencas").enabled)
+        compare(texto("chameGerente"), "(não está na tela)")
+        compare(texto("tituloMotivo"), "Em Duplicatas")
     }
 
     // ================================================================== Os estados
 
-    function oAviso() { return todos(w.contentItem, i => i.objectName === "cartaoDoAviso")[0] }
+    function oAviso() { return w.avisosDoAbismo }
     readonly property string mudaram: "Os cadastros mudaram desde a conferência."
     function test_cadastros_mudaram_data() { return [{tag: "pela frase"}, {tag: "pelo aviso"}] }
     function test_cadastros_mudaram(d) {
@@ -745,8 +954,9 @@ TestCase {
         compare(quantos("xml_triagem"), antes, "o botão do aviso conferiu fora de hora")
         tela.estado = "velha"
         // Dispensar o aviso não tira a frase da tela, nem trocar de página.
-        a.ativo = false
+        a.esvaziar()
         wait(60)
+        compare(a.total, 0)
         compare(texto("textoEstado"), mudaram, "a frase saiu com o aviso")
         tela.irPara("triagem")
         wait(60)
@@ -760,6 +970,73 @@ TestCase {
         verify(!item("textoEstado"))
         compare(tela.nomeDe("n1"), "NOME QUE EU DIGITEI")
         verify(!tela.marcada("n2"), "a marca se perdeu")
+    }
+    function noAbismo() { return oAviso().vivas().map(k => oAviso().dizer(k)) }
+    function velha() {
+        for (let i = 0; i < 6; ++i) nova("n" + i, forns[0])
+        abrir()
+        oAviso().esvaziar()
+        tela.mudaramOsCadastros()
+        wait(60)
+        compare(noAbismo().map(a => [a.texto, a.botao]), [[mudaram, "Conferir de novo"]])
+    }
+    // 023: conferido pela frase da tela, o aviso sai junto, e volta se mudarem de novo. A tela que fecha também o leva.
+    function test_o_aviso_sai_com_a_conferencia() {
+        velha()
+        apertar("botaoEstado")
+        assentou()
+        compare(noAbismo().map(a => a.texto), [], "o aviso ficou dizendo que os cadastros mudaram")
+        tela.mudaramOsCadastros()
+        wait(60)
+        compare(noAbismo().map(a => a.texto), [mudaram], "o aviso não voltou")
+        abrir()
+        wait(300)
+        compare(noAbismo().map(a => a.texto), [], "o aviso ficou sem a tela dele")
+    }
+    // 023: o "Guardado às" passa pelo abismo, uma vez, e não fica parado no alto. Sem o abismo, o alto continua dizendo.
+    function noAlto() { const l = todos(tela, i => i.objectName === "guardadoAs" && aVista(i)); return l.length ? l[0].text : "" }
+    function test_o_guardado_passa_pelo_abismo() {
+        for (let i = 0; i < 6; ++i) nova("n" + i, forns[0])
+        abrir()
+        oAviso().esvaziar()
+        tela.soOlhar = true
+        tela.mudou()
+        tryVerify(() => guardado !== "", 5000, "não guardou")
+        tryVerify(() => noAbismo().some(a => a.texto === "Guardado às 14:32" && a.tipo === "info"), 1500, "CALOU")
+        compare(noAlto(), "", "DITO_DUAS_VEZES")
+        oAviso().esvaziar()
+        tela.mudou()
+        wait(2600)
+        compare([noAbismo().map(a => a.texto), noAlto()], [[], ""], "REPETIU_A_CADA_GUARDADA")
+        w.abismoLigado = false
+        tryVerify(() => noAlto() === "Guardado às 14:32", 1500, "SEM_O_ABISMO_NINGUEM_DIZ")
+        w.abismoLigado = true
+    }
+    // Com outra tela em cima (o F11), o botão do aviso confere e diz que conferiu.
+    Component { id: outraTela; Item { property string nomeNaNavegacao: "Outra tela" } }
+    function test_conferir_com_outra_tela_em_cima_data() { return [{tag: "deu certo"}, {tag: "não deu", falha: true}] }
+    function test_conferir_com_outra_tela_em_cima(d) {
+        velha()
+        const p = pilha(), antes = quantos("xml_triagem")
+        p.push(outraTela, {}, StackView.Immediate)
+        wait(60)
+        verify(!tela.visible)
+        if (d.falha) recusa = {triagem: {ok: false, erro: "Não deu certo agora"}}
+        oAviso().agir(oAviso().vivas()[0], false)
+        assentou()
+        verify(quantos("xml_triagem") > antes, "não conferiu")
+        compare(noAbismo().map(a => [a.texto, a.tipo]),
+                [d.falha ? ["Não deu para conferir os cadastros agora. Volte às pendências e tente de novo.", "erro"]
+                         : ["Cadastros conferidos. Volte às pendências para continuar.", "ok"]], "a pessoa ficou sem resposta")
+        p.pop(StackView.Immediate)
+        oAviso().esvaziar()
+        // Com a tela à vista, a própria tela é a resposta.
+        recusa = ({})
+        tela.mudaramOsCadastros()
+        wait(60)
+        oAviso().agir(oAviso().vivas()[0], false)
+        assentou()
+        compare(noAbismo().map(a => a.texto), [])
     }
     // Sem a triagem lida, nenhum monte diz zero; a frase não mente sobre o que foi gravado.
     function test_falha_ao_abrir() {
@@ -821,6 +1098,41 @@ TestCase {
     }
 
     // ================================================================== Nada se perde
+
+    function test_gravarAntesDeDesfazer_data() {
+        return [{tag: "ligacao"}, {tag: "emAndamento"}]
+    }
+    function test_gravarAntesDeDesfazer(d) {
+        lotes = [{id: "L9", tipo: "novas", estado: "feito", quantos: 1,
+                  itens: [{acao: "criar", produtoId: "achada", descricao: "Peça achada"}],
+                  quando: "2026-12-24T10:00:00", quem: "Ana"}]
+        if (d.tag === "ligacao") {
+            nova("n1", forns[0])
+            abrir()
+            tela.ligar("n1", "achada")
+        } else {
+            deixarPelaMetade()
+        }
+        recusa = {guardar: {ok: false, erro: "Sem espaço para guardar."}}
+        tela.verFeito()
+        verify(tela.rascunhoFalhou)
+        const antes = quantos("xml_lote_itens")
+        tela.desfazer("L9")
+        compare(quantos("xml_lote_itens"), antes, "abriu a prévia sem guardar a escolha")
+        verify(!ServicosDaTela.temJanelinhaAberta)
+        compare(quantos("xml_lote_desfazer"), 0)
+        const aviso = oAviso()
+        tryVerify(() => aviso.ativo && aviso.texto.includes("guardar suas escolhas"))
+        aviso.esvaziar()
+        recusa = ({})
+        tela.desfazer("L9")
+        verify(!tela.rascunhoFalhou)
+        const e = JSON.parse(guardado).estado
+        compare(d.tag === "ligacao" ? e.ligacoes.n1.produtoId : e.emAndamento.e1.buscada, "achada")
+        compare(quantos("xml_lote_itens"), antes + 1)
+        tryVerify(() => ServicosDaTela.temJanelinhaAberta, 2000)
+        compare(quantos("xml_lote_desfazer"), 0, "desfez sem confirmação")
+    }
 
     // Marca a segunda opção da escolha `qual`, com a busca e o "Fazer o mesmo".
     function deixarPelaMetade() {
@@ -890,9 +1202,18 @@ TestCase {
             const antes = tela
             abrir()
             verify(tela !== antes)
-            verify(aTela().includes("Você tinha um trabalho em andamento aqui, guardado às 14:32. Ele continua de onde parou."), String(aTela()))
+            conferirAVolta()
         }
         conferirAMetade(d.tag)
+    }
+    // 023: o trabalho retomado é dito no abismo, e não solto na tela. Sem o abismo, a frase fica na tela, sem o cartão.
+    readonly property string retomado: "Você tinha um trabalho em andamento aqui, guardado às 14:32. Ele continua de onde parou."
+    function conferirAVolta() {
+        verify(noAbismo().some(a => a.texto === retomado && a.tipo === "info"), "o abismo não disse: " + noAbismo().map(a => a.texto))
+        verify(!aTela().includes(retomado), "a frase está nos dois lugares")
+        w.abismoLigado = false
+        verify(aTela().includes(retomado), String(aTela()))
+        w.abismoLigado = true
     }
     // Só a peça da busca, sem tocar em mais nada depois dela.
     function test_a_peca_da_busca_sozinha_data() { return ["esc", "seta", "queda"].map(t => ({tag: t})) }
@@ -970,6 +1291,38 @@ TestCase {
         assentou()
         compare(Object.keys(tela.emAndamento).length, 0)
     }
+    function test_rev4_quarta_opcao_pelo_teclado() {
+        escolha("e1", "gtin_ambiguo", forns[0], ["p1", "p2", "p3"])
+        abrir()
+        apertar("botaoComecarEscolhas")
+        wait(60)
+        compare(tela.opcoesDe(tela.itemEscolha()).length, 4)
+        tela.proxima()
+        verify(tela.erroEscolha.includes("4"))
+        keyClick(Qt.Key_4)
+        compare(tela.opcaoMarcada, 3)
+    }
+    function test_rev4_mesma_descricao_deixa_escolher_qual_das_pecas() {
+        escolha("e1", "possivel_duplicata_descricao", forns[0], ["p1", "p2"])
+        abrir()
+        apertar("botaoComecarEscolhas")
+        wait(60)
+        const ops = tela.opcoesDe(tela.itemEscolha())
+        compare(ops.filter(o => o.acao === "ligar").map(o => o.produtoId), ["p1", "p2"])
+        verify(ops[0].titulo.includes("P1") && ops[1].titulo.includes("P2"))
+        keyClick(Qt.Key_2)
+        compare(tela.emAndamento.e1.produtoId, "p2")
+    }
+    function test_rev4_barras_ambiguas_sem_candidata_permite_buscar() {
+        escolha("e1", "gtin_ambiguo", forns[0], [])
+        abrir()
+        apertar("botaoComecarEscolhas")
+        wait(60)
+        const ops = tela.opcoesDe(tela.itemEscolha())
+        verify(ops.some(o => o.acao === "buscar"))
+        verify(ops.some(o => o.acao === "nova"))
+        compare(tela.opcaoMarcada, -1)
+    }
     // A opção volta pelo que ela faz: com as candidatas trocadas, a marca não passa para outra peça.
     function test_a_marca_nao_troca_de_peca() {
         escolha("e1", "gtin_ambiguo", forns[0], ["p1", "p2"])
@@ -1025,6 +1378,43 @@ TestCase {
         verify(guardado !== "", "o trabalho guardado foi jogado fora")
         verify(tela.guardarRascunhoAgora())
         compare(JSON.parse(guardado).estado.emAndamento.e1.opcao, 2)
+    }
+    // Um fornecedor acabou com o de outro ainda por decidir. O que a pessoa desmarcou no outro mudou quando o cadastro em
+    // lote já rodava: a guarda espera a vez dela, sem dizer que falhou, e o Fim não conta como resolvido o que ficou.
+    function test_o_fim_de_um_fornecedor_nao_perde_o_do_outro() {
+        nova("n1", forns[0]); nova("n2", forns[0]); nova("n3", forns[1]); nova("n4", forns[1])
+        abrir()
+        tela.irPara("novas")
+        assentou()
+        tela.alternar("n3")
+        tela.escolherFiltroNovas("f:" + forns[0])
+        assentou()
+        Api.consultasSuspensas = true
+        recusa = {guardar: {ok: false, erro: "Aguarde: o Rustinho ainda está terminando a operação anterior."}}
+        Api.chamados = []
+        tela.mudou()
+        wait(2600)
+        const pediu = quantos("trabalho_guardar"), falhou = tela.rascunhoFalhou
+        espera = espera.filter(x => x.forn === forns[1])
+        recusa = ({})
+        Api.consultasSuspensas = false
+        tela.carregar("novas")
+        assentou()
+        tryVerify(() => guardado !== "", 4000, "A_ESCOLHA_DO_OUTRO_SE_PERDEU")
+        verify(JSON.parse(guardado).estado.desmarcadas.n3)
+        compare([pediu, falhou], [0, false], "FALHOU_EM_VEZ_DE_ESPERAR")
+        compare(tela.pagina, "fim")
+        compare(texto("tituloFim"), "Pronto: as 2 pendências deste fornecedor foram resolvidas.")
+        compare(texto("faltamDeOutros"), "Ainda há 2 de outros fornecedores.")
+        apertar("botaoVerOutros")
+        assentou()
+        compare([tela.pagina, tela.restantes(), tela.marcada("n3"), tela.marcada("n4")], ["triagem", 2, false, true])
+        // Sem filtro, o Fim continua contando tudo.
+        espera = []
+        tela.carregar("novas")
+        assentou()
+        compare(texto("tituloFim"), "Pronto: as 4 pendências foram resolvidas.")
+        verify(!item("faltamDeOutros"))
     }
     // O nome digitado em Peças novas, sem sair do campo.
     function test_nome_digitado() {

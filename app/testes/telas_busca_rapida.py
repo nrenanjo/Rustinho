@@ -4,7 +4,7 @@
 Abre o Rustinho de verdade numa tela virtual 1920 × 1080 (Xvfb), no ambiente
 neutro dos outros roteiros, com a loja de 20.000 peças da 7.5, montada PELO
 NÚCLEO (`nucleo/tests/lojas_de_teste.rs::montar_lista_continua`, em release).
-A loja montada fica guardada em `target/lojas_de_teste/` (a chave é o conteúdo
+A loja montada fica guardada em RUSTINHO_CACHE_LOJAS ou sob TMPDIR (a chave é o conteúdo
 das migrações e da montagem): a próxima rodada copia a pasta em vez de montar
 de novo. Cada rodada usa a sua cópia.
 
@@ -18,6 +18,7 @@ da 7.6):
      a lista final chegar. A pausa é medida dentro do programa por um relógio
      de 16 ms (só com --textos-da-tela; linhas TESTE_PAUSA do registro);
   R4 nenhum TypeError/ReferenceError no registro.
+  R5 todas as edições, inclusive a limpeza, confirmadas em ordem no disco.
 
 A digitação tem duas partes:
   A. 30 teclas com 20 ms entre elas (o texto, cinco apagadas e o fim), como
@@ -29,6 +30,7 @@ A digitação tem duas partes:
 
 Os tempos de cada busca (TESTE_BUSCA_PRONTA) e as pausas vão para o resultado.
 
+    python3 app/testes/telas_busca_rapida.py --preparar-loja  (antes da rodada, sem Xvfb)
     python3 app/testes/telas_busca_rapida.py [pasta para as fotos]
 
 RUSTINHO_LOJA_PECAS=<n> muda o número de peças (só para ensaio; o critério da
@@ -36,7 +38,6 @@ RUSTINHO_LOJA_PECAS=<n> muda o número de peças (só para ensaio; o critério d
 Sai com 0 se aprovado.
 """
 
-import glob
 import hashlib
 import os
 import re
@@ -45,6 +46,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor, wait
 
 os.environ.setdefault("RUSTINHO_TELA", ":74")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -81,9 +83,10 @@ def chave_da_loja():
     return h.hexdigest()[:16]
 
 
-def preparar_loja(destino):
+def preparar_loja(destino=None):
     """Copia a loja guardada (fora de `target/`, sob TMPDIR) ou monta, guarda e copia. Devolve (segundos, montou)."""
     raiz_cache = os.environ.get("RUSTINHO_CACHE_LOJAS") or os.path.join(tempfile.gettempdir(), "rustinho-lojas-de-teste")
+    print(f"Buscando a loja de {PECAS} peças em {raiz_cache}", flush=True)
     guardada = os.path.join(raiz_cache, f"lista_continua_{PECAS}_{chave_da_loja()}")
     inicio = time.time()
     montou = False
@@ -91,11 +94,20 @@ def preparar_loja(destino):
         montando = f"{guardada}.montando.{os.getpid()}"
         shutil.rmtree(montando, ignore_errors=True)
         os.makedirs(os.path.dirname(guardada), exist_ok=True)
-        base._aux_nucleo.executar(
-            "lojas_de_teste", "montar_lista_continua",
-            {"RUSTINHO_LOJA_TESTE": montando, "RUSTINHO_LOJA_PECAS": str(PECAS)},
-            release=True, raiz=base.RAIZ,
-        )
+        binario = os.environ.get("RUSTINHO_BIN_LOJAS_RELEASE", "")
+        programa = binario if os.access(binario, os.X_OK) else "cargo test --release"
+        print(f"Montando {PECAS} peças pelo núcleo ({programa})", flush=True)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            tarefa = pool.submit(base._aux_nucleo.executar, "lojas_de_teste", "montar_lista_continua",
+                                 {"RUSTINHO_LOJA_TESTE": montando, "RUSTINHO_LOJA_PECAS": str(PECAS)},
+                                 release=True, raiz=base.RAIZ)
+            while wait([tarefa], timeout=30).not_done:
+                banco = os.path.join(montando, "rustinho.db")
+                estado = f"banco com {os.path.getsize(banco)} bytes" if os.path.isfile(banco) else "sem banco ainda"
+                print(f"Montagem em curso há {time.time() - inicio:.0f} s, {estado}", flush=True)
+            tarefa.result()
+        if not os.path.isfile(os.path.join(montando, "rustinho.db")):
+            raise RuntimeError("montar_lista_continua não produziu a loja")
         try:
             os.rename(montando, guardada)
         except OSError:
@@ -105,8 +117,9 @@ def preparar_loja(destino):
             else:
                 shutil.rmtree(montando, ignore_errors=True)
         montou = True
-    shutil.rmtree(destino, ignore_errors=True)
-    shutil.copytree(guardada, destino)
+    if destino is not None:
+        print("Copiando a loja para a rodada", flush=True)
+        shutil.copytree(guardada, destino)
     return time.time() - inicio, montou
 
 
@@ -127,8 +140,10 @@ def lista(textos):
 
 def nomes_na_tela(textos):
     geos = {(x, y) for x, y, t in textos if t.startswith("GEO:nomePeca:")}
+    recortes = {tuple(map(int, t[8:].split(","))) for _, _, t in textos if t.startswith("RECORTE:")}
     return [t for x, y, t in sorted(textos, key=lambda v: v[1])
-            if (x, y) in geos and not t.startswith(("GEO:", "RET:"))]
+            if (x, y) in geos and (x, y) not in recortes
+            and not t.startswith(("GEO:", "RET:", "TOQUE:", "TEXTO:", "COR:", "TESTE_"))]
 
 
 def texto_do_campo(textos, g):
@@ -154,6 +169,22 @@ def linhas_do_registro(arquivo, prefixo):
     return saida
 
 
+def conferir_gravacoes(arquivo, inicio_ms, fim_ms):
+    # Mais de uma visita pode observar o mesmo sinal. O identificador é
+    # da edição enviada, não da tela que recebeu a confirmação.
+    recebidas = {}
+    for quando, resto in linhas_do_registro(arquivo, "TESTE_BUSCA_DISCO"):
+        if inicio_ms <= quando <= fim_ms:
+            ms, pedido, ok = resto.split(":")
+            recebidas[int(pedido)] = (int(ms), ok == "true")
+    # Texto inicial, apagadas, fim, limpeza do campo, texto final.
+    esperadas = len(TEXTO_A) + APAGAR_A + len(FIM_A) + 1 + len(TEXTO_B)
+    maior = max((ms for ms, _ in recebidas.values()), default=0)
+    total = sum(1 for _, salvo in recebidas.values() if salvo)
+    certo = total == len(recebidas) == esperadas and list(recebidas) == sorted(recebidas)
+    return certo, f"{total}/{esperadas} edições confirmadas, maior espera até gravar {maior} ms"
+
+
 def teclar(texto_ou_tecla, atraso_ms, tecla=False, vezes=1):
     """Uma tecla por vez, com o atraso entre elas (o xdotool espera dentro dele)."""
     if tecla:
@@ -162,8 +193,23 @@ def teclar(texto_ou_tecla, atraso_ms, tecla=False, vezes=1):
         base.xdo("type", "--delay", str(atraso_ms), texto_ou_tecla)
 
 
+def esperar_tela(rr, etapa, pronta):
+    print(etapa, flush=True)
+    fim = time.monotonic() + 45
+    while time.monotonic() < fim:
+        t = rr.textos()
+        if marcador(t, "TESTE_MOVIMENTO_ATIVO") == "0" and pronta(t):
+            return t
+        time.sleep(0.25)
+    raise RuntimeError(f"{etapa} excedeu o prazo (pilha {marcador(t, 'TESTE_PILHA')}, lista {lista(t)})")
+
+
 def main():
-    for p in ("Xvfb", "xdotool", "import", "cargo"):
+    if sys.argv[1:] == ["--preparar-loja"]:
+        segundos, montou = preparar_loja()
+        print(f"Loja de {PECAS} peças pronta em {segundos:.0f} s (montou={montou})")
+        return
+    for p in ("Xvfb", "xdotool", "import"):
         if not shutil.which(p):
             sys.exit(f"Falta o programa {p}")
 
@@ -171,8 +217,7 @@ def main():
     os.makedirs(fotos, exist_ok=True)
     pasta = tempfile.mkdtemp(prefix="rustinho-dados-busca-rapida-")
 
-    xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, "1920x1080x24"), stderr=subprocess.DEVNULL)
-    time.sleep(1)
+    xvfb = None
     resultados = {}
     info = []
 
@@ -180,28 +225,25 @@ def main():
         resultados[codigo] = (bool(certo), nome, detalhe)
 
     try:
-        if xvfb.poll() is not None:
-            sys.exit(f"Xvfb não abriu na tela {TELA}")
         segundos, montou = preparar_loja(os.path.join(pasta, "loja"))
         info.append(f"loja de {PECAS} peças {'montada pelo núcleo e guardada' if montou else 'copiada da guardada'}"
                     f" em {segundos:.0f} s")
         sha = subprocess.run(["sha256sum", os.path.join(pasta, "loja", "rustinho.db")],
                              capture_output=True, text=True).stdout.split()[0]
         info.append(f"banco da rodada (antes de abrir): sha256 {sha}")
+        print(info[0], flush=True)
+        xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, "1920x1080x24"), stderr=subprocess.DEVNULL)
+        time.sleep(1)
+        if xvfb.poll() is not None:
+            sys.exit(f"Xvfb não abriu na tela {TELA}")
         rr = u.Rustinho(os.path.join(pasta, "loja"), "TelaPecas", {}, fotos, "busca_rapida")
         try:
-            for _ in range(150):
-                s = subprocess.run(["xdotool", "search", "--onlyvisible", "--class", "rustinho"],
-                                   env=dict(os.environ, DISPLAY=TELA), capture_output=True, text=True)
-                if s.stdout.split():
-                    break
-                time.sleep(0.2)
-            time.sleep(0.5)
+            # O construtor já espera a janela visível e verifica se o processo terminou.
             rr.redimensionar(1920, 1080)
             time.sleep(1)
             rr.entrar("Ana")
-            time.sleep(3.0)
-            t = rr.textos()
+            t = esperar_tela(rr, "Abrindo Peças", lambda t: "campoDeBusca" in u.geos(t) and lista(t) and lista(t)[0])
+            pilha = int(marcador(t, "TESTE_PILHA"))
             info.append(f"lista ao abrir: {lista(t)}")
             g = u.geos(t)
             rr.clicar_em(g["campoDeBusca"])
@@ -214,6 +256,7 @@ def main():
             time.sleep(0.4)
 
             # ---- Digitação (nada de ler a tela no meio: ler a tela também pausa a janela) ----
+            print("Digitando as duas sequências", flush=True)
             inicio_ms = int(time.time() * 1000)
             teclar(TEXTO_A, 20)
             teclar("BackSpace", 20, tecla=True, vezes=APAGAR_A)
@@ -238,10 +281,10 @@ def main():
 
             # ---- O caminho de sempre: abrir a peça e voltar lê a lista de novo ----
             base.xdo("key", "Return")
-            time.sleep(2.5)
+            esperar_tela(rr, "Abrindo a ficha", lambda t: marcador(t, "TESTE_PILHA") == str(pilha + 1))
             base.xdo("key", "Escape")
-            time.sleep(3.0)
-            de_novo = rr.textos()
+            de_novo = esperar_tela(rr, "Relendo a lista", lambda t: marcador(t, "TESTE_PILHA") == str(pilha)
+                                   and marcador(t, "TESTE_BUSCA") == TEXTO_FINAL and nomes_na_tela(t))
             rr.foto("-2-lida-de-novo")
             l_de_novo = lista(de_novo)
             n_de_novo = nomes_na_tela(de_novo)
@@ -268,6 +311,9 @@ def main():
             info.append(f"lista depois de digitar: {l_rapida}, busca “{busca_da_lista}”, primeiras {n_rapida[:3]}")
             info.append(f"lista lida de novo: {l_de_novo}, primeiras {n_de_novo[:3]}")
 
+            gravou, resumo = conferir_gravacoes(rr.saida, inicio_ms, fim_ms)
+            info.append(resumo)
+            conferir("R5", "cada edição foi confirmada em ordem no disco", gravou, resumo)
             conferir("R1", "o campo mostra todas as letras, na ordem",
                      TEXTO_FINAL in campo, f"campo {campo}")
             conferir("R2", "a lista final é a da busca do texto final (igual à lida de novo pelo caminho de sempre)",
@@ -275,7 +321,7 @@ def main():
                      and l_rapida[:3] == l_de_novo[:3] and n_rapida and n_rapida == n_de_novo,
                      f"busca “{busca_da_lista}”; {l_rapida} × {l_de_novo}; {n_rapida[:3]} × {n_de_novo[:3]}")
             conferir("R3", f"nenhuma pausa da janela passa de {PAUSA_MAXIMA_MS} ms enquanto se digita",
-                     all(p <= PAUSA_MAXIMA_MS for p in na_digitacao) and tempos,
+                     all(p <= PAUSA_MAXIMA_MS for p in na_digitacao) and ultima,
                      f"maior pausa {max(na_digitacao) if na_digitacao else 0} ms; "
                      f"{sum(1 for p in na_digitacao if p > PAUSA_MAXIMA_MS)} acima de {PAUSA_MAXIMA_MS} ms")
         finally:
@@ -285,8 +331,9 @@ def main():
         conferir("R4", "nenhum TypeError/ReferenceError no registro", not erros, f"{erros[:3]}")
     finally:
         shutil.rmtree(pasta, ignore_errors=True)
-        xvfb.terminate()
-        xvfb.wait()
+        if xvfb is not None:
+            xvfb.terminate()
+            xvfb.wait(timeout=10)
 
     for linha in info:
         print(f"  · {linha}")
@@ -300,7 +347,7 @@ def main():
             reprovado = True
     certas = sum(1 for c in resultados.values() if c[0])
     print(f"\n{certas} de {len(resultados)} conferências certas; fotos em {fotos}")
-    sys.exit(1 if reprovado or len(resultados) != 4 else 0)
+    sys.exit(1 if reprovado or len(resultados) != 5 else 0)
 
 
 if __name__ == "__main__":

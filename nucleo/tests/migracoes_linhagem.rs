@@ -11,8 +11,9 @@
 //!   gerada aplicando os `.sql` de `nucleo/src/migracoes/` em ordem, como
 //!   `estrutura::aplicar_migracao` (a que recria tabelas roda sem chaves
 //!   estrangeiras e com `legacy_alter_table`). Os gatilhos ficam de fora:
-//!   nenhuma migração cria gatilho, o programa os cria ao abrir
-//!   (`sync::criar_gatilhos`).
+//!   o programa os cria ao abrir (`sync::criar_gatilhos`). As migrações criam só
+//!   os dois de [`GATILHOS_DAS_MIGRACOES`], que o programa também confere e repõe
+//!   ao abrir; eles são comparados à parte.
 //! - Amostras: `amostras_dev3/` (veja o LEIA-ME de lá), sempre abertas em cópia.
 //! - Travas (passam hoje): a estrutura esperada é a do programa; a amostra
 //!   dev.3.2/24 é a 24 desta linha e abre; as amostras dev.3 não são; a
@@ -43,6 +44,10 @@ const REDEFINIDOS_NA_HISTORIA: &[(usize, &str)] =
 /// definições diferentes. Por isso a conferência é pelo conteúdo (DP-50), não
 /// pelo número nem pelo nome.
 const MESMO_NOME_NAS_DUAS_0024: &[(&str, &str)] = &[("table", "produto_gtin"), ("index", "produto_gtin_codigo")];
+
+/// Os únicos gatilhos que uma migração cria (0055): o orçamento acompanha as vendas dele que chegam na troca de dados.
+/// `dados::gatilhos::dos_orcamentos` lê a mesma declaração e os repõe a cada abertura. Nenhum outro entra aqui.
+const GATILHOS_DAS_MIGRACOES: &[&str] = &["orcamento_apos_chegada", "orcamento_apos_mudanca"];
 
 /// A partir desta migração (a primeira da dev.3.3) vale a regra dos nomes da linha dev.3.
 const PRIMEIRA_DA_DEV33: usize = 25;
@@ -167,6 +172,17 @@ fn estrutura(c: &Connection) -> Estrutura {
         .collect()
 }
 
+/// Os gatilhos do banco: nome → (tabela, definição com os espaços normalizados).
+fn gatilhos(c: &Connection) -> BTreeMap<String, (String, String)> {
+    let mut st =
+        c.prepare("SELECT name, tbl_name, sql FROM sqlite_master WHERE type = 'trigger' ORDER BY name").unwrap();
+    st.query_map([], |l| Ok((l.get(0)?, (l.get(1)?, l.get::<_, String>(2)?))))
+        .unwrap()
+        .map(Result::unwrap)
+        .map(|(nome, (tabela, sql))| (nome, (tabela, sql.split_whitespace().collect::<Vec<_>>().join(" "))))
+        .collect()
+}
+
 fn estrutura_esperada(ate: usize) -> Estrutura {
     let c = Connection::open_in_memory().unwrap();
     montar(&c, ate);
@@ -285,15 +301,22 @@ fn estrutura_esperada_e_a_do_programa() {
     let n = versao_da_estrutura();
     let c = Connection::open_in_memory().unwrap();
     montar(&c, n);
-    let gatilhos: i64 =
-        c.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger'", [], |l| l.get(0)).unwrap();
-    assert_eq!(gatilhos, 0, "uma migração criou gatilho: a comparação sem gatilhos deixa de valer");
+    let das_migracoes = gatilhos(&c);
+    assert_eq!(
+        das_migracoes.keys().collect::<Vec<_>>(),
+        GATILHOS_DAS_MIGRACOES,
+        "uma migração criou outro gatilho: a comparação sem gatilhos deixa de valer"
+    );
     let p = Pasta::nova("programa");
     let db = p.0.join("rustinho.db");
     drop(Banco::abrir(&db).unwrap());
     assert_eq!(versao(&db), n as i64);
     let d = diferencas(&estrutura(&c), &estrutura_de(&db));
     assert!(d.is_empty(), "o banco novo do programa não tem a estrutura esperada {n}: {d:#?}");
+    let do_programa = gatilhos(&Connection::open(&db).unwrap());
+    for (nome, certo) in &das_migracoes {
+        assert_eq!(do_programa.get(nome), Some(certo), "{nome}: o banco do programa tem outro gatilho");
+    }
 }
 
 /// A amostra da dev.3.2 é a estrutura 24 desta linha.

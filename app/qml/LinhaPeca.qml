@@ -1,21 +1,16 @@
 import QtQuick
+import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import rustinho
 
 // Uma peça na lista de resultados (faixas alternadas, como no livro).
-Rectangle {
+LinhaBase {
     id: linha
     property var item: ({})
     property int indice: 0
     property bool atual: false
 
     signal abrir()
-
-    readonly property bool par: (indice + 1) % 2 === 0
-    // Faixas alternadas (V-6): no roxo, clara e escura com o texto invertido.
-    readonly property color corBase: Tema.faixa(par)
-    readonly property color corTexto: atual ? Tema.tintaAtual : Tema.tintaDaFaixa(par)
-    readonly property color corSuave: atual ? Tema.claroSuave(0.78) : Tema.tintaSuaveDaFaixa(par)
 
     // Código do fornecedor como identificação principal da primeira coluna (dev.3.2):
     // quando não houver código de fornecedor associado, exibe um traço ("—"), nunca o código interno.
@@ -41,159 +36,100 @@ Rectangle {
 
     // 024 T071: o nome da peça nunca é cortado. Ele tem o lugar primeiro, e os balões só ficam ao lado quando cabem. Com
     // pouca largura (a janelinha "Qual é a peça?"), a coluna dele não chega: ele fica por cima das outras, na linha toda.
-    readonly property bool nomeEmCima: width < 900
+    readonly property bool nomeEmCima: compacta || (width < Tema.medida.janelinhaMaxima + Tema.medida.linha + Tema.e1
+        && (textoAchou !== "" || !!item.naoGtin || nomePeca.implicitWidth > apoio.width))
+    readonly property bool compacta: Tema.estreito || width < Tema.medida.janelinha + Tema.medida.linha
+    readonly property string nomeCompleto: (item.nome || "") + (item.ativo === false ? "  (inativa)" : "")
+    readonly property string complemento: [linha.item.marca, linha.item.codigoOriginal, linha.item.aplicacoes,
+                                              linha.item.entrada].filter(x => !!x).join("  ·  ")
+    readonly property string estoqueExibido: item.servico ? "serviço" : (item.estoque || "0") + " " + (item.unidade || "")
+    readonly property bool zerou: !item.servico && item.estoqueValor <= 0
+    readonly property bool minimo: !item.servico && !!item.estoqueBaixo && !zerou
+    readonly property string revenda: item.preco ? "R$ " + item.preco : "—"
 
-    radius: Tema.raio
-    color: atual ? Tema.atual : sobre.hovered ? Qt.darker(corBase, 1.04) : corBase
-    palette.window: Tema.superficie(color)
-    implicitHeight: Tema.estreito ? compacto.implicitHeight + 20 : Math.max(64, conteudo.implicitHeight + 22)
-
-    // Celular: nome e preço em cima; código do fornecedor, local e estoque embaixo.
-    ColumnLayout {
-        id: compacto
-        visible: Tema.estreito
-        x: 14
-        width: parent.width - 28
-        anchors.verticalCenter: parent.verticalCenter
-        spacing: 2
-        RowLayout {
-            spacing: 10
-            Layout.fillWidth: true
-            Text {
-                text: (linha.item.nome || "") + (linha.item.ativo ? "" : "  (inativa)")
-                textFormat: Text.PlainText
-                color: linha.corTexto
-                font.family: Tema.fonteLinha
-                font.weight: Font.Bold
-                font.pixelSize: 20
-                wrapMode: Text.Wrap
-                Layout.fillWidth: true
-            }
-            Text {
-                text: (linha.item.oferta ? "oferta  " : "") + (linha.item.preco ? "R$ " + linha.item.preco : "—")
-                textFormat: Text.PlainText
-                color: linha.corTexto
-                font.family: Tema.texto
-                font.weight: Font.Bold
-                font.pixelSize: 17
-                Layout.alignment: Qt.AlignTop
-            }
-        }
-        Text {
-            text: [linha.item.marca, linha.item.codigoOriginal, linha.item.aplicacoes].filter(x => !!x).join("  ·  ")
-            textFormat: Text.PlainText
-            visible: text !== ""
-            color: linha.corSuave
-            font.family: Tema.serifa
-            font.italic: true
-            font.pixelSize: 13
-            elide: Text.ElideRight
-            Layout.fillWidth: true
-        }
-        // Os balões ficam numa linha só deles: ao lado do código do fornecedor, tomavam o lugar dele.
-        GridLayout {
-            visible: achouC.texto !== "" || naoGtinC.texto !== ""
-            Layout.topMargin: 2
-            columns: achouC.implicitWidth + naoGtinC.implicitWidth + columnSpacing <= compacto.width ? 2 : 1
-            columnSpacing: 8
-            rowSpacing: 4
-            Balao {
-                id: achouC
-                larguraMaxima: compacto.width
-                texto: linha.textoAchou
-                escuro: linha.atual
-            }
-            Balao {
-                id: naoGtinC
-                objectName: "naoGtinLinha"
-                texto: linha.item.naoGtin ? "Cód.não-GTIN" : ""
-                verde: true
-            }
-        }
-        RowLayout {
-            spacing: 8
-            Layout.fillWidth: true
-            Text {
-                text: ["Cód. forn.: " + linha.codigoFornecedorExibido, linha.item.local].filter(x => !!x).join("  ·  ")
-                textFormat: Text.PlainText
-                color: linha.corSuave
-                font.family: Tema.texto
-                font.weight: Font.DemiBold
-                font.pixelSize: 13
-                elide: Text.ElideRight
-                Layout.fillWidth: true
-            }
-            Rectangle {
-                implicitWidth: estoqueC.implicitWidth + 16
-                implicitHeight: estoqueC.implicitHeight + 6
-                radius: height / 2
-                color: linha.item.estoqueBaixo && !linha.atual ? Tema.rosa : "transparent"
-                Text {
-                    id: estoqueC
-                    anchors.centerIn: parent
-                    text: linha.item.servico ? "serviço" : (linha.item.estoque || "0") + " " + (linha.item.unidade || "")
-                    textFormat: Text.PlainText
-                    color: linha.item.estoqueBaixo ? (linha.atual ? Tema.vermelhoSobre : Tema.vermelho) : linha.corTexto
-                    font.family: Tema.texto
-                    font.weight: Font.DemiBold
-                    font.pixelSize: 14
-                }
-            }
-        }
+    ordemDaLinha: indice
+    MarcaLaya {
+        linhaDaMarca: linha
+        visible: !!linha.item.sugeridaPeloLaya
     }
+    nomeDaLinha: [nomeCompleto, complemento, "código do fornecedor " + codigoFornecedorExibido,
+        item.sugeridaPeloLaya && textoAchou !== "Sugestão do Laya" ? "Sugestão do Laya" : "",
+        textoAchou, item.naoGtin ? "Cód.não-GTIN" : "", item.local, item.servico ? "serviço" : "estoque " + estoqueExibido,
+        zerou ? "sem estoque" : minimo ? "no mínimo ou abaixo" : "", item.oferta ? "oferta" : "",
+        "revenda " + revenda, item.precoManual ? "preço mudado à mão" : ""].filter(x => !!x).join(", ")
+    onAbriuLinha: abrir()
+    implicitHeight: Math.max(Tema.medida.linha, conteudo.implicitHeight + Tema.e2)
 
-    GridLayout {
+    // As duas listas e o cabeçalho compartilham a mesma régua.
+    component Colunas: QtObject {
+        readonly property real codigo: Tema.medida.seta * 2
+        readonly property real local: Tema.medida.botao * 2
+        readonly property real estoque: Tema.medida.linha + Tema.medida.seta
+        readonly property real preco: Tema.medida.linhaDupla * 2
+    }
+    component CabecalhoPecas: CabecalhoLista {
+        readonly property Colunas medidas: Colunas {}
+        visible: !Tema.estreito && width >= Tema.medida.janelinha + Tema.medida.linha
+        colunasDaLista: [
+            {titulo: "Cód. forn.", largura: medidas.codigo}, {titulo: "Peça e marca"},
+            {titulo: "Local", largura: medidas.local}, {titulo: "Estoque", largura: medidas.estoque, direita: true},
+            {titulo: "Revenda", largura: medidas.preco, direita: true}
+        ]
+    }
+    readonly property Colunas medidas: Colunas {}
+
+    Item {
         id: conteudo
-        visible: !Tema.estreito
-        x: 18
-        width: parent.width - 38
-        anchors.verticalCenter: parent.verticalCenter
-        columns: 5
-        columnSpacing: 18
-        rowSpacing: 0
-        // Com o nome em cima, as colunas ficam só na linha de baixo; senão, ao lado das duas.
-        readonly property int comeco: linha.nomeEmCima ? 1 : 0
-        readonly property int linhas: linha.nomeEmCima ? 1 : 2
+        Layout.fillWidth: true
+        readonly property real vao: linha.compacta ? Tema.e2 : Tema.medida.vaoLinha
+        readonly property real alturaApoio: linha.complemento ? apoio.implicitHeight : 0
+        readonly property real inicio: linha.nomeEmCima ? nomeEBaloes.height : 0
+        readonly property real segunda: Math.max(codigo.height, valor.height)
+        readonly property real terceira: Math.max(local.height, saldo.height)
+        readonly property real miolo: Math.max(segunda, terceira, conteudo.alturaApoio + (linha.nomeEmCima ? 0 : nomeEBaloes.height))
+        implicitHeight: inicio + (linha.compacta ? conteudo.alturaApoio + segunda + terceira : miolo)
+        function meio(h) { return inicio + Math.round((miolo - h) / 2) }
 
-        // Coluna 1: CÓD. FORNECEDOR em uma única linha, largura 84 px (idêntico à dev.2)
         Text {
-            Layout.row: conteudo.comeco
-            Layout.rowSpan: conteudo.linhas
-            Layout.column: 0
-            text: linha.codigoFornecedorExibido
+            id: codigo
+            width: linha.compacta ? Math.max(0, valor.x - conteudo.vao) : linha.medidas.codigo
+            y: linha.compacta ? apoio.y + conteudo.alturaApoio : conteudo.meio(height)
+            text: linha.compacta ? "Cód. forn.: " + linha.codigoFornecedorExibido : linha.codigoFornecedorExibido
             textFormat: Text.PlainText
-            color: linha.corSuave
-            font.family: Tema.texto
-            font.weight: Font.DemiBold
-            font.pixelSize: 15
-            elide: Text.ElideRight
-            Layout.preferredWidth: 84
+            color: linha.corDoTexto
+            font: linha.compacta ? Tema.letra.apoio : Tema.letra.corpo
+            wrapMode: linha.compacta ? Text.Wrap : Text.NoWrap
+            elide: linha.compacta ? Text.ElideNone : Text.ElideRight
+            ToolTip.visible: truncated && sobreCodigo.hovered
+            ToolTip.text: Tema.dicaSegura(text)
+            HoverHandler { id: sobreCodigo }
         }
 
-        // Coluna 2: Descrição da Peça e Balão de Identificação
         Item {
             id: nomeEBaloes
-            readonly property real baloes: (achou.visible ? achou.implicitWidth + 10 : 0)
-                                           + (naoGtin.visible ? naoGtin.implicitWidth + 10 : 0)
+            readonly property real vao: Tema.e2
+            readonly property real baloes: (achou.visible ? achou.implicitWidth + vao : 0)
+                                           + (naoGtin.visible ? naoGtin.implicitWidth + vao : 0)
             readonly property bool embaixo: baloes > 0 && nomePeca.implicitWidth + baloes > width
-            readonly property bool umSobOutro: achou.visible && naoGtin.visible && baloes - 10 > width
-            readonly property real baloesX: embaixo ? 0 : nomePeca.width + 10
-            readonly property real baloesY: embaixo ? nomePeca.height + 2 : Math.round((nomePeca.height - achou.height) / 2)
-            Layout.row: 0
-            Layout.column: linha.nomeEmCima ? 0 : 1
-            Layout.columnSpan: linha.nomeEmCima ? 5 : 1
-            Layout.fillWidth: true
-            implicitHeight: embaixo ? (umSobOutro ? naoGtin.y : baloesY) + achou.height : Math.max(nomePeca.implicitHeight, achou.implicitHeight)
+            readonly property bool umSobOutro: achou.visible && naoGtin.visible && baloes - vao > width
+            readonly property real baloesX: embaixo ? 0 : nomePeca.width + vao
+            readonly property real baloesY: embaixo ? nomePeca.height + Tema.e1 : Math.round((height - achou.height) / 2)
+            x: linha.nomeEmCima ? 0 : apoio.x
+            y: linha.nomeEmCima ? 0 : conteudo.meio(height + conteudo.alturaApoio)
+            width: linha.nomeEmCima ? conteudo.width : apoio.width
+            implicitHeight: embaixo ? nomePeca.implicitHeight + (umSobOutro ? 2 : 1) * (Tema.medida.selo + Tema.e1)
+                                     : Math.max(nomePeca.implicitHeight, baloes ? Tema.medida.selo : 0)
             Text {
                 id: nomePeca
                 objectName: "nomePeca"
+                y: parent.embaixo ? 0 : Math.round((parent.height - height) / 2)
                 width: Math.min(implicitWidth, parent.width)
-                text: (linha.item.nome || "") + (linha.item.ativo ? "" : "  (inativa)")
+                text: linha.nomeCompleto
                 textFormat: Text.PlainText
-                color: linha.corTexto
-                font.family: Tema.fonteLinha
-                font.weight: Font.Bold
-                font.pixelSize: 22
+                color: linha.corDoNome
+                font.family: Tema.letra.lista.family
+                font.weight: Tema.letra.rotulo.weight
+                font.pixelSize: Tema.letra.lista.pixelSize
                 wrapMode: Text.Wrap
             }
             Balao {
@@ -202,96 +138,125 @@ Rectangle {
                 y: parent.baloesY
                 larguraMaxima: parent.width
                 texto: linha.textoAchou
-                escuro: linha.atual
             }
             // T087: o código de barras guardado não é GTIN.
             Balao {
                 id: naoGtin
                 objectName: "naoGtinLinha"
-                x: parent.baloesX + (achou.visible && !parent.umSobOutro ? achou.width + 10 : 0)
-                y: parent.baloesY + (parent.umSobOutro ? achou.height + 4 : 0)
+                x: parent.baloesX + (achou.visible && !parent.umSobOutro ? achou.width + parent.vao : 0)
+                y: parent.baloesY + (parent.umSobOutro ? achou.height + Tema.e1 : 0)
                 texto: linha.item.naoGtin ? "Cód.não-GTIN" : ""
                 verde: true
             }
         }
         Text {
-            text: [linha.item.marca, linha.item.codigoOriginal, linha.item.aplicacoes].filter(x => !!x).join("  ·  ")
-            textFormat: Text.PlainText
+            id: apoio
+            x: linha.compacta ? 0 : codigo.width + conteudo.vao
+            y: linha.compacta ? conteudo.inicio : linha.nomeEmCima ? conteudo.meio(height) : nomeEBaloes.y + nomeEBaloes.height
+            width: linha.compacta ? conteudo.width : Math.max(0, local.x - conteudo.vao - x)
+            text: linha.complemento
             visible: text !== ""
-            // Com o nome em cima, a coluna é estreita: até duas linhas.
-            wrapMode: linha.nomeEmCima ? Text.Wrap : Text.NoWrap
-            maximumLineCount: linha.nomeEmCima ? 2 : 1
-            color: linha.corSuave
-            font.family: Tema.serifa
-            font.italic: true
-            font.pixelSize: 14
-            elide: Text.ElideRight
-            Layout.row: 1
-            Layout.column: 1
-            Layout.topMargin: 1
-            Layout.fillWidth: true
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            color: linha.corDoApoio
+            font: Tema.letra.apoio
         }
-
         Text {
-            Layout.row: conteudo.comeco
-            Layout.rowSpan: conteudo.linhas
-            Layout.column: 2
+            id: local
+            x: linha.compacta ? 0 : saldo.x - conteudo.vao - width
+            y: linha.compacta ? codigo.y + conteudo.segunda : conteudo.meio(height)
+            width: linha.compacta ? Math.max(0, saldo.x - conteudo.vao) : linha.medidas.local
             text: linha.item.local || ""
             textFormat: Text.PlainText
-            color: linha.corSuave
-            font.family: Tema.texto
-            font.pixelSize: 15
-            elide: Text.ElideRight
-            horizontalAlignment: Text.AlignLeft
-            Layout.preferredWidth: 90
+            color: linha.corDoTexto
+            font: linha.compacta ? Tema.letra.apoio : Tema.letra.corpo
+            wrapMode: Text.Wrap
         }
-
         Item {
-            Layout.row: conteudo.comeco
-            Layout.rowSpan: conteudo.linhas
-            Layout.column: 3
-            Layout.preferredWidth: 104
-            implicitHeight: estoque.implicitHeight + 8
-            Rectangle {
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
-                width: estoque.implicitWidth + 16
-                height: estoque.implicitHeight + 6
-                radius: height / 2
-                color: linha.item.estoqueBaixo && !linha.atual ? Tema.rosa : "transparent"
-                Text {
-                    id: estoque
-                    anchors.centerIn: parent
-                    text: linha.item.servico ? "serviço" : (linha.item.estoque || "0") + " " + (linha.item.unidade || "")
-                    textFormat: Text.PlainText
-                    color: linha.item.estoqueBaixo ? (linha.atual ? Tema.vermelhoSobre : Tema.vermelho) : linha.corTexto
-                    font.family: Tema.texto
-                    font.weight: Font.DemiBold
-                    font.pixelSize: 15
+            id: saldo
+            x: linha.compacta ? conteudo.width - width : valor.x - conteudo.vao - width
+            y: linha.compacta ? local.y : conteudo.meio(height)
+            width: linha.compacta ? linha.medidas.preco : linha.medidas.estoque
+            implicitHeight: Math.max(numero.height, sinal.height)
+            Item {
+                id: sinal
+                visible: linha.zerou || linha.minimo
+                x: numero.x - width - Tema.e1
+                y: Math.round((numero.height - height) / 2)
+                width: 20
+                height: width
+                Rectangle {
+                    objectName: "circuloZerado"
+                    visible: linha.zerou
+                    anchors.fill: parent
+                    radius: width / 2
+                    border.color: Tema.acao
+                    border.width: 2
+                    color: "transparent"
                 }
+                Canvas {
+                    objectName: "trianguloMinimo"
+                    visible: linha.minimo
+                    anchors.fill: parent
+                    onPaint: {
+                        const c = getContext("2d")
+                        c.reset()
+                        c.fillStyle = "#ff997f"
+                        c.beginPath()
+                        c.moveTo(0,3); c.lineTo(20,3); c.lineTo(10,18)
+                        c.fill()
+                    }
+                }
+            }
+            Text {
+                id: numero
+                x: parent.width - width
+                width: Math.min(implicitWidth, parent.width - (sinal.visible ? sinal.width + Tema.e1 : 0))
+                text: linha.estoqueExibido
+                textFormat: Text.PlainText
+                color: linha.corDoTexto
+                font: Tema.letra.lista
+                horizontalAlignment: Text.AlignRight
+                wrapMode: Text.Wrap
             }
         }
 
-        Text {
-            Layout.row: conteudo.comeco
-            Layout.rowSpan: conteudo.linhas
-            Layout.column: 4
-            text: (linha.item.oferta ? "oferta  " : "") + (linha.item.preco ? "R$ " + linha.item.preco : "—")
-            textFormat: Text.PlainText
-            color: linha.corTexto
-            font.family: Tema.texto
-            font.weight: Font.Bold
-            font.pixelSize: 19
-            horizontalAlignment: Text.AlignRight
+        Item {
+            id: valor
             // O preço alto em oferta alarga a coluna; não passa por cima do estoque.
-            Layout.preferredWidth: Math.max(128, implicitWidth)
+            width: Math.max(linha.medidas.preco, preco.width + (lapis.visible ? lapis.width + Tema.e1 : 0))
+            x: conteudo.width - width
+            y: linha.compacta ? codigo.y : conteudo.meio(height)
+            implicitHeight: acima ? oferta.height + preco.height : Math.max(preco.height, oferta.visible ? oferta.height : 0)
+            readonly property real antes: lapis.visible ? lapis.x : preco.x
+            readonly property bool acima: oferta.visible && oferta.width + Tema.e1 > antes
+            Chip {
+                id: oferta
+                texto: linha.item.oferta ? "oferta" : ""
+                x: (valor.acima ? valor.width : valor.antes - Tema.e1) - width
+            }
+            Icone {
+                id: lapis
+                visible: !!linha.item.precoManual
+                x: preco.x - width - Tema.e1
+                y: preco.y + Math.round((preco.height - height) / 2)
+                nome: "lapis"
+                cor: Tema.acao
+                tamanho: 28
+                espessura: 1.5
+            }
+            Text {
+                id: preco
+                x: valor.width - width
+                y: valor.acima ? oferta.height : Math.round((valor.height - height) / 2)
+                text: linha.revenda
+                textFormat: Text.PlainText
+                color: linha.corDoTexto
+                font.family: Tema.letra.lista.family
+                font.weight: Tema.letra.rotulo.weight
+                font.pixelSize: Tema.letra.lista.pixelSize
+                horizontalAlignment: Text.AlignRight
+            }
         }
     }
-
-    HoverHandler {
-        id: sobre
-        cursorShape: Qt.PointingHandCursor
-    }
-    PressaoLinha { id: pressaoLinha1 }
-    TapHandler { onTapped: p => { if (pressaoLinha1.clique(p)) linha.abrir() } }
 }

@@ -1,7 +1,7 @@
 //! 024 T004 (`04` §2.2 e §2.3): a pessoa dispensa um aviso, e o núcleo decide quando ele volta, pela classe:
 //!
-//! - **pede ação:** em 45 minutos, enquanto o problema durar;
-//! - **do dia:** no dia seguinte;
+//! - **pede ação e do dia:** em 45 minutos, enquanto o problema durar (o do dia, desde a decisão do dono de 25/12/2026,
+//!   T161). A meia-noite não muda esse tempo;
 //! - **notícia e só informa:** não volta mais naquela ocorrência (a `marca`: o lote, a hora); outra ocorrência aparece (a
 //!   dos registros atrasados na troca é o conjunto que a pessoa viu: [`vale_para_os_atrasos`]);
 //! - **estado** (o modo seguro): não se dispensa;
@@ -15,7 +15,6 @@ use rusqlite::{params, Connection};
 
 use super::{Aviso, ACAO, ATENCAO, CRITICA, DIA, ESTADO, INFORMA, NOTICIA};
 use crate::erro::{Erro, Resultado};
-use crate::tempo;
 
 /// O começo do `id` dos avisos que só a tela conhece.
 const DA_TELA: &str = "tela.";
@@ -27,19 +26,16 @@ pub struct Dispensa {
     aviso: String,
     marca: String,
     grau: i64,
-    /// Quando, do jeito que está no banco (`tempo::agora`).
+    /// Instante da dispensa em UTC, no mesmo relógio usado para medir o prazo.
     em: String,
     /// Há quantos segundos. Negativo: o relógio voltou. Nada: a hora gravada não se lê.
     ha: Option<i64>,
-    /// Foi hoje, na data daqui.
-    hoje: bool,
 }
 
 impl Dispensa {
     fn no_prazo(&self, classe: &str) -> bool {
         match classe {
             NOTICIA | INFORMA => true,
-            DIA => self.hoje && self.ha.is_some_and(|ha| ha >= 0),
             ESTADO => false,
             _ => self.ha.is_some_and(|ha| (0..VOLTA_EM).contains(&ha)),
         }
@@ -60,25 +56,20 @@ fn grau(a: &Aviso) -> i64 {
 pub fn desta_pessoa(conn: &Connection, dispositivo: &str, usuario_id: &str) -> Resultado<Vec<Dispensa>> {
     let mut st = conn.prepare(
         "SELECT aviso, marca, grau, CAST(strftime('%s', 'now') AS INTEGER) - CAST(strftime('%s', dispensado_em) AS INTEGER),
-                COALESCE(date(dispensado_em, 'localtime') = date('now', 'localtime'), 0), dispensado_em
+                dispensado_em
            FROM aviso_dispensado WHERE dispositivo_id = ?1 AND usuario_id = ?2 ORDER BY aviso, marca",
     )?;
     let linhas = st.query_map([dispositivo, usuario_id], |l| {
-        Ok(Dispensa {
-            aviso: l.get(0)?,
-            marca: l.get(1)?,
-            grau: l.get(2)?,
-            ha: l.get(3)?,
-            hoje: l.get(4)?,
-            em: l.get(5)?,
-        })
+        Ok(Dispensa { aviso: l.get(0)?, marca: l.get(1)?, grau: l.get(2)?, ha: l.get(3)?, em: l.get(4)? })
     })?;
     Ok(linhas.collect::<Result<_, _>>()?)
 }
 
-/// Este aviso, nesta ocorrência e neste grau, está dispensado e ainda no prazo?
+/// Este aviso, nesta ocorrência e neste grau, está dispensado e ainda no prazo? A ocorrência do lembrete do dia é o dia: o
+/// dispensado às 23h50 é o mesmo lembrete às 0h10.
 pub fn vale(dispensas: &[Dispensa], a: &Aviso) -> bool {
-    dispensas.iter().any(|d| d.aviso == a.id && d.marca == a.marca && d.grau >= grau(a) && d.no_prazo(&a.classe))
+    let mesma = |d: &Dispensa| d.marca == a.marca || a.classe == DIA;
+    dispensas.iter().any(|d| d.aviso == a.id && mesma(d) && d.grau >= grau(a) && d.no_prazo(&a.classe))
 }
 
 /// O aviso dos registros atrasados na troca, já dispensado: a `marca` dele é a hora do atraso mais novo, e um registro a
@@ -150,12 +141,13 @@ pub fn dispensar(
             params![dispositivo, usuario_id, id, marca],
         )?;
     }
+    // Na virada do segundo, dois relógios com precisões diferentes podem simular um recuo.
     conn.execute(
         "INSERT INTO aviso_dispensado (dispositivo_id, usuario_id, aviso, marca, grau, dispensado_em)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         VALUES (?1, ?2, ?3, ?4, ?5, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
          ON CONFLICT (dispositivo_id, usuario_id, aviso, marca)
          DO UPDATE SET grau = excluded.grau, dispensado_em = excluded.dispensado_em",
-        params![dispositivo, usuario_id, id, marca, grau, tempo::agora()],
+        params![dispositivo, usuario_id, id, marca, grau],
     )?;
     Ok(true)
 }

@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
 """Verificação estática das linhas alternadas (0.9.18, V-6 / critério A9).
 
-Percorre todas as telas e componentes (`app/qml`) e acha cada lista feita por
-`delegate:` (ListView e Repeater). Cada uma está classificada abaixo:
+Percorre todas as telas e componentes (`app/qml`) e acha cada delegado de
+ListView e Repeater, inclusive os implícitos. Cada uma está classificada abaixo:
 
-  - LISTA: uma linha por registro (peça, pessoa, venda, conta, parcela,
-    cheque, histórico, caixa da rede...). Tem de usar `Tema.faixa(` no
-    delegado (ou no componente da linha, como `LinhaPeca`), para alternar
-    claro/escuro nos três temas e inverter o texto no Planeta Roxo.
+  - LISTA: uma linha por registro. O delegado ou seu componente alterna
+    o fundo por índice com LinhaBase, Tema.zebra ou Tema.faixa.
+  - CARTOES: cartões de registros que alternam com Tema.cartaoAlternado.
   - LISTA_CARTAO: lista de registros dentro do cartão rosa de cores fixas
     (iguais nos três temas): alterna com o `fixaQuadroFundo` do cartão.
   - FORA: não é lista de registros (menu suspenso, sugestões de busca,
@@ -16,7 +15,7 @@ Percorre todas as telas e componentes (`app/qml`) e acha cada lista feita por
     formulário, que espera a decisão D-V5 do dono.
 
 Falha se uma lista nova não estiver classificada, se uma classificada sumir
-ou se uma LISTA não usar `Tema.faixa(`. Não abre janela nenhuma.
+ou se uma LISTA perder a alternância. Não abre janela nenhuma.
 
     python3 app/testes/listas_alternadas.py
 """
@@ -38,24 +37,54 @@ AVISOS = "avisos e mensagens"
 
 # (arquivo, começo da expressão do model): (classe, o quê)
 CLASSES = {
+    ("Aparencia.qml", "6"): ("FORA", "amostra das cores"),
+    ("CabecalhoLista.qml", "cabecalho.colunasDaLista"): ("FORA", "títulos de colunas"),
+    ("Guia.qml", "Math.max(5, (2 * guia.luzes.length"): ("FORA", "fundo do destaque"),
+    ("Guia.qml", "guia.pedacosLuz.length"): ("FORA", "partes do destaque"),
+    ("Guia.qml", "pedaco.visible ? guia.aneisLuz"): ("FORA", "anéis do destaque"),
+    ("Guia.qml", "guia.luzes.length"): ("FORA", "luzes do destaque"),
+    ("LuzDosAvisos.qml", "[{ lado: 26"): ("FORA", "luz"),
+    ("PilulaDoAviso.qml", "3"): ("FORA", "sombra"),
+    ("LinhaImportar.qml", "linhaImportar._detalhes"): ("FORA", RESUMO),
+    ("PagamentosRecebidos.qml", "[linha.venda, linha.item.forma"): ("FORA", "células do pagamento"),
+    ("SecaoCheques.qml", "modelData.afetadas"): ("FORA", "detalhes do uso do cheque"),
+    ("TelaOrdem.qml", '[ ["Veículo"'): ("FORA", RESUMO),
+    ("TelaOrdens.qml", "tela.bloqueios"): ("FORA", AVISOS),
+    ("TelaReceber.qml", '[ ["Total a receber"'): ("FORA", RESUMO),
+    ("DetalheEncomenda.qml", '[["Cliente"'): ("FORA", RESUMO),
+    ("GiroDoEstoque.qml", "secao.dados ? secao.dados.itens"): ("LISTA", "giro no computador"),
+    ("LinhaAplicacao.qml", "Tema.estreito ? [leitura.nomeDaLinha]"): ("FORA", "colunas da aplicação"),
+    ("LinhaFluxo.qml", "[linha.dia.barraEntrada"): ("FORA", "barras do gráfico do dia"),
+    ("LinhaFornecedorPeca.qml", "linha.opcoes"): ("LISTA", "opções de fornecedor"),
+    ("TelaEtiquetas.qml", '[{texto:"Usadas"'): ("FORA", "legenda da prévia de impressão"),
+    ("TelaOrdem.qml", "tela.historico"): ("FORA", ESCOLHA + " (atalhos das outras ordens do carro)"),
+    ("SecaoDre.qml", "secao.calculo ? [] : secao.pendencias.slice"): ("FORA", AVISOS),
+
     ("LinhasDaPagina.qml", "Math.ceil(lista.modelo.length"): ("FORA", "os blocos de linhas; quem alterna é o delegate de quem usa"),
     ("LinhasDaPagina.qml", "lista.modelo.slice("): ("FORA", "as linhas de um bloco; quem alterna é o delegate de quem usa"),
     ("Corretor.qml", "c.lista"): ("FORA", MENU + " (sugestões)"),
     ("SecaoCorretor.qml", "secao.dados ? secao.dados.aprendidas"): ("FORA", ESCOLHA + " (esquecer palavras)"),
     ("AvisosInicio019.qml", "lista.avisos"): ("FORA", AVISOS + " (avisos do Início)"),
     ("MatrizQr.qml", "qr.escuros"): ("FORA", "módulos escuros do QR"),
-    ("TelaCompras.qml", "tela.errosImportacao"): ("FORA", AVISOS + " (erros da importação)"),
+    # 023: o que era faixa em Compras virou o conteúdo de um aviso (ListaDoConteudo, com a LinhaBase).
+    ("ArquivosNaoEntraram.qml", "naoEntraram.motivos"): ("LISTA", "arquivos que não entraram, com o motivo"),
+    ("ArquivosQueEsperam.qml", "espera.nomes"): ("LISTA", "arquivos que esperam a importação"),
+    ("NotasDeOutroCnpj.qml", "deOutroCnpj.notas"): ("LISTA", "notas de outro CNPJ"),
     ("AjusteEstoque.qml", '["Contagem"'): ("FORA", ESCOLHA),
     ("Aparencia.qml", '[{ tema: "dely"'): ("FORA", ESCOLHA + " (os quatro temas)"),
     ("Campo.qml", "campo.filtradas"): ("FORA", MENU),
     ("MenuDaLinha.qml", "menu.acoesEmOrdem"): ("FORA", MENU + " (ações da linha, 024 T070)"),
-    ("ClassificarCategorias.qml", "janelinha.c ? janelinha.c.categorias"): ("LISTA", "categorias da DRE"),
+    ("ClassificarCategorias.qml", "(janelinha.c?.categorias || []).slice().sort("): ("LISTA", "categorias da DRE"),
+    ("ConferirConsulta.qml", "acesso.proteger"): ("FORA", "o que some enquanto o núcleo está ocupado (não desenha linha nenhuma)"),
     ("ConferirPrecos.qml", "conferir.previa ? conferir.previa.mudancas"): ("LISTA", "preços que mudam"),
     ("ConflitoCnpj.qml", "{ const c"): ("FORA", RESUMO + " (dados da nota)"),
-    ("ConflitoCnpj.qml", "janelaConflito.conflito ? janelaConflito.conflito.itens"): ("LISTA", "itens da nota em conflito"),
+    ("ConflitoCnpj.qml", "comparacao.conflito ? comparacao.conflito.itens"): ("LISTA", "itens da nota em conflito"),
     ("DetalheDre.qml", "janelinha.d ? (janelinha.d.itens"): ("LISTA", "lançamentos de uma linha da DRE"),
     ("EmissaoFiscal.qml", '["NFC-e'): ("FORA", ESCOLHA),
     ("EmissaoFiscal.qml", "emissao.passos"): ("FORA", "passos da configuração fiscal (FIS-P4)"),
+    # Falta alternar: a tela Fiscal não muda na 0.9.20; fica para a 0.9.22, com a interface fiscal.
+    ("EmissaoFiscal.qml", "emissao.transferencias?.series"): ("FORA", "PENDENTE da 0.9.22: séries deste computador, para transferir"),
+    ("EmissaoFiscal.qml", "emissao.transferencias?.destinos"): ("FORA", ESCOLHA + " (para qual caixa a série vai)"),
     ("EmissaoFiscal.qml", "!painelDescoberta.d ? [] : ["): ("FORA", RESUMO + " (dados achados nas notas, T010b)"),
     ("EmissaoFiscal.qml", "painelDescoberta.d ? painelDescoberta.d.series"): ("FORA", RESUMO + " (séries achadas, T010b)"),
     ("EmissaoFiscal.qml", "painelDescoberta.d ? painelDescoberta.d.candidatos"): ("FORA", ESCOLHA + " (qual CNPJ é o da loja, R1 C-M8)"),
@@ -83,104 +112,111 @@ CLASSES = {
     ("Pilulas.qml", "pilulas.modelo"): ("FORA", ESCOLHA),
     ("LinhaItemCompra.qml", "linha.botoesDecisao"): ("FORA", ESCOLHA + " (botões da decisão do item da compra, PEND-17)"),
     ("SecaoBackup.qml", "!secao.b ? [] : ["): ("FORA", RESUMO + " (situação do backup)"),
-    ("SecaoBackup.qml", "{ const lista"): ("LISTA", "backups guardados"),
+    ("SecaoBackup.qml", "!secao.todas ? []"): ("LISTA", "backups guardados"),
     ("SecaoCheques.qml", "secao.painel ? secao.painel.cheques"): ("LISTA", "cheques"),
-    ("SecaoClientes.qml", "secao.dados ? secao.dados.itens"): ("LISTA", "clientes (indicadores)"),
+    ("SecaoCheques.qml", "conferencia.usos"): ("LISTA", "usos do mesmo cheque, para escolher o que fica"),
+    ("SecaoCheques.qml", "repasse.parcelas"): ("LISTA", "contas para quitar com cheque de cliente"),
+    ("PainelDePessoas.qml", "painel.dados ? painel.dados.itens"): ("LISTA", "clientes e fornecedores (indicadores)"),
     ("SecaoComissoes.qml", "secao.dados ? secao.dados.vendedores"): ("LISTA", "comissões por vendedor"),
     ("SecaoComissoes.qml", "secao.dados ? secao.dados.fechamentos"): ("LISTA", "fechamentos de comissão"),
-    ("SecaoComprar.qml", "secao.linhas"): ("LISTA", "peças a comprar (componente cPeca)"),
-    ("SecaoContas.qml", "secao.contas"): ("CARTOES", "contas (dinheiro e banco)"),
+    ("SecaoComprar.qml", "secao.linhas"): ("LISTA", "peças a comprar e encomendas"),
+    ("SecaoContas.qml", "secao.contas"): ("LISTA", "contas (dinheiro e banco)"),
     ("SecaoContas.qml", "secao.extrato ? secao.extrato.linhas"): ("LISTA", "extrato da conta"),
-    ("SecaoDre.qml", "secao.d ? secao.d.linhas"): ("LISTA", "linhas da DRE"),
-    ("SecaoDre.qml", "secao.d ? secao.d.pendencias"): ("FORA", AVISOS + " (pendências da DRE)"),
-    ("SecaoDre.qml", "secao.d ? secao.d.variacoes"): ("FORA", RESUMO + " (variação dos indicadores)"),
-    ("SecaoDre.qml", "!secao.d ? [] : ["): ("FORA", RESUMO),
-    ("SecaoDre.qml", "secao.d ? secao.d.avisos"): ("FORA", AVISOS),
+    ("SecaoDre.qml", "secao.calculo ? secao.d?.linhas"): ("LISTA", "linhas da DRE"),
+    ("SecaoDre.qml", "secao.pendencias"): ("FORA", AVISOS + " (pendências da DRE)"),
+    ("SecaoDre.qml", "secao.d?.variacoes"): ("LISTA", "variação dos indicadores"),
+    ("SecaoDre.qml", "!c ? [] : ["): ("FORA", RESUMO),
+    ("SecaoDre.qml", "secao.d?.avisos"): ("FORA", AVISOS),
     ("SecaoDre.qml", "secao.serie.slice().reverse()"): ("LISTA", "meses (série)"),
-    ("SecaoDre.qml", "secao.desp ? secao.desp.categorias"): ("LISTA", "despesas por categoria (LinhaRanking)"),
+    ("SecaoDre.qml", "secao.desp?.categorias"): ("LISTA", "despesas por categoria (LinhaRanking)"),
     ("SecaoEncomendas.qml", "secao.painel ? secao.painel.encomendas"): ("LISTA", "encomendas"),
     ("SecaoEncomendas.qml", "nova_.achados"): ("FORA", MENU),
     ("SecaoFluxo.qml", "secao.fluxo ? secao.fluxo.realizado"): ("LISTA", "fluxo realizado (LinhaFluxo)"),
     ("SecaoFluxo.qml", "secao.fluxo ? secao.fluxo.previsto"): ("LISTA", "fluxo previsto (LinhaFluxo)"),
-    ("SecaoFornecedores.qml", "secao.dados ? secao.dados.itens"): ("LISTA", "fornecedores (indicadores)"),
-    ("SecaoIndicadores.qml", "["): ("FORA", "cartões dos rankings (cada um é um painel)"),
-    ("SecaoIndicadores.qml", "secao.r ? secao.linhas("): ("LISTA", "rankings (LinhaRanking)"),
-    ("SecaoIndicadores.qml", '["Vendedor"'): ("FORA", "cabeçalho das colunas"),
-    ("SecaoIndicadores.qml", "secao.r ? secao.r.vendedores"): ("LISTA", "vendedores"),
-    ("SecaoIndicadores.qml", "v.colunas"): ("FORA", "células de uma linha (a linha alterna)"),
-    ("SecaoPagamentos.qml", "secao.dados ? secao.dados.itens"): ("LISTA", "formas de pagamento (LinhaRanking)"),
+    ("DevolucoesRanking.qml", "bloco.devolucoes"): ("LISTA", "devoluções no Painel e na DRE"),
+    ("SecaoIndicadores.qml", '[ {'): ("FORA", "cartões dos rankings (cada um é um painel)"),
+    ("RankingPainel.qml", ""): ("LISTA", "rankings de peças, formas e pagamentos (LinhaRanking)"),
+    ("SecaoIndicadores.qml", "secao.r?.vendedores"): ("LISTA", "vendedores"),
+    ("SecaoIndicadores.qml", "v.valores"): ("FORA", "células de uma linha (a linha alterna)"),
     ("SecaoPagar.qml", "secao.painel ? secao.painel.parcelas"): ("LISTA", "contas a pagar (LinhaContaPagar)"),
+    ("SecaoPagar.qml", "secao.creditos"): ("LISTA", "créditos com fornecedores"),
     ("SecaoPagar.qml", "lancamento.fornecedor ? [] : lancamento.achados"): ("FORA", MENU),
     ("SecaoPagar.qml", "lancamento.previa"): ("FORA", PREVIA),
     ("SecaoPagar.qml", "secao.opcoes.formas"): ("FORA", ESCOLHA),
     # B7 da R1 da 008: as cópias para escolher na primeira tela (até 5 botões), não registros.
-    ("TelaBoasVindas.qml", "tela.copias.slice(0, 5)"): ("FORA", ESCOLHA),
     ("SecaoPagar.qml", "ficha.dados ? ficha.dados.pagamentos"): ("LISTA", "pagamentos de uma conta"),
     ("SecaoPagar.qml", "categorias.itens"): ("FORA", D_V5 + " (categorias)"),
     ("SecaoParados.qml", "secao.dados ? secao.dados.itens"): ("LISTA", "peças paradas"),
-    ("SecaoResumo.qml", "secao.dre ? secao.dre.avisos"): ("FORA", AVISOS),
-    ("SecaoResumo.qml", "secao.r ? ["): ("FORA", "cartões de resumo das contas"),
-    ("SecaoResumo.qml", "secao.r ? secao.r.formas"): ("LISTA", "formas de pagamento (LinhaRanking)"),
-    ("SecaoResumo.qml", "secao.r ? secao.r.maisVendidos"): ("LISTA", "mais vendidos (LinhaRanking)"),
-    ("SecaoResumo.qml", "secao.r ? secao.r.vendedores"): ("LISTA", "vendedores (LinhaRanking)"),
+    ("SecaoResumo.qml", "secao.vista === \"evolucao\" ? secao.dre?.avisos"): ("FORA", AVISOS),
+    ("SecaoResumo.qml", "secao.r ? ["): ("LISTA", "resumo das contas"),
+    ("SecaoResumo.qml", "secao.r?.vendedores"): ("CARTOES", "vendedores do resumo"),
     ("SecaoVendidos.qml", "secao.dados ? secao.dados.itens"): ("LISTA", "peças vendidas"),
     ("Selecao.qml", ""): ("FORA", MENU),
-    ("TelaCaixa.qml", '!tela.r ? [] : [["Troco inicial"'): ("FORA", RESUMO),
-    # 016 (T076): no Caixa da loja toda, o total de cada pessoa (nome e valores).
-    ("TelaCaixa.qml", "tela.r ? tela.r.porUsuario"): ("FORA", RESUMO + " (por pessoa)"),
-    ("TelaCaixa.qml", "tela.r ? tela.r.movimentos"):("LISTA", "sangrias e suprimentos"),
-    ("TelaCaixa.qml", "tela.estado ? tela.estado.historico"): ("LISTA", "caixas anteriores"),
-    ("TelaCaixa.qml", "tela.vendas"): ("LISTA", "vendas do caixa (LinhaVenda)"),
-    ("TelaCompra.qml", ""): ("FORA", D_V5 + " (LinhaItemCompra)"),
+    ("CaixaResumo.qml", "coluna.esquerda ? coluna.usuarios"): ("FORA", RESUMO + " (por pessoa)"),
+    ("CaixaResumo.qml", "coluna.esquerda ? [] : coluna.formas"): ("FORA", RESUMO),
+    ("CaixaResumo.qml", "coluna.esquerda ? [] : coluna.recebidos"): ("FORA", RESUMO),
+    ("CaixaResumo.qml", "coluna.esquerda ? [] : coluna.movimentos"): ("LISTA", "sangrias e suprimentos"),
+    ("CaixasAnteriores.qml", "quadro.breve ? quadro.sessoes"): ("LISTA", "caixas anteriores"),
+    ("VendasDoCaixa.qml", "quadro.registros"): ("LISTA", "vendas do caixa"),
+    ("ComissaoConfiguracoes.qml", "aba.itens"): ("LISTA", "comissão por venda e item"),
+    ("ComissaoConfiguracoes.qml", "abrirHistorico.mostrar"): ("LISTA", "fechamentos da pessoa selecionada"),
+    ("TelaCompra.qml", "tela.rascunho ? (tela.compra.semVencimento"): ("FORA", D_V5 + " (campos de vencimento)"),
+    ("TelaCompra.qml", "tela.compra ? tela.compra.itens"): ("LISTA", "itens da compra"),
+    ("TelaCompra.qml", "tela.compra?.fornecedoresPossiveis"): ("FORA", "opções da pergunta no abismo"),
+    ("TelaCompra.qml", "tela.compra?.historico"): ("LISTA", "histórico da compra"),
     ("TelaCompra.qml", "tela.compra ? tela.compra.duplicatas"): ("LISTA", "duplicatas da nota"),
     ("TelaCompra.qml", "tela.compra ? ["): ("FORA", RESUMO),
-    # 016 T052 (revisão 26, achado 1): a lista mora no cartão rosa de cores fixas (iguais nos três temas). Alterna
-    # com o quadro do cartão (`fixaQuadroFundo` nas linhas pares), não com o Tema.faixa do tema.
-    ("TelaCompras.qml", "tela.naoImportadas"): ("LISTA_CARTAO", "notas de outro CNPJ (no cartão temático)"),
+    ("TelaCompras.qml", "tela.naoImportadas"): ("LISTA", "notas de outro CNPJ na fila"),
     ("TelaCompras.qml", "tela.itens"): ("LISTA", "compras (LinhaCompra)"),
+    ("TelaConfiguracoes.qml", '["Parcela"'): ("FORA", PREVIA),
+    ("TelaConfiguracoes.qml", '[ "Computadores aprovados"'): ("FORA", ESCOLHA),
     ("TelaConfiguracoes.qml", ""): ("FORA", D_V5 + " (tabelas de preço)"),
     ("TelaConfiguracoes.qml", "tela.sync ? tela.sync.pares"): ("LISTA", "caixas da rede"),
     ("TelaConfiguracoes.qml", "{ const todas = tela.sync && tela.sync.referencias"): ("LISTA", "registros incompletos"),
     # T014 (26/11/2026): listas da dev.3.3 e da 0.9.19 que ficaram sem classificação (o verificador estava fora da bateria).
-    ("TelaConfiguracoes.qml", "tela.convitesVistos ? tela.convitesAtivos"): ("LISTA", "convites ativos do protocolo 4"),
+    ("TelaConfiguracoes.qml", "tela.vista && tela.convitesVistos ? tela.convitesAtivos"): ("LISTA", "convites ativos do protocolo 4"),
     ("TelaConfiguracoes.qml", "linhaCaixa.modelData.identidades"): ("FORA", ESCOLHA + " (identidades de um caixa)"),
-    ("TelaConfiguracoes.qml", "faixaDaLista5.modelData.juncao ? faixaDaLista5.modelData.juncao.opcoes"): ("FORA", ESCOLHA + " (qual peça fica na junção, R13)"),
-    ("TelaConfiguracoes.qml", "tela.codigos ? tela.codigos.juntadas"): ("LISTA", "peças juntadas (R13)"),
+    ("TelaDuplicatas.qml", "faixaDaLista5.modelData.juncao ? faixaDaLista5.modelData.juncao.opcoes"): ("FORA", ESCOLHA + " (qual peça fica na junção, R13)"),
+    ("TelaDuplicatas.qml", "faixaDaLista5.modelData.acertoOrdem"): ("FORA", ESCOLHA + " (como devolver a diferença; o registro alterna)"),
+    ("TelaDuplicatas.qml", "faixaDaLista5.modelData.entradasEstorno"): ("FORA", ESCOLHA + " (qual entrada fica; o registro alterna)"),
+    ("TelaDuplicatas.qml", "tela.vista ? tela.vista.juntadas"): ("LISTA", "peças juntadas (R13)"),
     ("TelaConfiguracoes.qml", "tela.caixasConhecidos"): ("LISTA", "caixas conhecidos"),
     ("TelaConfiguracoes.qml", "tela.verSimultaneidade ? tela.pendencias"): ("LISTA", "pendências da troca de dados"),
     ("TelaConfiguracoes.qml", "tela.gerente ? tela.gerente.usuarios"): ("FORA", ESCOLHA + " (caixas de marcar)"),
     ("TelaConfiguracoes.qml", "tela.gerente ? tela.gerente.acoes"): ("FORA", ESCOLHA + " (caixas de marcar)"),
-    ("TelaConfiguracoes.qml", "tela.conflitos"): ("LISTA", "duplicatas entre caixas"),
-    ("TelaConfiguracoes.qml", "modelData.campos"): ("FORA", "campos de um conflito (o cartão alterna)"),
-    ("TelaConfiguracoes.qml", "tela.codigos ? tela.codigos.esperando"): ("LISTA", "códigos de peça esperando"),
-    ("TelaConfiguracoes.qml", "tela.codigos ? tela.codigos.cruzadas"): ("FORA", AVISOS),
-    ("TelaConfiguracoes.qml", "tela.codigos ? tela.codigos.repetidos"): ("LISTA", "códigos de peça repetidos"),
-    ("TelaConfiguracoes.qml", "grupo.modelData.pecas"): ("FORA", "peças de um grupo (o grupo alterna)"),
-    ("TelaConfiguracoes.qml", "tela.codigos ? tela.codigos.pessoasEsperando"): ("LISTA", "códigos de pessoa esperando"),
-    ("TelaConfiguracoes.qml", "tela.codigos ? tela.codigos.pessoasRepetidas"): ("LISTA", "códigos de pessoa repetidos"),
-    ("TelaConfiguracoes.qml", "grupoPessoas.modelData.pessoas"): ("FORA", "pessoas de um grupo (o grupo alterna)"),
-    # 010 (T017; parecer 91): é uma lista de registros (uma linha por gerente: o texto e o "Retirar todos"), como
-    # os convites ativos; fica FORA só até a 0.9.20, que põe a Tema.faixa no delegado (a QML não muda na dev.2).
-    ("TelaConfiguracoes.qml", "tela.gerentesQueAprovaram"): ("FORA", "linha de ação por gerente (texto e 'Retirar todos'), sem faixas nesta versão: vira LISTA na 0.9.20"),
+    ("TelaDuplicatas.qml", "tela.passo ? (tela.passo.grupo"): ("LISTA", "duplicatas entre caixas"),
+    ("TelaDuplicatas.qml", "faixaDaLista5.modelData.campos"): ("LISTA", "campos de um conflito"),
+    ("TelaDuplicatas.qml", "[diferenca.modelData.nome"): ("FORA", "as três colunas de cada campo"),
+    ("TelaDuplicatas.qml", "tela.vista ? tela.vista.esperando"): ("LISTA", "códigos de peça esperando"),
+    ("TelaDuplicatas.qml", "tela.vista ? tela.vista.repetidos"): ("LISTA", "códigos de peça repetidos"),
+    ("TelaDuplicatas.qml", "grupo.modelData.pecas"): ("LISTA", "peças de um grupo"),
+    ("TelaDuplicatas.qml", "tela.vista ? tela.vista.pessoasEsperando"): ("LISTA", "códigos de pessoa esperando"),
+    ("TelaDuplicatas.qml", "tela.vista ? tela.vista.pessoasRepetidas"): ("LISTA", "códigos de pessoa repetidos"),
+    ("TelaDuplicatas.qml", "grupoPessoas.modelData.pessoas"): ("LISTA", "pessoas de um grupo"),
+    ("TelaConfiguracoes.qml", "tela.gerentesQueAprovaram"): ("LISTA", "computadores aprovados por gerente"),
     ("TelaConfiguracoes.qml", "tela.historicoTroca ? tela.historicoTroca.caixas"): ("LISTA", "histórico da troca por caixa"),
     ("TelaConfiguracoes.qml", "tela.historicoTroca ? tela.historicoTroca.encerradas"): ("LISTA", "pendências encerradas"),
     ("TelaConfiguracoes.qml", "{ const g = tela.filtroRegistro"): ("LISTA", "auditoria: quem fez o quê"),
     ("TelaDevolucao.qml", "tela.venda ? tela.venda.itens"): ("LISTA", "itens da venda"),
-    ("TelaDevolucao.qml", "tela.calc && tela.calc.partes"): ("FORA", PREVIA),
-    ("TelaDevolucao.qml", "tela.motivos"): ("FORA", ESCOLHA),
-    ("TelaEntrar.qml", "tela.usuarios"): ("CARTOES", "usuários na entrada"),
+    ("TelaDevolucao.qml", "tela.achados"): ("FORA", ESCOLHA + " (seleção do cliente)"),
+    ("TelaDevolucao.qml", "tela.calc && tela.calc.carteira"): ("FORA", ESCOLHA + " (marcar os cheques)"),
+    ("TelaDevolucao.qml", "tela.calc ? tela.calc.partes"): ("FORA", PREVIA),
+    ("TelaDevolucao.qml", "tela.feita && tela.calc"): ("FORA", PREVIA),
+    ("TelaEntrar.qml", "tela.usuarios"): ("PESSOAS", "usuários na entrada"),
     ("TelaEtiquetas.qml", "tela.itens"): ("LISTA", "peças das etiquetas"),
     ("TelaEtiquetas.qml", "tela.bloqueadas"): ("LISTA", "peças que não saem agora (caso 4 da navegação)"),
     ("TelaEtiquetas.qml", "tela.m ? tela.porFolha"): ("FORA", "prévia de impressão (papel branco)"),
-    ("TelaEtiquetas.qml", "previa.e && tela.comBarras"): ("FORA", "prévia de impressão (papel branco)"),
+    ("TelaEtiquetas.qml", "previa.e?.barras && tela.comBarras"): ("FORA", "prévia de impressão (papel branco)"),
     ("TelaFiscal.qml", "listaPecas.tudo ? listaPecas.pecas"): ("LISTA", "peças da conferência fiscal"),
     ("TelaFiscal.qml", "tela.ordemDasSituacoes"): ("FORA", "grupos das regras (vigentes, futuras e encerradas)"),
     ("TelaFiscal.qml", "grupoSituacao.lista"): ("REGRAS", "regras de ST do estado (FIS-P5)"),
-    ("TelaInicio.qml", "tela.faixas"): ("FORA", "notificações"),
-    ("TelaInicio.qml", "tela.quadrados"): ("FORA", "notificações"),
+    ("TelaInicio.qml", "avisos.reserva.itens"): ("FORA", "notificações"),
+    ("Abismo.qml", "abismo.fila.itens"): ("FORA", "notificações"),
+    ("DetalhesDoAviso.qml", "detalhes.aviso.detalhes || []"): ("FORA", "resumo chave-valor ou totais, não lista de registros"),
+    ("JanelinhaDoConteudo.qml", "janelinha._botoes.length"): ("FORA", "botões ou pílulas de escolha, não registros"),
     # T081 F3: a lista dos rascunhos mudou do Início para a tela Rascunhos.
     ("TelaRascunhos.qml", "tela.trabalhos && tela.trabalhos.meus"): ("LISTA", "trabalhos guardados deste usuário"),
-    ("TelaRascunhos.qml", "tela.trabalhos && tela.trabalhos.deOutroCaixa"): ("FORA", AVISOS + " (trabalhos de outro caixa, só o aviso)"),
+    ("TelaRascunhos.qml", "tela.trabalhos && tela.trabalhos.deOutroCaixa"): ("LISTA", "trabalhos do computador anterior"),
     ("TelaRascunhos.qml", "tela.trabalhos && tela.trabalhos.deUsuariosDesativados"): ("LISTA", "trabalhos de usuários desativados"),
     # T081: na volta de um rascunho em conflito, cada campo diferente é uma faixa com a escolha do lado (esta versão
     # ou a guardada); é formulário de escolha, não lista de registros.
@@ -188,39 +224,39 @@ CLASSES = {
     ("TelaJuntar.qml", "tela.sync ? tela.sync.pares"): ("LISTA", "caixas achados na rede"),
     ("TelaOrcamentos.qml", "tela.itens"): ("LISTA", "orçamentos (LinhaVenda)"),
     ("TelaOrdem.qml", "tela.achados"): ("FORA", MENU),
+    ("TelaOrdem.qml", "tela.ficha?.encomendasPagas"): ("FORA", ESCOLHA + " (botões para abrir cada entrega já paga)"),
+    ("TelaOrdem.qml", "tela.ficha?.acertos"): ("LISTA", "diferenças devolvidas na ordem"),
     ("TelaOrdem.qml", '[["Hoje"'): ("FORA", ESCOLHA),
     ("TelaOrdem.qml", "tela.itens.length"): ("LISTA", "peças e serviços da ordem"),
     ("TelaOrdem.qml", "tela.servicosComuns"): ("FORA", ESCOLHA),
     ("TelaOrdens.qml", "tela.itens"): ("LISTA", "ordens de serviço"),
     ("TelaPeca.qml", "tela.temGrade"): ("FORA", ESCOLHA + " (grade)"),
-    ("TelaPeca.qml", "aplicacoes"): ("FORA", D_V5 + " (LinhaAplicacao)"),
+    ("TelaPeca.qml", "aplicacoes"): ("LISTA", "aplicações em leitura"),
     ("TelaPeca.qml", "equivalentes"): ("FORA", D_V5 + " (LinhaEquivalente)"),
-    ("TelaPeca.qml", "tela.precos"): ("FORA", D_V5 + " (LinhaPreco)"),
-    ("TelaPeca.qml", "tela.ficha && tela.ficha.fornecedores"): ("LISTA", "códigos nos fornecedores"),
-    ("TelaPeca.qml", "tela.ficha ? tela.ficha.historico"): ("LISTA", "histórico da peça"),
-    ("TelaPeca.qml", "modelData.detalhes"): ("FORA", "detalhes de um item do histórico (a linha alterna)"),
+    ("TelaPeca.qml", "tela.precos"): ("LISTA", "preços por tabela"),
+    ("TelaPeca.qml", "fornecedores"): ("LISTA", "códigos nos fornecedores"),
+    ("TelaPeca.qml", "(tela.ficha?.historico || []).concat(tela.movimentos)"): ("LISTA", "histórico da peça"),
     ("TelaPecas.qml", "pecas"): ("LISTA", "peças (LinhaPeca)"),
-    ("TelaPessoa.qml", "veiculos"): ("FORA", D_V5 + " (LinhaVeiculo)"),
-    ("TelaPessoa.qml", "tela.ficha ? tela.ficha.historico"): ("LISTA", "histórico da pessoa"),
-    ("TelaPessoa.qml", "modelData.detalhes"): ("FORA", "detalhes de um item do histórico (a linha alterna)"),
+    ("TelaPessoa.qml", "veiculos"): ("LISTA", "veículos em leitura"),
+    ("TelaPessoa.qml", "tela.historicoCompleto || tela.ficha?.historico"): ("LISTA", "histórico da pessoa"),
     ("TelaPessoas.qml", "tela.itens"): ("LISTA", "pessoas (LinhaPessoa)"),
-    ("TelaReceber.qml", "["): ("FORA", "cartões de resumo"),
     ("TelaReceber.qml", "tela.painel ? tela.painel.clientes"): ("LISTA", "quem deve (LinhaDevedor)"),
-    ("TelaReceber.qml", "tela.linhasDaConta"): ("LISTA", "a conta: as parcelas (LinhaParcela) e, embaixo, os pagamentos (LinhaPagamento)"),
+    ("TelaReceber.qml", "tela.conta?.parcelas"): ("LISTA", "a conta: as parcelas (LinhaParcela)"),
+    ("PagamentosRecebidos.qml", "quadro.conta?.recebimentos"): ("LISTA", "pagamentos do cliente"),
     ("TelaReceber.qml", "tela.formas.filter("): ("FORA", ESCOLHA),
     ("TelaReceber.qml", "pagar.calc ? pagar.calc.abates"): ("FORA", PREVIA),
     ("TelaReceber.qml", "lancar.achados"): ("FORA", MENU),
     ("TelaReceber.qml", "lancar.previa"): ("FORA", PREVIA),
-    ("TelaTrocas.qml", "tela.vendas"): ("LISTA", "vendas (LinhaVenda)"),
     ("TelaTrocas.qml", "tela.vales"): ("LISTA", "vales-troca"),
     ("TelaTrocas.qml", "tela.feitas"): ("LISTA", "trocas feitas"),
     ("TelaUsuarios.qml", "tela.usuarios"): ("LISTA", "usuários"),
-    ("TelaVenda.qml", "tela.v ? tela.v.itens"): ("LISTA", "itens da venda"),
-    ("TelaVenda.qml", '!tela.v ? [] : [["Subtotal"'): ("FORA", RESUMO),
-    ("TelaVenda.qml", "tela.v ? tela.v.parcelas"): ("LISTA", "parcelas da venda"),
-    ("TelaVenda.qml", "tela.v ? tela.v.cheques"): ("LISTA", "cheques da venda"),
+    ("PecasDaVenda.qml", "pecas.venda ? pecas.venda.itens"): ("LISTA", "itens da venda"),
+    ("PecasDaVenda.qml", "pecas.compacta ? []"): ("FORA", RESUMO),
+    ("ResumoDaVenda.qml", "!resumo.venda ? []"): ("FORA", RESUMO),
+    ("ResumoDaVenda.qml", "resumo.venda ? resumo.venda.parcelas"): ("LISTA", "parcelas da venda"),
+    ("ResumoDaVenda.qml", "resumo.venda ? resumo.venda.cheques"): ("LISTA", "cheques da venda"),
     ("TelaVender.qml", "tela.calculo ? tela.calculo.itens"): ("LISTA", "carrinho (LinhaCarrinho)"),
-    ("TelaVender.qml", "tela.resultados"): ("LISTA", "peças achadas na busca"),
+    ("ResultadosBalcao.qml", "painel.itens"): ("LISTA", "peças achadas na busca"),
     ("GradeInicio019.qml", ""): ("FORA", ESCOLHA + " (grade de atalhos da E1)"),
     # 016 T038: o assistente das pendências de XML.
     ("TelaPendenciasXml.qml", "() => tela.fornecedores()"): ("LISTA", "totais por fornecedor"),
@@ -242,6 +278,7 @@ CLASSES = {
 
 # Classificações que valem para mais de um delegado do mesmo arquivo, de propósito.
 REPETIDAS = {
+    ("TelaVender.qml", "tela.formas"),  # pílulas e campos da mesma forma
     # PEND-17 (0.9.18): os mesmos botões da decisão em dois lugares (ao lado
     # do texto no computador, embaixo dele no celular); só um aparece.
     ("LinhaItemCompra.qml", "linha.botoesDecisao"),
@@ -250,36 +287,57 @@ REPETIDAS = {
 # Os componentes de linha (Linha*.qml): os de lista alternam; os de formulário esperam a D-V5.
 LINHAS = {
     "LinhaBase.qml": "LISTA",
+    "LinhaPessoaPainel.qml": "LISTA", "LinhaImportar.qml": "LISTA",
+    "LinhaCandidata.qml": "LISTA", "LinhaPendencia.qml": "LISTA",
     "LinhaCarrinho.qml": "LISTA", "LinhaCompra.qml": "LISTA", "LinhaContaPagar.qml": "LISTA",
     "LinhaDevedor.qml": "LISTA", "LinhaFluxo.qml": "LISTA", "LinhaParcela.qml": "LISTA",
-    "LinhaPagamento.qml": "LISTA", "LinhaPeca.qml": "LISTA", "LinhaPessoa.qml": "LISTA", "LinhaRanking.qml": "LISTA", "LinhaVenda.qml": "LISTA",
-    "LinhaAplicacao.qml": "FORA", "LinhaEquivalente.qml": "FORA", "LinhaItemCompra.qml": "FORA",
-    "LinhaPreco.qml": "FORA", "LinhaRegraSt.qml": "FORA", "LinhaVeiculo.qml": "FORA",
+    "LinhaPeca.qml": "LISTA", "LinhaPessoa.qml": "LISTA", "LinhaRanking.qml": "LISTA", "LinhaVenda.qml": "LISTA",
+    "LinhaAplicacao.qml": "LISTA", "LinhaFornecedorPeca.qml": "LISTA", "LinhaEquivalente.qml": "FORA", "LinhaItemCompra.qml": "LISTA",
+    "LinhaPreco.qml": "FORA", "LinhaRegraSt.qml": "FORA", "LinhaVeiculo.qml": "LISTA",
 }
 
 
 # A LinhaBase (024) alterna por si, com a cor alternada do tema novo; quem a usa não repete a regra.
-ALTERNA = re.compile(r"Tema\.faixa\(|ordemDaLinha % 2 === 1 \? Tema\.zebra : Tema\.cartao")
+ALTERNA = re.compile(r"Tema\.faixa\(|(?:ordemDaLinha % 2 === 1|\bindex % 2) \? Tema\.zebra : Tema\.cartao")
+
+
+def alterna(texto):
+    # Mesmo com ordemDaLinha, um fundo opaco constante desliga a zebra da LinhaBase.
+    if re.search(r"\bfundoDaLinha:\s*Tema\.cartao\s*$", texto, re.M):
+        return False
+    if "travada.par ? Tema.zebra : Tema.cartao" in texto and "bool par: (index + 1) % 2 === 0" in texto:
+        return True
+    return bool(ALTERNA.search(texto))
 
 
 def delegados():
-    """[(arquivo, tipo, model, linha, bloco)] de cada `delegate:`."""
+    """[(arquivo, tipo, model, linha, bloco)] de cada `delegate:` (na ListaDoConteudo, `linhaDoQuadro:`)."""
     achados = []
     for arq in sorted(os.listdir(QML)):
         if not arq.endswith(".qml"):
             continue
         linhas = open(os.path.join(QML, arq), encoding="utf-8").read().split("\n")
         for i, l in enumerate(linhas):
-            m = re.match(r"^\s*delegate:\s*(\w+)", l)
-            if not m:
+            m = re.match(r"^\s*(?:delegate|linhaDoQuadro):\s*(\w+)", l)
+            # O filho direto de Repeater também pode ser o delegado sem "delegate:".
+            implicito = re.match(r"^\s*([A-Z]\w*) \{", l) if not m else None
+            if not (m or implicito):
                 continue
             modelo = ""
             # As LinhasDaPagina dizem `modelo:`; o bloco em que o delegate está é o primeiro `{` com menos recuo acima dele.
             recuo = len(l) - len(l.lstrip())
-            quem = next(x for x in reversed(linhas[:i]) if x.rstrip().endswith("{") and len(x) - len(x.lstrip()) < recuo)
-            palavra = r"\bmodelo:\s*(.*)" if quem.strip() == "LinhasDaPagina {" else r"\b(?:model|ler):\s*(.*)"
-            # T014: 45 linhas (a prévia da importação de cadastros tem o model 40 linhas acima do delegate).
-            for j in range(i - 1, max(-1, i - 45), -1):
+            pai = next((j for j in range(i - 1, -1, -1) if linhas[j].rstrip().endswith("{")
+                        and len(linhas[j]) - len(linhas[j].lstrip()) < recuo), -1)
+            quem = linhas[pai] if pai >= 0 else ""
+            if implicito:
+                if quem.strip() != "Repeater {":
+                    continue
+                m = implicito
+            palavra = r"\bmodelo:\s*(.*)" if quem.strip() == "LinhasDaPagina {" or (arq == "TelaRascunhos.qml" and quem.strip() == "Grupo {") else r"\b(?:model|ler|modeloDoQuadro):\s*(.*)"
+            # O rodapé da OS tem outro Repeater. Só interessa o model do mesmo nível.
+            for j in range(i - 1, pai, -1):
+                if len(linhas[j]) - len(linhas[j].lstrip()) != recuo:
+                    continue
                 # A ListaInteira do assistente de XML põe o model pela função que lê as linhas (`ler`).
                 mm = re.search(palavra, linhas[j])
                 if mm:
@@ -294,14 +352,14 @@ def delegados():
                 s = linhas[k].split("//")[0]
                 bloco.append(linhas[k])
                 prof += s.count("{") - s.count("}")
-                if prof <= 0 and k > i:
+                if prof <= 0:
                     break
             achados.append((arq, m.group(1), modelo, i + 1, "\n".join(bloco)))
     return achados
 
 
 def classe(arq, modelo):
-    candidatos = [(k, v) for k, v in CLASSES.items() if k[0] == arq and modelo.startswith(k[1])]
+    candidatos = [(k, v) for k, v in CLASSES.items() if k[0] == arq and (modelo.startswith(k[1]) if k[1] else not modelo)]
     # o começo mais comprido ganha (ex.: "{" × "tela.codigos ? ...")
     candidatos.sort(key=lambda kv: len(kv[0][1]), reverse=True)
     return candidatos[0] if candidatos else (None, None)
@@ -324,13 +382,21 @@ def main():
         if c[0] == "FORA":
             fora.append((arq, linha, c[1]))
             continue
+        # A cor da LinhaBase só alterna se o delegado informar a ordem real.
+        if tipo == "LinhaBase":
+            if not re.search(r"\bordemDaLinha:\s*[^\n]*\bindex\b", bloco):
+                erros.append(f"{arq}:{linha} ({c[1]}) LinhaBase sem ordem pelo índice")
+            if not re.search(r"\bnomeDaLinha:\s*\S", bloco):
+                erros.append(f"{arq}:{linha} ({c[1]}) LinhaBase sem nome para o leitor de tela")
         # A lista alterna: no delegado, no componente da linha ou (Loader) no arquivo.
         texto = bloco
         if os.path.exists(os.path.join(QML, tipo + ".qml")):
             texto += open(os.path.join(QML, tipo + ".qml"), encoding="utf-8").read()
             # A linha feita sobre a LinhaBase alterna por ela (024 T118: a LinhaImportar).
-            if re.search(r"^LinhaBase \{", texto, re.M):
+            if re.search(r"^LinhaBase \{|^    LinhaBase \{\s+id: leitura\s+visible: !linha.editando\s+ordemDaLinha: linha.index", texto, re.M):
                 texto += open(os.path.join(QML, "LinhaBase.qml"), encoding="utf-8").read()
+        if (tipo,arq) in (("Trabalho","TelaRascunhos.qml"), ("Cadastro","TelaDuplicatas.qml")):
+            texto += open(os.path.join(QML, arq), encoding="utf-8").read().split("component " + tipo + ": LinhaBase {", 1)[1].split("\n    }", 1)[0]
         if tipo == "Loader":
             texto += open(os.path.join(QML, arq), encoding="utf-8").read()
             # O Loader que escolhe entre linhas de vários tipos: todos eles alternam.
@@ -353,24 +419,34 @@ def main():
             if not ok:
                 erros.append(f"{arq}:{linha} ({c[1]}) regra de ST sem cartão próprio")
             continue
+        if c[0] == "PESSOAS":
+            # P6: o tom diferente identifica só a pessoa escolhida.
+            ok = tipo == "SuperficieCartao" and "color: marcado ? Tema.selecao : Tema.cartao" in bloco
+            listas.append((arq, linha, c[1], ok))
+            if not ok:
+                erros.append(f"{arq}:{linha} a pessoa escolhida não se distingue das outras")
+            continue
         if c[0] == "CARTOES":
-            ok = tipo == "SuperficieCartao" and "Tema.cartaoAlternado(" in bloco and re.search(
-                r"\(index \+ 1\) % 2 === 0", bloco) is not None
+            prop = {"SuperficieCartao": "color", "Numero": "cor"}.get(tipo)
+            ok = prop and prop + ": Tema.cartaoAlternado((index + 1) % 2 === 0)" in bloco
             listas.append((arq, linha, c[1], ok))
             if not ok:
                 erros.append(f"{arq}:{linha} ({c[1]}) cartões sem alternância por índice")
             continue
-        ok = ALTERNA.search(texto) is not None
+        ok = alterna(texto)
         listas.append((arq, linha, c[1], ok))
         if not ok:
-            erros.append(f"{arq}:{linha} ({c[1]}) é lista de registros e não usa Tema.faixa(")
+            erros.append(f"{arq}:{linha} ({c[1]}) é lista de registros e não alterna por índice")
     for chave in CLASSES:
         if chave not in usados:
             erros.append(f"classificada mas não achada: {chave[0]} model: {chave[1]}")
     linhas_ok = []
     for arq, c in sorted(LINHAS.items()):
         texto = open(os.path.join(QML, arq), encoding="utf-8").read()
-        usa = ALTERNA.search(texto) is not None
+        # Componentes que herdam a alternância da LinhaBase, como na conferência do delegado.
+        if re.search(r"^LinhaBase \{|^    LinhaBase \{\s+id: leitura\s+visible: !linha.editando\s+ordemDaLinha: linha.index", texto, re.M):
+            texto += open(os.path.join(QML, "LinhaBase.qml"), encoding="utf-8").read()
+        usa = alterna(texto)
         linhas_ok.append((arq, c, usa))
         if c == "LISTA" and not usa:
             erros.append(f"{arq}: componente de lista sem Tema.faixa(")

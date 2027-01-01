@@ -32,6 +32,23 @@ QtObject {
     function novaChave() { return "prova" }
     function comChave(d) { return d }
     function cancelarAperto(n) {}
+    // As cenas que simulam lembranças usam a mesma geração da leitura até a limpeza.
+    // Só as buscas têm geração. Recusas e respostas especiais continuam a cargo de cada cena.
+    function lerLembranca(p, sessao, estado) {
+        const de = sessao.usuario?.id || ""
+        const dados = {de, estado}
+        if (de && !p.acesso && p.tela.startsWith("busca/"))
+            dados.geracaoBusca = sessao.geracaoBusca || "sessao-" + de
+        return {ok: true, dados}
+    }
+    function guardarLembranca(p, sessao) {
+        if (p.tela.startsWith("busca/")) {
+            const de = sessao.usuario?.id
+            if (!de || p.de !== de || p.acesso || p.geracaoBusca !== (sessao.geracaoBusca || "sessao-" + de))
+                return {ok: false, erro: "A busca não pertence a esta sessão."}
+        }
+        return {ok: true, dados: {guardado: p.estado !== null, apagado: p.estado === null}}
+    }
     function responder(cmd, dados) {
         chamados.push({cmd: cmd, dados: dados === undefined ? null : dados})
         const r = respostas[cmd]
@@ -57,8 +74,9 @@ QtObject {
 }
 """
 
-# Os tipos feitos em C++ (app/cpp/tela_partida.h) que a TelaPartida usa: só existem para o Main carregar. Nenhum é criado,
-# porque o abismo pede a opção de teste do programa. Os mesmos do qml_t019_min.
+# Os tipos feitos em C++ (app/cpp/tela_partida.h) que a TelaPartida usa, sem fazer nada: o abismo abre e tira a altura dele da
+# tela, mas a imagem não se parte e nenhum toque muda de lugar. De verdade, só com o partida_real.py (qml_023_abismo). Os
+# mesmos do qml_t019_min.
 TIPOS_DO_CPP = {
     "EntradaPartida": """import QtQuick
 QtObject {
@@ -68,12 +86,15 @@ QtObject {
     property real vao
     property bool descartar
     property bool gesto
+    property bool noLugar
     property real densidade: 1
     signal rodaNoAbismo(point angulo, point pontos)
+    signal apertou(real x, real y)
+    signal teclou()
 }
 """,
     "TelaRemontada": """import QtQuick
-Item { property real vao }
+Item { property real vao; property bool noLugar; property real corte; property real sobe }
 """,
 }
 
@@ -120,6 +141,10 @@ def fontes(raiz):
 
 def montar(raiz, pasta, api=API, extras=None):
     """Escreve o módulo `rustinho` na pasta. `extras`: nome do tipo → QML a mais (telas de prova) ou no lugar."""
+    # O que qualquer tela com consulta protegida espera do núcleo (ConferirConsulta.qml), para quem não o escreveu.
+    for nome, linha in (("conferirConsultas", "signal conferirConsultas()"), ("comandoAtivo", "function comandoAtivo() { return false }")):
+        if nome not in api:
+            api = api.replace("QtObject {", "QtObject {\n    " + linha, 1)
     raiz, mod = Path(raiz).resolve(), Path(pasta) / "rustinho"
     mod.mkdir()
     todas = fontes(raiz)

@@ -33,7 +33,8 @@ Item {
     readonly property bool critica: categoria === "critica"
     readonly property bool persistente: aviso.persistente === true
     // A crítica (e a orientação persistente da navegação guiada, NCG-2) não minimizam.
-    readonly property bool minimizado: aviso.minimizado === true && !critica && !persistente
+    readonly property bool identificacao: aviso.id === "xml_pendencias" && categoria === "atencao"
+    readonly property bool minimizado: aviso.minimizado === true && !critica && !persistente && !identificacao
     // Lado do quadrado (minimizada).
     readonly property real lado: Tema.estreito ? 78 : 92
     // O quadrado não tem texto: nos textos da tela (testes) ele aparece pelo
@@ -93,7 +94,9 @@ Item {
             anchors.fill: parent
             TapHandler {
                 onTapped: {
-                    if (!raiz.critica && !raiz.persistente)
+                    if (raiz.identificacao && !raiz.persistente)
+                        raiz.esconder()
+                    else if (!raiz.critica && !raiz.persistente)
                         raiz.minimizar(!raiz.minimizado)
                 }
             }
@@ -236,7 +239,8 @@ Item {
         DragHandler {
             id: arrasto
             target: cartao
-            enabled: !raiz.persistente
+            // A identificação fica expandida. Arrastá-la não deve recolher outro aviso.
+            enabled: !raiz.persistente && !raiz.identificacao
             yAxis.enabled: false
             onActiveChanged: {
                 if (active)

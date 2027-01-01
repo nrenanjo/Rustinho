@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
-"""Regra do topo para as notificações globais (auditoria de 31/10, bloco 3; diretriz de 15/11/2026): o aviso rápido
-(`Aviso.qml`, de `janela.avisar`) aparece NO ALTO, reserva o próprio espaço (a tela desce, nada é coberto) e convive
-com a orientação da guia e com as notificações persistentes do Início.
+"""Onde o aviso rápido (`janela.avisar`) aparece, o espaço que ele toma e a convivência dele com a guia e com os outros.
+
+No computador, desde a 0.9.20 (decisões do dono de 29 e 30/12/2026), ele é uma pílula no abismo: o vão que parte a tela.
+Acima do vão nada se mexe, o que está embaixo desce a altura dele, nada fica coberto, e, quando o aviso sai, tudo volta. O
+roteiro faz os cenários duas vezes: com o vão e, com o programa em --sem-abismo, na RESERVA (o cartão do alto, `Aviso.qml`,
+que ainda vale onde o vão não cabe). O celular só tem o cartão.
+
+A reserva (auditoria de 31/10, bloco 3; diretriz de 15/11/2026): o aviso aparece NO ALTO, reserva o próprio espaço (a
+tela desce, nada é coberto) e convive com a orientação da guia e com as notificações persistentes do Início.
 
 Com o Rustinho de verdade numa tela virtual, mede as posições pela leitura da tela (centro dos textos e as
-geometrias com nome: a busca do Início e a seta de retorno):
+geometrias com nome: a busca do Início e a seta de retorno). No vão, os mesmos cenários cobram o lugar novo; na reserva:
   A. Início: "Copiar a busca" com a busca vazia → o aviso no alto, acima da busca; a tela desce pelo espaço dele;
      as notificações persistentes continuam abaixo da busca; quando o aviso some, tudo volta ao lugar.
   B. Configurações › Backup: "Fazer backup agora" → o aviso acima da seta de retorno, sem cobri-la.
@@ -15,8 +21,10 @@ geometrias com nome: a busca do Início e a seta de retorno):
      mesma rodada), e a orientação continua. Com o aviso na tela e a guia parada: a orientação em cima, o aviso
      abaixo dela, a tela abaixo dos dois.
   E. AV-1 (decisão de 15/11/2026): quando o aviso some, a tela volta à posição de antes, sem mudar a rolagem
-     interna: em Configurações › Backup, com a página ROLADA (o botão "Fazer backup agora" sobe pelo menos 40 px), o
-     botão desce com o aviso e volta ao mesmo lugar, quando o aviso some sozinho e quando é fechado com um toque.
+     interna: em Configurações › Backup, com a página ROLADA (pelo menos 40 px), o que está embaixo desce com o aviso
+     e volta ao mesmo lugar, quando o aviso some sozinho e quando é fechado com um toque. No computador, o aviso vem do
+     "Copiar" da pasta dos backups (desde a Dev4 a faixa das abas é mais alta, e com a página rolada o botão "Fazer
+     backup agora" fica escondido atrás dela); no celular, do próprio botão.
   F. AV-1: o foco do teclado e o que foi digitado continuam: na busca do Início, digitar, copiar (o aviso aparece),
      esperar o aviso sumir e continuar digitando: o texto junta as duas partes. O mesmo fechando o aviso com um toque
      e digitando logo em seguida (durante a volta de 140 ms).
@@ -25,10 +33,12 @@ geometrias com nome: a busca do Início e a seta de retorno):
     RUSTINHO_AVISOS_JANELA=estreita   (a janela de 700 × 1000; o padrão é a larga, 1280 × 760)
     RUSTINHO_CASOS_CELULAR=1          (o desenho do celular, 360 × 780)
     RUSTINHO_AVISOS_CENARIOS=E,F      (só esses cenários; o padrão é todos)
+    RUSTINHO_AVISOS_PASSADA=vao       (só com o vão; ou "reserva", só com o cartão do alto; o padrão é as duas)
     RUSTINHO_AVISOS_SEM_TOQUE=1       (prova do critério do D: o roteiro não toca no aviso, e o D tem de reprovar)
 """
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -36,6 +46,7 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import telas_d09 as base  # noqa: E402
 import telas_navegacao_casos as nav  # noqa: E402
 from telas_navegacao_casos import PROGRAMA, TELA, Placar, ler, montar_loja, por_fora, xdo  # noqa: E402
 import tela_virtual  # noqa: E402
@@ -43,7 +54,7 @@ import tela_virtual  # noqa: E402
 JANELA = os.environ.get("RUSTINHO_AVISOS_JANELA", "larga")
 VAZIA = "nada para copiar"
 BACKUP = "Backup feito e conferido."
-GUIA = "Para continuar, informe a UF e o CNPJ da loja"
+GUIA = "Escolha o estado da loja."
 # 024 (24/12/2026): nada de medida fixa do botão, do aviso ou das abas. O lugar e o tamanho deles vêm do programa (GEO:).
 AVISO = "cartaoDoAviso"
 CARTAO_DA_GUIA = "cartaoNotificacao"
@@ -51,8 +62,44 @@ BOTAO_DO_BACKUP = "fazerBackupAgora"
 CONTEUDO = "rolagemDasConfiguracoes"
 
 
+# Esta passada é com o vão (o computador) ou com o cartão do alto (a reserva e o celular)?
+NO_VAO = [False]
+# No vão, o aviso que só informa passa em 5 s no Início e em 10 s nas outras telas (dono, 21 e 25/12/2026); no cartão, em 3 s.
+# Até quando se espera ele sair sozinho, contado do momento em que foi visto:
+
+
+def some_ate():
+    return 14 if NO_VAO[0] else 8
+
+
 def geo(r, nome):
     return geo_em(r.textos(), nome)
+
+
+def tirar_o_ponteiro():
+    """O ponteiro num canto vazio: em cima de um botão ou de um cartão, a dica dele entraria na comparação das leituras."""
+    xdo("mousemove", "3", "3")
+    time.sleep(0.6)
+
+
+def ver_pilula(r, placar, rotulo, pedaco, antes, foto):
+    """No vão: o aviso está à vista como o dono decidiu, e a tela se partiu sem cobrir nada. Devolve a leitura."""
+    tirar_o_ponteiro()
+    t = r.esperar_vao(lambda tx: base.pilula_no_vao(tx, pedaco) == "")
+    erro = base.pilula_no_vao(t, pedaco)
+    f = r.foto(foto)
+    placar.ok(f"{rotulo}: o aviso é uma pílula inteira dentro do vão, sem seta", erro == "", f"{f} {erro}")
+    acima, embaixo, erros = base.andou_com_o_vao(antes, t)
+    placar.ok(f"{rotulo}: acima do vão nada se mexe, e o que está embaixo desce a altura dele ({acima} textos acima, "
+              f"{embaixo} embaixo)", acima >= 3 and embaixo >= 1 and not erros, f"{f} {'; '.join(erros[:4])}")
+    return t
+
+
+def voltou_igual(antes, depois):
+    """Os textos que uma pessoa lê, e o lugar deles, são os mesmos nas duas leituras? Devolve as diferenças."""
+    def lidos(t):
+        return {(x, y, tx) for x, y, tx in t if not re.match(r"^[A-Z_]+:", tx)}
+    return sorted(lidos(antes) ^ lidos(depois))
 
 
 def cartao(textos, nome, ponto):
@@ -72,7 +119,9 @@ def pe(lugar):
 
 def onde(r, pedaco, textos=None):
     textos = r.textos() if textos is None else textos
-    return [(x, y) for x, y, t in textos if pedaco in t and not t.startswith(("GEO:", "TOQUE:", "RET:"))]
+    # A descrição acessível pode aparecer em (0, 0) antes de o aviso se tornar visível.
+    return [(x, y) for x, y, t in textos if pedaco in t
+            and not t.startswith(("GEO:", "TOQUE:", "RET:", "ACESSIVEL:", "TESTE_"))]
 
 
 # O topo da tela: a seta de retorno (o primeiro item da tela, no canto de cima). No celular, desde o pedido do
@@ -165,6 +214,9 @@ def cenario_a(placar, fotos, pasta):
         ajustar(r)
         r.esperar(lambda: r.tem("Vender / Receber"), 15)
         time.sleep(1)
+        if NO_VAO[0]:
+            a_no_vao(r, placar)
+            return
         busca0 = geo(r, "buscaDaInicio")
         r.foto("-antes")
         r.clicar("Copiar a busca")
@@ -181,8 +233,8 @@ def cenario_a(placar, fotos, pasta):
            t[1] < busca1[1] and t[1] < r.altura() * 0.35, f"{f} aviso y={t[1]} busca y={busca1[1]} altura={r.altura()}")
         ok("A: reserva o próprio espaço: a tela desce e nada fica coberto",
            busca1[1] >= busca0[1] + 20 and av is not None and pe(av) <= busca1[1], f"{f} busca {busca0[1]} → {busca1[1]}; aviso {av}")
-        # A notificação Fiscal (minimizada: o quadrado com o nome "Fiscal"; aberta: o título "Fiscal").
-        pers = [(x, y) for x, y, t in r.textos() if t == "Fiscal"]
+        # Sem o vão, os avisos do Início são as mesmas pílulas, embaixo da busca.
+        pers = [(x, y) for x, y, t in r.textos() if t == "Faltam dados da loja para a conferência fiscal."]
         ok("A: as notificações persistentes continuam abaixo da busca", bool(pers) and pers[0][1] > busca1[1],
            f"{f} persistente={pers[:1]} busca y={busca1[1]}")
         sumiu = r.esperar(lambda: not onde(r, VAZIA), 8)
@@ -194,6 +246,33 @@ def cenario_a(placar, fotos, pasta):
         r.fechar()
 
 
+def a_no_vao(r, placar):
+    """O A com o vão: junto dos avisos que já esperavam no Início e, depois, sozinho."""
+    ok = placar.ok
+    espera = [p["frase"] for p in base.pilulas_do_vao(r.esperar_vao(lambda t: base.pilula_com(t, "conferência fiscal")))]
+    ok("A: o aviso do Início que espera uma resposta está no vão (Fiscal)", bool(espera), f"{r.foto('-antes')} {espera}")
+    r.clicar("Copiar a busca")
+    t = r.esperar_vao(lambda tx: base.pilula_no_vao(tx, VAZIA) == "")
+    frases = [p["frase"] for p in base.pilulas_do_vao(t)]
+    ok("A: o aviso novo entra embaixo dos que já esperavam, no mesmo vão, e nenhum sai",
+       base.pilula_no_vao(t, VAZIA) == "" and frases[:-1] == espera and VAZIA in frases[-1], f"{r.foto('-juntos')} {frases}")
+    t = r.esperar_vao(lambda tx: not onde(r, VAZIA, tx), some_ate())
+    ok("A: o que só informa passa sozinho, e os outros continuam",
+       [p["frase"] for p in base.pilulas_do_vao(t)] == espera, f"{r.foto('-ficaram')} {base.pilulas_do_vao(t)}")
+    if not ok("A: dispensados os que esperavam, o vão fecha", r.dispensar_avisos(), r.foto("-sem-avisos")):
+        return
+    tirar_o_ponteiro()
+    antes = r.esperar_vao()
+    r.clicar("Copiar a busca")
+    apareceu = r.esperar(lambda: onde(r, VAZIA), 4)
+    if not ok("A: o aviso rápido aparece", apareceu, r.foto("-com-aviso")):
+        return
+    ver_pilula(r, placar, "A", VAZIA, antes, "-com-aviso")
+    depois = r.esperar_vao(lambda tx: not onde(r, VAZIA, tx) and base.vao_da_tela(tx)["altura"] == 0, some_ate())
+    ok("A: quando o aviso some, a tela volta ao lugar", voltou_igual(antes, depois) == [],
+       f"{r.foto('-depois')} {voltou_igual(antes, depois)[:4]}")
+
+
 def cenario_b(placar, fotos, pasta):
     ok = placar.ok
     r = placar.abrir(pasta, "TelaConfiguracoes", {"secao": "backup"}, fotos, f"B-backup-{JANELA}")
@@ -202,6 +281,21 @@ def cenario_b(placar, fotos, pasta):
         ajustar(r)
         r.esperar(lambda: r.tem("Fazer backup agora"), 15)
         r.rolar_ate("Fazer backup agora")
+        if NO_VAO[0]:
+            r.dispensar_avisos()
+            antes = r.esperar_vao()
+            r.clicar("Fazer backup agora")
+            if ok("B: o aviso do backup aparece", r.esperar(lambda: onde(r, BACKUP), 20), r.foto("-com-aviso")):
+                t = r.esperar_vao(lambda tx: base.pilula_no_vao(tx, BACKUP) == "")
+                f = r.foto("-com-aviso")
+                ok("B: o aviso é uma pílula inteira dentro do vão, sem seta", base.pilula_no_vao(t, BACKUP) == "",
+                   f"{f} {base.pilula_no_vao(t, BACKUP)}")
+                # (Do que está embaixo, o texto do último backup muda com o próprio backup: o lugar é medido no A e no E.)
+                ok("B: a seta de retorno da tela não se mexe, e o vão não passa por cima dela",
+                   base.setas_da_tela(t)[0] is not None and base.setas_da_tela(t)[0] == base.setas_da_tela(antes)[0]
+                   and pe(base.setas_da_tela(t)[0]) <= base.vao_da_tela(t)["corte"],
+                   f"{f} seta {base.setas_da_tela(antes)[0]} → {base.setas_da_tela(t)[0]}")
+            return
         seta0 = geo(r, TOPO)
         r.clicar("Fazer backup agora")
         apareceu = r.esperar(lambda: onde(r, BACKUP), 20)
@@ -228,16 +322,22 @@ def cenario_c(placar, fotos, pasta):
         try:
             r.entrar("Ana")
             ajustar(r)
-            if not r.tem_igual("Informar UF e CNPJ"):
-                r.clicar("Fiscal", comeca=True)
             r.esperar(lambda: r.tem_igual("Informar UF e CNPJ"))
             time.sleep(1)
-            pre = r.textos()
+            pre = r.textos_para_clicar()
             copiar = [(x, y) for x, y, t in pre if t == "Copiar a busca"]
             r.clicar_em(*copiar[0])
             t0 = time.time()
-            time.sleep(0.3)  # a descida (140 ms)
-            informar = [(x, y) for x, y, t in r.textos() if nav.simples(t) == nav.simples("Informar UF e CNPJ")]
+            # O aviso precisa estar à vista e o clique liberado após o movimento da tela.
+            informar = []
+            while time.time() - t0 < 2.95:
+                tx = r.textos_para_clicar()
+                if onde(r, VAZIA, tx):
+                    informar = [(x, y) for x, y, t in tx if nav.simples(t) == nav.simples("Informar UF e CNPJ")]
+                    if informar:
+                        break
+            if not informar:
+                continue
             r.clicar_em(*informar[0])
             # O-1 da revisão do VIS2/AV-1: as POSIÇÕES (a orientação em cima, o aviso abaixo, a tela abaixo dos dois)
             # passaram para o D, onde a guia já está parada quando o aviso aparece (sem corrida contra os 3 s). Aqui fica
@@ -308,11 +408,12 @@ def premissa_do_d(raiz=RAIZ):
     """INT9-R2 (revisão da integ9, 18/11/2026): as posições do D podem ser julgadas por uma leitura tirada no meio da
     animação porque, enquanto o aviso ENTRA, nada passa do alvo: a tela só desce (Main.qml, a margem de cima da pilha),
     o aviso não anima o y (Aviso.qml) e a orientação da guia só muda de altura com curva que não volta
-    (Notificacao.qml). Confere isso no código das duas cópias. Devolve a lista de problemas (vazia: a premissa vale).
+    (Notificacao.qml). Confere isso no código do computador. Devolve a lista de problemas (vazia: a premissa vale).
     (Quando o aviso SAI, a tela sobe com o aviso ainda à vista: isso só pode reprovar à toa, nunca aprovar.)"""
-    import re
     problemas = []
     for pasta in ("app/qml", "android/rust/qml"):
+        if pasta != "app/qml":  # Android suspenso na 0.9.20.
+            continue
         def ler_qml(nome):
             with open(os.path.join(raiz, pasta, nome), encoding="utf-8") as f:
                 return f.read()
@@ -360,8 +461,6 @@ def cenario_d(placar, fotos, pasta):
     try:
         r.entrar("Ana")
         ajustar(r)
-        if not r.tem_igual("Informar UF e CNPJ"):
-            r.clicar("Fiscal", comeca=True)
         r.esperar(lambda: r.tem_igual("Informar UF e CNPJ"))
         time.sleep(1)
         r.clicar("Informar UF e CNPJ")
@@ -370,7 +469,28 @@ def cenario_d(placar, fotos, pasta):
         time.sleep(1)
         # Os três campos da "Minha senha": o rótulo fica em cima do campo; o toque vai no campo, logo abaixo (antes,
         # rola até o rótulo e o campo ficarem à vista).
+        def ponto_na_loja(rotulo, deslocamento):
+            # O despejo também dá posições atrás do vão e abaixo do recorte.
+            for _ in range(12):
+                tx = r.textos_para_clicar()
+                area = geo_em(tx, "rolagemDasConfiguracoes")
+                vao = base.vao_da_tela(tx)
+                p = next(((x, y) for x, y, t in tx if t == rotulo), None)
+                if not p or not area:
+                    return None
+                x, y = p
+                alvo = y + deslocamento
+                coberto = vao and vao["altura"] and vao["corte"] <= alvo < vao["corte"] + vao["altura"]
+                if (area[1] <= y and alvo < r.altura() - 20 and not coberto
+                        and (0, 0, f"RECORTE:{x},{y}") not in tx):
+                    return x, alvo
+                xdo("mousemove", str(x), str(area[1] + 40), "click", "4" if y < area[1] else "5")
+                time.sleep(0.5)
+            return None
+
         def campo(rotulo):
+            if not nav.CELULAR:
+                return ponto_na_loja(rotulo, 32)
             for _ in range(3):
                 r.rolar_ate(rotulo)
                 time.sleep(0.4)
@@ -404,7 +524,17 @@ def cenario_d(placar, fotos, pasta):
                     return None
                 r.clicar_em(*pos)
                 time.sleep(0.3)
+                if not nav.CELULAR:
+                    tx = r.textos_para_clicar()
+                    if not any(t == rotulo and (x, y, "TESTE_ROTULO_COM_FOCO") in tx for x, y, t in tx):
+                        raise AssertionError(f"o foco não chegou a {rotulo}")
                 xdo("type", "--delay", "60", texto)
+            if not nav.CELULAR:
+                ponto = ponto_na_loja("Trocar minha senha", 0)
+                if not ponto:
+                    raise AssertionError("Trocar minha senha não ficou à vista")
+                r.clicar_em(*ponto)
+                return time.time()
             r.rolar_ate("Trocar minha senha")
             p_btn = parado(r, "Trocar minha senha")
             botao = [p_btn] if p_btn else [(x, y) for x, y, t in r.textos() if t == "Trocar minha senha"]
@@ -476,6 +606,9 @@ def cenario_d(placar, fotos, pasta):
         #    70% do tempo do controle. Assim foi o toque, e não o tempo, que o fechou. (Na janela larga desta máquina:
         #    2,1 s sem toque e 1,2 s com toque; sem o toque de verdade, 2,4 s.)
         # O programa não muda: só o roteiro espera mais e mede contra o controle.
+        if NO_VAO[0]:
+            d_no_vao(r, placar, trocar, ver_aviso, ate_sumir, senha)
+            return
         t0 = trocar(senha, senha + "9", "controle")
         if t0 is None:
             return
@@ -579,6 +712,51 @@ def cenario_d(placar, fotos, pasta):
         r.fechar()
 
 
+def d_no_vao(r, placar, trocar, ver_aviso, ate_sumir, senha):
+    """O D com o vão: o lugar do aviso, com a guia na tela; ele passa sozinho e, na segunda vez, sai com um clique na frase."""
+    ok = placar.ok
+    r.dispensar_avisos()
+    t0 = trocar(senha, senha + "9", "controle")
+    if t0 is None:
+        return
+    aviso, visto = ver_aviso(t0)
+    if not ok("D: o aviso da senha trocada aparece (com a guia aberta)", aviso is not None, r.foto("-aviso")):
+        return
+    # Com a frase da guia, que é fixa, o vão tem a seta.
+    t = r.esperar_vao(lambda tx: base.pilula_no_vao(tx, SENHA_TROCADA, fixo=True) == "")
+    f = r.foto("-posicoes")
+    ok("D: com a guia aberta, o aviso é uma pílula inteira dentro do vão, com a seta no canto dele",
+       base.pilula_no_vao(t, SENHA_TROCADA, fixo=True) == "", f"{f} {base.pilula_no_vao(t, SENHA_TROCADA, fixo=True)}")
+    guia, pilula, seta = base.pilula_com(t, GUIA), base.pilula_com(t, SENHA_TROCADA), base.setas_da_tela(t)[0]
+    partes = [p for p in (guia and guia["ret"], pilula and pilula["ret"], seta) if p]
+    ok("D: a orientação da guia, o aviso e a seta da tela, os três à vista, sem um por cima do outro",
+       base.pilula_no_vao(t, GUIA, fixo=True) == "" and len(partes) == 3
+       and not any(base.se_cruzam(a, b) for i, a in enumerate(partes) for b in partes[i + 1:]),
+       f"{f} guia {guia and guia['ret']} aviso {pilula and pilula['ret']} seta {seta}")
+    sumiu, depois = ate_sumir(visto, some_ate())
+    natural, como_controle = None if sumiu is None else sumiu - visto, fechado_por(depois)
+    print(f"MEDIDA D: na tela sem toque {None if natural is None else round(natural, 2)} s", flush=True)
+    ok("D (controle): sem toque, o aviso some sozinho, pelo tempo, e a orientação da guia continua",
+       controle_valido(natural, como_controle) and como_controle == "tempo"
+       and not base.pilula_no_vao(r.esperar_vao(), GUIA, fixo=True),
+       f"{r.foto('-controle')} o programa diz: {como_controle}")
+    t0 = trocar(senha + "9", senha, "toque")
+    if t0 is None:
+        return
+    aviso, visto = ver_aviso(t0)
+    if not ok("D: o aviso aparece de novo (a senha voltou à de antes)", aviso is not None, r.foto("-aviso-2")):
+        return
+    # Com o vão ainda se mexendo, o clique é descartado (N6): a pessoa clica no que já parou.
+    r.esperar_vao(lambda tx: base.pilula_no_vao(tx, SENHA_TROCADA, fixo=True) == "")
+    if not os.environ.get("RUSTINHO_AVISOS_SEM_TOQUE"):
+        r.clicar_na_pilula(SENHA_TROCADA, "frase")
+    sumiu, depois = ate_sumir(time.time(), some_ate())
+    ok("D: o clique na frase dispensa só o aviso (o programa diz que fechou pelo toque; no controle, pelo tempo); a "
+       "orientação da guia continua", sumiu is not None and fechado_por(depois) == "toque"
+       and not base.pilula_no_vao(r.esperar_vao(), GUIA, fixo=True),
+       f"{r.foto('-depois-do-toque')} TESTE_AVISO_FECHADO:{fechado_por(depois)}")
+
+
 def valor_da_busca(r):
     """O texto digitado na busca do Início (o campo mostra o que foi digitado)."""
     for _, _, t in r.textos():
@@ -588,6 +766,9 @@ def valor_da_busca(r):
 
 
 def cenario_e(placar, fotos, pasta):
+    if not nav.CELULAR:
+        e_no_computador(placar, fotos, pasta)
+        return
     ok = placar.ok
     r = placar.abrir(pasta, "TelaConfiguracoes", {"secao": "backup"}, fotos, f"E-rolagem-{JANELA}")
     try:
@@ -655,6 +836,75 @@ def cenario_e(placar, fotos, pasta):
         r.fechar()
 
 
+COPIADO = "Copiado."
+PASTA_DOS_BACKUPS = "Pasta dos backups"
+
+
+def e_no_computador(placar, fotos, pasta):
+    """O E no computador, com o vão ou com o cartão do alto: a página rolada, o "Copiar" da pasta dos backups."""
+    ok = placar.ok
+    r = placar.abrir(pasta, "TelaConfiguracoes", {"secao": "backup"}, fotos, f"E-rolagem-{JANELA}")
+    try:
+        r.entrar("Ana")
+        ajustar(r)
+        r.esperar(lambda: r.tem("Fazer backup agora"), 15)
+        if NO_VAO[0]:
+            r.dispensar_avisos()
+
+        def copiar(tx):
+            """O "Copiar" na altura do campo da pasta, logo abaixo do rótulo."""
+            rotulo = onde(r, PASTA_DOS_BACKUPS, tx)
+            return next(((x, y) for x, y, t in tx if rotulo and t == "Copiar" and 15 <= y - rotulo[0][1] <= 60), None)
+        for _ in range(12):
+            tx = r.textos()
+            alvo = copiar(tx)
+            if (base.rolagem_de(tx, CONTEUDO) or 0) >= 40 and alvo and alvo[1] < r.altura() - 25:
+                break
+            xdo("mousemove", "600" if JANELA != "estreita" else "300", str(r.altura() // 2), "click", "5")
+            time.sleep(0.6)
+        parado(r, PASTA_DOS_BACKUPS)
+        tirar_o_ponteiro()
+        antes = r.textos()
+        rolada, alvo = base.rolagem_de(antes, CONTEUDO), copiar(antes)
+        y0 = onde(r, PASTA_DOS_BACKUPS, antes)[0][1]
+        f = r.foto("-antes")
+        if not ok("E: a página está rolada (pelo menos 40 px), com o \"Copiar\" da pasta dos backups à vista",
+                  (rolada or 0) >= 40 and alvo is not None and alvo[1] < r.altura() - 25, f"{f} rolagem {rolada}, botão {alvo}"):
+            return
+        for jeito in ("sozinho", "toque"):
+            r.clicar_em(*alvo)
+            if not ok(f"E ({jeito}): o aviso aparece", r.esperar(lambda: onde(r, COPIADO), 6), r.foto(f"-{jeito}-sem-aviso")):
+                return
+            if NO_VAO[0]:
+                t = ver_pilula(r, placar, f"E ({jeito})", COPIADO, antes, f"-{jeito}-com-aviso")
+            else:
+                time.sleep(0.4)
+                t = r.textos()
+                y1 = onde(r, PASTA_DOS_BACKUPS, t)[0][1]
+                ok(f"E ({jeito}): com o aviso, a página desce pelo espaço dele", y1 >= y0 + 20,
+                   f"{r.foto(f'-{jeito}-com-aviso')} {y0} → {y1}")
+            ok(f"E ({jeito}): com o aviso, a rolagem interna é a mesma", base.rolagem_de(t, CONTEUDO) == rolada,
+               f"{rolada} → {base.rolagem_de(t, CONTEUDO)}")
+            if jeito == "toque" and NO_VAO[0]:
+                # Em qualquer parte do preto (dono, 30/12/2026, 9h05). Na própria frase, o F e o D.
+                r.clicar_no_preto()
+            elif jeito == "toque":
+                r.clicar(COPIADO)
+            sumiu = r.esperar(lambda: not onde(r, COPIADO), some_ate())
+            como = fechado_por(r.textos())
+            tirar_o_ponteiro()  # e o tempo da volta
+            depois = r.esperar_vao()
+            f = r.foto(f"-{jeito}-depois")
+            ok(f"E ({jeito}): o aviso some ({'pelo clique no preto' if jeito == 'toque' else 'pelo tempo'}) e a tela volta a ser a "
+               "mesma, no mesmo lugar e com a mesma rolagem",
+               sumiu and como == ("toque" if jeito == "toque" else "tempo") and voltou_igual(antes, depois) == []
+               and base.rolagem_de(depois, CONTEUDO) == rolada,
+               f"{f} fechado por {como}; rolagem {rolada} → {base.rolagem_de(depois, CONTEUDO)}; "
+               f"{voltou_igual(antes, depois)[:4]}")
+    finally:
+        r.fechar()
+
+
 def cenario_f(placar, fotos, pasta):
     ok = placar.ok
     r = placar.abrir(pasta, "TelaInicio", {}, fotos, f"F-foco-{JANELA}")
@@ -663,6 +913,8 @@ def cenario_f(placar, fotos, pasta):
         ajustar(r)
         r.esperar(lambda: r.tem("Vender / Receber"), 15)
         time.sleep(1)
+        if NO_VAO[0]:
+            r.dispensar_avisos()
         busca = geo(r, "buscaDaInicio")
         r.clicar_em(busca[0] + busca[2] // 2, busca[1] + busca[3] // 2)
         time.sleep(0.4)
@@ -674,7 +926,12 @@ def cenario_f(placar, fotos, pasta):
         f = r.foto("-sozinho-com-aviso")
         if not ok("F (sozinho): o aviso aparece com a busca digitada", apareceu, f):
             return
-        sumiu = r.esperar(lambda: not onde(r, "Copiado."), 8)
+        if NO_VAO[0]:
+            t = r.esperar_vao(lambda tx: base.pilula_no_vao(tx, "Copiado.") == "")
+            ok("F (sozinho): com o aviso no vão, a busca, acima dele, não se mexe",
+               base.pilula_no_vao(t, "Copiado.") == "" and geo_em(t, "buscaDaInicio") == busca,
+               f"{f} {base.pilula_no_vao(t, 'Copiado.')} busca {busca} → {geo_em(t, 'buscaDaInicio')}")
+        sumiu = r.esperar(lambda: not onde(r, "Copiado."), some_ate())
         time.sleep(0.5)
         xdo("type", "--delay", "70", "tro")
         time.sleep(0.6)
@@ -689,7 +946,11 @@ def cenario_f(placar, fotos, pasta):
         apareceu = r.esperar(lambda: onde(r, "Copiado."), 4)
         if not ok("F (toque): o aviso aparece de novo", apareceu, r.foto("-toque-com-aviso")):
             return
-        r.clicar("Copiado.")
+        if NO_VAO[0]:
+            r.esperar_vao(lambda tx: base.pilula_no_vao(tx, "Copiado.") == "")
+            r.clicar_na_pilula("Copiado.", "frase")
+        else:
+            r.clicar("Copiado.")
         xdo("type", "--delay", "40", "s")
         time.sleep(0.8)
         f = r.foto("-toque-depois")
@@ -720,16 +981,24 @@ def main():
         escolhidos = [c for c in os.environ.get("RUSTINHO_AVISOS_CENARIOS", "").split(",") if c]
         todos = (("A", cenario_a), ("B", cenario_b), ("C", cenario_c), ("D", cenario_d), ("E", cenario_e),
                  ("F", cenario_f))
-        for nome, cenario in [t for t in todos if not escolhidos or t[0] in escolhidos]:
-            print(f"--- {nome}", flush=True)
-            pasta = tempfile.mkdtemp(prefix="rustinho-loja-avisos-")
-            try:
-                loja(pasta)
-                cenario(placar, fotos, pasta)
-            except Exception as e:
-                placar.ok(f"{nome} chegou ao fim ({e})", False)
-            finally:
-                shutil.rmtree(pasta, ignore_errors=True)
+        so = os.environ.get("RUSTINHO_AVISOS_PASSADA", "")
+        passadas = ["celular"] if nav.CELULAR else [p for p in ("vao", "reserva") if so in ("", p)]
+        argumentos = os.environ.get("RUSTINHO_ARGS_TESTE", "")
+        for passada in passadas:
+            NO_VAO[0] = passada == "vao"
+            os.environ["RUSTINHO_ARGS_TESTE"] = argumentos + (" --sem-abismo" if passada == "reserva" else "")
+            da_passada = os.path.join(fotos, passada)
+            os.makedirs(da_passada, exist_ok=True)
+            for nome, cenario in [t for t in todos if not escolhidos or t[0] in escolhidos]:
+                print(f"--- {nome} ({passada})", flush=True)
+                pasta = tempfile.mkdtemp(prefix="rustinho-loja-avisos-")
+                try:
+                    loja(pasta)
+                    cenario(placar, da_passada, pasta)
+                except Exception as e:
+                    placar.ok(f"{nome} ({passada}) chegou ao fim ({e})", False)
+                finally:
+                    shutil.rmtree(pasta, ignore_errors=True)
         erros = []
         for log in placar.logs:
             with open(log, errors="replace") as fh:

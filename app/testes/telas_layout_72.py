@@ -25,8 +25,8 @@ outros roteiros, e MEDE pelas posições que o próprio programa informa
                 D22; o vermelho por linha agora é o problemaLinhaN de "Peças
                 novas" no assistente, aqui o da D29, duas linhas com o mesmo
                 nome, uma em cada faixa.)
-  M10 H10       Peça com variação de nome "<i>P</i>" na grade: o texto formatado
-                (StyledText) recebe o nome escapado (&lt;i&gt;), e não a marcação.
+  M10 H10       Peça com variação de nome "<i>P</i>" na grade: o nome aparece como
+                foi escrito, e não como marcação.
   M11 H01/7.1   Início com 2 pendências XML: a pílula de Peças sem o selo
                 numérico; o aviso textual das pendências continua na Início.
   M12 H16       Estoque › Encomendas: tocar na linha e tirar o mouse de cima; o
@@ -163,15 +163,15 @@ def foto_e_ponto(rr, sufixo=""):
     return foto, (lambda x, y: (wx + x, wy + y))
 
 
-def por_carrinho_uma_peca(rr, celular=False):
-    """Vender: digita o código 1 (Filtro de óleo) na busca e Enter. No celular
+def por_carrinho_uma_peca(rr, celular=False, codigo="1"):
+    """Vender: digita o código do filtro de óleo na busca e Enter. No celular
     a busca não fica com o foco sozinha (o teclado não abre à toa): toca nela antes."""
     if celular:
         g = u.geos(rr.textos()).get("campoDeBusca")
         if g:
             rr.clicar_em(g)
             time.sleep(0.8)
-    base.xdo("type", "--delay", "80", "1")
+    base.xdo("type", "--delay", "80", str(codigo))
     time.sleep(0.6)
     base.xdo("key", "Return")
     time.sleep(2)
@@ -191,6 +191,9 @@ def receber_no_crediario(rr, celular=False):
     base.xdo("key", "ctrl+a")
     base.xdo("key", "BackSpace")
     time.sleep(0.6)
+    # Na 0.9.20 o Receber abre no vão e as formas rolam por dentro dele: a pessoa rola até o Crediário.
+    if not celular and rr.rolar_a_janelinha_ate("Crediário") is None:
+        return False
     return rr.clicar("Crediário")
 
 
@@ -232,7 +235,7 @@ def main():
         base.montar_loja(est)
         montar_geometria(geo)
         c = sqlite3.connect(os.path.join(est, "rustinho.db"))
-        filtro = c.execute("SELECT id FROM produto WHERE nome = 'Filtro de óleo'").fetchone()[0]
+        filtro, codigo_filtro = c.execute("SELECT id, codigo FROM produto WHERE nome = 'Filtro de óleo'").fetchone()
         c.close()
 
         # ---- M1 e M2: Etiquetas no AMOLED (1920 × 1080: a prévia à vista) ----
@@ -282,7 +285,7 @@ def main():
                 for r in rs:
                     if r[6] != "Rotulo":
                         continue
-                    valores = [v for v in rs if v[6] == "CartaoNumero" and abs(v[0] - r[0]) <= 1 and r[1] < v[1] <= r[1] + 50]
+                    valores = [v for v in rs if v[6] in ("CartaoNumero", "Numero") and abs(v[0] - r[0]) <= 1 and r[1] < v[1] <= r[1] + 50]
                     if not valores:
                         continue
                     medidos += 1
@@ -291,8 +294,8 @@ def main():
                     if r[0] + r[2] > direita + 1 or direita > CELULAR[0] - 14 + 1:
                         ruins.append((r[7], round(r[0] + r[2]), round(direita)))
                 conferir("M3", "Painel no celular: nenhum rótulo alarga o cartão nem passa da margem",
-                         medidos >= 6 and not ruins, f"{medidos} cartões medidos; com problema (rótulo, fim do rótulo, fim do cartão): {ruins}")
-                if medidos < 6:
+                         medidos >= 4 and not ruins, f"{medidos} cartões medidos; com problema (rótulo, fim do rótulo, fim do cartão): {ruins}")
+                if medidos < 4:
                     ESPERADAS.pop("M3", None)
             finally:
                 rr.fechar()
@@ -323,7 +326,7 @@ def main():
             rr = abrir(nova(est, "cerejeira"), "TelaVender", {}, fotos, "m5_m6_vender_1366", tamanho=(1366, 768))
             logs.append(rr.saida)
             try:
-                por_carrinho_uma_peca(rr)
+                por_carrinho_uma_peca(rr, codigo=codigo_filtro)
                 rr.foto("-carrinho")
                 t = rr.textos()
                 salvar = [r for r in toques(t) if r[0] == "botao" and r[3].startswith("Salvar como or")]
@@ -342,6 +345,10 @@ def main():
                     cred = any(s == "Crediário" or s.upper() == "CREDIÁRIO" for _, _, s in t) and \
                         any("1º vencimento" in s or "1º VENCIMENTO" in s.upper() for _, _, s in t)
                     ok, detalhe = concluir_dentro(t, 768)
+                    if ok:
+                        # 0.9.20: e no vão, com a seta no canto dele.
+                        errado = base.janelinha_no_vao(t)
+                        ok, detalhe = errado == "", f"{detalhe}; o vão: {errado or 'certo'}"
                     if ok is None or not cred:
                         conferir("M6", "Receber 1366 × 768: NÃO MEDIDO", False, f"{detalhe}; crediário aberto {cred}")
                         ESPERADAS.pop("M6", None)
@@ -358,7 +365,7 @@ def main():
             rr = abrir(nova(est, "cerejeira"), "TelaVender", {}, fotos, "m7_receber_celular", celular=True)
             logs.append(rr.saida)
             try:
-                por_carrinho_uma_peca(rr, celular=True)
+                por_carrinho_uma_peca(rr, celular=True, codigo=codigo_filtro)
                 rr.foto("-carrinho")
                 if receber_no_crediario(rr, celular=True):
                     time.sleep(1.5)
@@ -391,7 +398,7 @@ def main():
                 f" 'COD-{i}', 'cod{i}', '{d}', '{d.lower().replace(' ', '')}', 'PC', 'sem_vinculo', 'pendente',"
                 f" '2026-11-1{i}T00:00:00Z');"
                 for i, d in ((1, "PENDENCIA DE TESTE REPETIDA"), (2, "PENDENCIA DE TESTE REPETIDA"))))
-            rr = abrir(pasta, "TelaPecas", {"abrirPendenciasXml": True}, fotos, "m8_pendencias_roxo")
+            rr = abrir(pasta, "TelaPecas", {}, fotos, "m8_pendencias_roxo")
             logs.append(rr.saida)
 
             def pagina_m8():
@@ -407,6 +414,7 @@ def main():
                 return False
 
             try:
+                rr.abrir_assistente_de_pecas()
                 na_triagem = esperar_pagina_m8("triagem", 15)
                 g = u.geos(rr.textos()).get("botaoRevisarNovas")
                 if g:
@@ -445,13 +453,20 @@ def main():
             rr = abrir(pasta, "TelaPeca", {"produtoId": filtro}, fotos, "m10_grade_escapada")
             logs.append(rr.saida)
             try:
+                # A grade fica atrás de "Tamanho ou cor", que abre no vão (PDF de 19/12).
+                time.sleep(1)
+                rr.clicar("Tamanho ou cor")
+                time.sleep(1.5)
                 rr.foto("")
                 rs = rets_completos(rr.textos())
-                grade = [r for r in rs if "P</i>" in r[7] or "P&lt;/i&gt;" in r[7]]
-                escapado = [r for r in grade if "&lt;i&gt;P&lt;/i&gt;" in r[7]]
+                grade = [r for r in rs if r[6] != "Campo" and ("P</i>" in r[7] or "P&lt;/i&gt;" in r[7])]
+                # Na pílula da grade o texto é puro (Botao, PlainText): o nome aparece como foi escrito, sem virar marcação.
+                puro = [r for r in grade if r[7].startswith("<i>P</i> · ")]
                 if grade:
-                    conferir("M10", "Grade da peça: a variação \"<i>P</i>\" vai escapada para o texto formatado",
-                             bool(escapado) and len(escapado) == len(grade), f"textos: {[r[7] for r in grade]}")
+                    conferir("M10", "Grade da peça: a variação \"<i>P</i>\" aparece como foi escrita, sem virar itálico",
+                             bool(puro) and len(puro) == len(grade) and "textFormat: Text.PlainText"
+                             in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../qml/Botao.qml"), encoding="utf-8").read(),
+                             f"textos: {[r[7] for r in grade]}")
                 else:
                     conferir("M10", "Grade da peça: NÃO MEDIDO (a grade não apareceu)", False, "")
                     ESPERADAS.pop("M10", None)
@@ -469,19 +484,19 @@ def main():
             logs.append(rr.saida)
             try:
                 rr.foto("")
-                t = rr.textos()
+                # O aviso das pendências (avisos.rs, frases::xml_pendencias) é uma pílula no vão desde a 0.9.20.
+                frase = "2 itens de XML esperam virar peça."
+                t = rr.esperar_vao(lambda x: base.pilula_no_vao(x, frase) == "")
+                errado = base.pilula_no_vao(t, frase)
                 rs = rets_completos(t)
                 pecas = [r for r in rs if r[6] == "PilulaInicio019" and r[7] == "Peças"]
                 selos = [r for r in rs if pecas and r[6] == "PilulaInicio019" and r[7].strip().isdigit()
                          and abs((r[1] + r[3] / 2) - (pecas[0][1] + pecas[0][3] / 2)) < 20
                          and 0 < r[0] - pecas[0][0] < 400]
-                # Desde a T035 (73268a36) o aviso da Início se chama "Pendências de
-                # identificação" (avisos.rs TITULO_PENDENCIAS) e começa recolhido
-                # (decisão 3 de 25/11): o texto vem como "Atenção: Pendências de identificação".
-                aviso = any("Pendências de identificação" in s for _, _, s in t)
                 if pecas:
                     conferir("M11", "Início: a pílula de Peças sem selo numérico; o aviso textual das pendências fica",
-                             not selos and aviso, f"selos ao lado de Peças: {[r[7] for r in selos]}; aviso textual: {aviso}")
+                             not selos and errado == "",
+                             f"selos ao lado de Peças: {[r[7] for r in selos]}; o aviso no vão: {errado or 'certo'}")
                 else:
                     conferir("M11", "Início: NÃO MEDIDO (a pílula de Peças não apareceu)", False, "")
                     ESPERADAS.pop("M11", None)

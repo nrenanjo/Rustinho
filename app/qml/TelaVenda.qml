@@ -7,8 +7,8 @@ import rustinho
 // Uma venda ou orçamento: itens, pagamentos, imprimir, cancelar, vender.
 FocusScope {
     id: tela
+    property var anotacao: null
     property string parte: "itens"
-    readonly property var janela: ApplicationWindow.window
     property string vendaId: ""
     property var v: null
     // Como esta tela aparece na orientação da navegação guiada ("Depois o
@@ -21,326 +21,243 @@ FocusScope {
         if (r.ok)
             v = r.dados
         else {
-            janela.avisar(r.erro, "erro")
-            janela.voltar()
+            ServicosDaTela.avisar(r.erro, "erro")
+            ServicosDaTela.voltar()
         }
     }
 
     function imprimir() {
-        const r = JSON.parse(Sistema.imprimir(orcamento ? "orcamento" : "venda", vendaId))
-        if (!r.ok)
-            janela.avisar(r.erro, "erro")
-        else if (r.dados.impresso)
-            janela.avisar("Enviado para a impressora.", "ok")
+        Api.imprimir(orcamento ? "orcamento" : "venda", vendaId, r => {
+            if (!r)
+                return
+            if (!r.ok)
+                ServicosDaTela.avisar(r.erro, "erro")
+            else if (r.dados.impresso)
+                ServicosDaTela.avisar("Enviado para a impressora.", "ok")
+        })
     }
 
-    function cancelar() {
-        motivo.texto = ""
+    function cancelar(rec) {
+        if (!podeCancelar || (rec && caixaCancelar.impedida)) {
+            ServicosDaTela.avisar(cancelada ? (orcamento ? "Este orçamento já foi cancelado." : "Esta venda já foi cancelada.")
+                                 : vendida ? "Este orçamento já virou venda." : efeitos(), "info")
+            return
+        }
+        if (!guardaCancelamento.prepararOperacao(rec))
+            return
+        motivo.texto = rec?.estado.motivo || ""
         motivo.erro = ""
+        guardaCancelamento.iniciarCampos()
         caixaCancelar.open()
     }
 
+    property bool cobrirValores: false
+    readonly property bool cancelada: !!v && ["cancelado", "cancelada"].includes(v.situacao)
+    readonly property bool vendida: v?.situacao === "vendido"
+    readonly property bool podeCancelar: !!v && v.situacao === (orcamento ? "aberto" : "concluida")
+    readonly property bool recebeuParcela: !!v?.comRecebimento
+    readonly property string dataDaVenda: v?.criadoEm ? Qt.formatDateTime(new Date(v.criadoEm), "dd/MM/yyyy 'às' HH:mm") : ""
+    readonly property string validade: !orcamento || !v.validade ? "" : v.vencido ? "venceu em " + v.validade
+                                        : v.venceHoje ? "vence hoje" : "válido até " + v.validade
+    readonly property string situacao: cancelada ? (orcamento ? "Cancelado" : "Cancelada")
+                                       : vendida ? "Vendido" : v?.vencido ? "Vencido" : v?.venceHoje ? "Vence hoje" : ""
+    function avisarValidade() {
+        if (orcamento && v.vencido)
+            ServicosDaTela.avisar("O preço vale para o cliente e a quantidade deste orçamento.", "info")
+    }
+    function verDevolucao() {
+        ServicosDaTela.abrir("TelaTrocas", {secao: "feitas", devolucaoInicial: v.devolucao.id})
+    }
+    function valor(t) { return "R$ " + (cobrirValores ? Tema.valor(t) : t) }
+
+    // A prévia só orienta. A autorização e a conferência da venda inteira continuam no cancelamento.
+    function efeitos() {
+        if (!v) return ""
+        if (orcamento) return "O orçamento " + v.numero + " fica guardado como cancelado."
+        if (v.devolucao) return "Esta venda tem a devolução " + v.devolucao.numero + ". Desfaça a devolução primeiro."
+        if (recebeuParcela) return "Esta venda tem parcelas ou encargos já pagos. Estorne os recebimentos em Receber antes de cancelar."
+        if (v.outraGaveta) return "Dinheiro só entra e sai na gaveta, que fica no " + v.outraGaveta + ". Cancele esta venda por lá."
+        if (v.chequeFora) return "O cheque nº " + v.chequeFora.numero + " já foi " + v.chequeFora.situacao + ". Desfaça isso no Financeiro (Cheques) antes."
+        const frases = ["As peças voltam ao estoque."]
+        if (v.dinheiroLiquido) {
+            const dinheiro = valor(v.dinheiroLiquido)
+            if (v.origemDinheiro === "aqui")
+                frases.push("Devolva " + dinheiro + " em dinheiro ao cliente. O valor sai desta gaveta.")
+            else
+                frases.push("Aquele caixa não muda. Os " + dinheiro + (v.origemDinheiro === "gaveta"
+                    ? " saem da gaveta aberta neste computador." : " saem do Caixa geral, porque não há caixa aberto aqui."))
+        }
+        for (const p of v.pagamentos) {
+            if (p.forma === "dinheiro") continue
+            if (p.forma === "crediario")
+                frases.push("As parcelas desta venda deixam de ser cobradas.")
+            else if (p.forma === "cheque")
+                frases.push("O cheque sai da carteira. Devolva-o ao cliente.")
+            else if (p.forma === "vale")
+                frases.push("Confira o vale-troca usado nesta venda.")
+            else
+                frases.push("Devolva " + valor(p.valor) + " por " + p.nome + " ao cliente. O Rustinho não faz essa devolução sozinho.")
+        }
+        if (v.encomendaPaga) frases.push("A encomenda paga aqui é cancelada.")
+        if (v.encomendaEntregue) frases.push("A encomenda entregue aqui volta a “chegou”.")
+        if (v.ordemEntregue) frases.push("A OS " + v.ordemEntregue + " volta para “pronta”.")
+        return frases.join("\n")
+    }
+
     ColumnLayout {
+        visible: !!tela.v
         anchors.fill: parent
-        anchors.margins: Tema.margem
-        anchors.topMargin: Tema.margem - 12
+        anchors.margins: Tema.medida.margem
+        anchors.topMargin: Tema.medida.topo
         anchors.bottomMargin: 0
-        spacing: 12
+        spacing: Tema.baixo ? Tema.e2 : Tema.medida.entreCartoes
 
         Cabecalho {
-            titulo: !tela.v ? "" : (tela.orcamento ? "Orçamento " : "Venda ") + tela.v.numero
-                                   + " · " + (tela.v.cliente || (tela.orcamento ? "sem cliente" : "Consumidor"))
-            subtitulo: !tela.v ? "" : [Qt.formatDateTime(new Date(tela.v.criadoEm), "dd/MM/yyyy 'às' HH:mm"), tela.v.caixa,
-                                       "por " + tela.v.vendedor, tela.orcamento ? "válido até " + tela.v.validade : ""].filter(x => !!x).join(" · ")
+            titulo: tela.v ? tela.nomeNaNavegacao : ""
+            subtitulo: !tela.v ? "" : (tela.orcamento
+                       ? [tela.v.cliente || "Balcão", tela.dataDaVenda, tela.v.caixa, tela.validade]
+                       : [tela.dataDaVenda, tela.v.caixa, tela.v.cliente || "Consumidor", tela.v.vendedor ? "por " + tela.v.vendedor : ""])
+                       .filter(x => !!x).join(" · ")
+            sensivel: tela.cobrirValores
             Layout.fillWidth: true
             Botao {
-                visible: !!tela.v && ((tela.orcamento && tela.v.situacao === "aberto") || (!tela.orcamento && tela.v.situacao === "concluida"))
+                visible: tela.podeCancelar
                 text: tela.orcamento ? "Cancelar orçamento" : "Cancelar venda"
-                tipo: "discreto"
+                tipo: "perigoSuave"
                 onClicked: tela.cancelar()
             }
             Botao {
-                visible: !tela.orcamento && !!tela.v && tela.v.situacao === "concluida"
-                text: "Devolver ou trocar"
-                tipo: "secundario"
-                onClicked: tela.janela.abrir("TelaDevolucao", { vendaId: tela.vendaId })
-            }
-            Botao {
                 text: "Imprimir"
+                icone: "impressora"
                 tipo: "secundario"
                 onClicked: tela.imprimir()
             }
             Botao {
-                visible: tela.orcamento && !!tela.v && tela.v.situacao === "aberto"
+                visible: !tela.orcamento && tela.podeCancelar
+                text: "Devolver ou trocar"
+                icone: "trocas"
+                onClicked: ServicosDaTela.abrir("TelaDevolucao", { vendaId: tela.vendaId })
+            }
+            Botao {
+                visible: tela.orcamento && tela.podeCancelar
                 text: "Vender"
-                icone: "check"
-                onClicked: tela.janela.abrir("TelaVender", { orcamentoId: tela.vendaId })
+                icone: "carrinho"
+                onClicked: {
+                    tela.avisarValidade()
+                    ServicosDaTela.abrir("TelaVender", { orcamentoId: tela.vendaId })
+                }
             }
         }
-
-        SuperficieCartao {
-            visible: !!tela.v && ["cancelada", "cancelado", "vendido"].includes(tela.v.situacao) || (!!tela.v && tela.v.vencido)
+        Item {
             Layout.fillWidth: true
-            radius: Tema.raioCampo
-            color: tela.v && tela.v.situacao === "vendido" ? Tema.cartao : Tema.cartaoDestaque
-            implicitHeight: aviso.implicitHeight + 20
-            readonly property bool ehAviso: true
-            ProtecaoAviso {}
-            Text {
+            implicitHeight: !aviso.visible ? abas.height : Tema.estreito ? abas.height + Tema.e1 + aviso.height
+                            : Math.max(abas.height, aviso.height)
+            Pilulas {
+                id: abas
+                width: Math.min(implicitWidth, parent.width)
+                nome: "O que mostrar"
+                modelo: [{ id: "itens", nome: "Peças" }, { id: "total", nome: "Total e pagamento" }]
+                atual: tela.parte
+                onEscolhido: id => tela.parte = id
+            }
+            Item {
                 id: aviso
-                x: 14
-                y: 10
-                width: parent.width - 28
-                wrapMode: Text.WordWrap
-                text: !tela.v ? "" : tela.v.situacao === "vendido" ? "Este orçamento já virou venda."
-                      : tela.v.vencido ? "Este orçamento passou da validade. A venda mantém os preços do orçamento."
-                      : (tela.orcamento ? "Orçamento cancelado" : "Venda cancelada: as peças voltaram ao estoque")
-                        + (tela.v.motivoCancelamento ? ". Motivo: " + tela.v.motivoCancelamento : ".")
-                textFormat: Text.PlainText
-                color: tela.v && tela.v.situacao === "vendido" ? Tema.verdeEscuro : Tema.vermelho
-                font.family: Tema.texto
-                font.weight: Font.DemiBold
-                font.pixelSize: 15
+                readonly property bool ehAviso: true
+                ProtecaoAviso {}
+                visible: tela.situacao !== "" || !!tela.v?.devolucao
+                x: Tema.estreito ? 0 : abas.width + Tema.medida.vaoLinha
+                y: Tema.estreito ? abas.height + Tema.e1 : (parent.height - height) / 2
+                width: Math.max(0, parent.width - x)
+                implicitHeight: dadosSituacao.implicitHeight
+                RowLayout {
+                    id: dadosSituacao
+                    width: parent.width
+                    spacing: Tema.e2
+                    Item { visible: !Tema.estreito; Layout.fillWidth: true }
+                    Chip {
+                        texto: tela.situacao
+                        funcao: tela.vendida ? "certo" : tela.v?.vencido ? "erro" : tela.v?.venceHoje ? "atencao" : "neutro"
+                    }
+                    Text {
+                        visible: text !== ""
+                        text: tela.vendida ? "Já virou venda." : !tela.cancelada ? "" :
+                              [tela.v.canceladoEm ? Qt.formatDateTime(new Date(tela.v.canceladoEm), "'em' dd/MM/yyyy 'às' HH:mm") : "",
+                               tela.orcamento ? "" : "As peças voltaram ao estoque.",
+                               tela.v.motivoCancelamento ? "Motivo: " + (tela.cobrirValores ? Tema.sigiloTexto(tela.v.motivoCancelamento) : tela.v.motivoCancelamento) : ""]
+                              .filter(x => !!x).join(" · ")
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        font: Tema.letra.apoio
+                        color: Tema.tintaSuave
+                        Layout.fillWidth: Tema.estreito || tela.cancelada
+                    }
+                    LinkAcao {
+                        visible: tela.vendida && !!tela.v.vendaGerada
+                        text: "Ver a venda"
+                        onClicked: ServicosDaTela.abrir("TelaVenda", {vendaId: tela.v.vendaGerada})
+                    }
+                    LinkAcao {
+                        visible: !!tela.v?.devolucao
+                        text: "Devolução " + (tela.v?.devolucao?.numero || "")
+                        onClicked: tela.verDevolucao()
+                    }
+                }
             }
         }
-
-        // Celular: uma parte de cada vez, escolhida nas pílulas.
-        Pilulas {
-            nome: "O que mostrar"
-            visible: Tema.estreito && (true)
-            modelo: [{ id: "itens", nome: "Peças" }, { id: "total", nome: "Total e pagamento" }]
-            atual: tela.parte
-            onEscolhido: id => tela.parte = id
-        }
-
-        RowLayout {
-            spacing: 18
+        PecasDaVenda {
+            visible: tela.parte === "itens"
+            venda: tela.v
+            cobrirValores: tela.cobrirValores
             Layout.fillWidth: true
             Layout.fillHeight: true
-
-            ListView {
-                ArrastoLista {}
-                visible: !Tema.estreito || tela.parte === "itens"
-                id: lista
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                clip: true
-                spacing: 6
-                model: tela.v ? tela.v.itens : []
-                ScrollBar.vertical: ScrollBar {}
-                delegate: Rectangle {
-                    id: faixaDaLista
-                    required property var modelData
-                    required property int index
-                    width: lista.width
-                    height: Tema.estreito ? 62 : 56
-                    radius: Tema.raio
-                    // Faixas alternadas (V-6): no roxo, clara e escura com o texto invertido.
-                    readonly property bool par: (index + 1) % 2 === 0
-                    color: Tema.faixa(faixaDaLista.par)
-                    palette.window: Tema.superficie(color)
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 16
-                        anchors.rightMargin: 18
-                        spacing: 14
-                        Text {
-                            text: modelData.codigo
-                            textFormat: Text.PlainText
-                            color: Tema.tintaSuaveDaFaixa(faixaDaLista.par)
-                            font.family: Tema.texto
-                            font.weight: Font.DemiBold
-                            font.pixelSize: 14
-                            visible: !Tema.estreito
-                            Layout.preferredWidth: 60
-                        }
-                        ColumnLayout {
-                            spacing: 0
-                            Layout.fillWidth: true
-                            Text {
-                                text: modelData.descricao
-                                textFormat: Text.PlainText
-                                color: Tema.tintaDaFaixa(faixaDaLista.par)
-                                font.family: Tema.titulo
-                                font.weight: Font.Bold
-                                font.pixelSize: Tema.estreito ? 18 : 20
-                                elide: Text.ElideRight
-                                Layout.fillWidth: true
-                            }
-                            Text {
-                                visible: Tema.estreito
-                                text: modelData.quantidade + " " + modelData.unidade + " × R$ " + modelData.preco
-                                      + (modelData.desconto ? "  − R$ " + modelData.desconto : "")
-                                textFormat: Text.PlainText
-                                color: Tema.tintaSuaveDaFaixa(faixaDaLista.par)
-                                font.family: Tema.texto
-                                font.pixelSize: 13
-                                elide: Text.ElideRight
-                                Layout.fillWidth: true
-                            }
-                        }
-                        Text {
-                            visible: !Tema.estreito
-                            text: modelData.quantidade + " " + modelData.unidade + " × R$ " + modelData.preco
-                                  + (modelData.desconto ? "  − R$ " + modelData.desconto : "")
-                            textFormat: Text.PlainText
-                            color: Tema.tintaSuaveDaFaixa(faixaDaLista.par)
-                            font.family: Tema.texto
-                            font.pixelSize: 15
-                        }
-                        Text {
-                            text: "R$ " + modelData.total
-                            textFormat: Text.PlainText
-                            color: Tema.tintaDaFaixa(faixaDaLista.par)
-                            font.family: Tema.texto
-                            font.weight: Font.Bold
-                            font.pixelSize: 17
-                            horizontalAlignment: Text.AlignRight
-                            Layout.preferredWidth: Tema.estreito ? -1 : 110
-                        }
-                    }
-                }
-            }
-
-            Faixa {
-                visible: !Tema.estreito || tela.parte === "total"
-                titulo: "Total"
-                corTitulo: Tema.verdeEscuro
-                espacamento: 8
-                Layout.preferredWidth: Tema.estreito ? -1 : 340
-                Layout.fillWidth: Tema.estreito
-                Layout.alignment: Qt.AlignTop
-                Repeater {
-                    model: !tela.v ? [] : [["Subtotal", "R$ " + tela.v.subtotal],
-                                          ["Desconto", tela.v.desconto !== "0,00" ? "− R$ " + tela.v.desconto : ""]]
-                                          .concat(tela.v.pagamentos.map(p => [p.nome, "R$ " + p.valor]))
-                                          .concat([["Troco", tela.v.troco !== "0,00" ? "R$ " + tela.v.troco : ""]])
-                                          .filter(l => l[1] !== "")
-                    delegate: RowLayout {
-                        required property var modelData
-                        Layout.fillWidth: true
-                        Text { text: modelData[0]; textFormat: Text.PlainText; color: Tema.tintaSuave; font.family: Tema.texto; font.pixelSize: 15; Layout.fillWidth: true }
-                        Text { text: modelData[1]; textFormat: Text.PlainText; color: Tema.tinta; font.family: Tema.texto; font.pixelSize: 15 }
-                    }
-                }
-                Rotulo { text: "Total"; color: Tema.verdeEscuro; Layout.topMargin: 6 }
-                Text {
-                    text: tela.v ? "R$ " + tela.v.total : ""
-                    textFormat: Text.PlainText
-                    color: Tema.tinta
-                    font.family: Tema.texto
-                    font.weight: Font.Bold
-                    font.pixelSize: 40
-                }
-                Rotulo {
-                    visible: !!tela.v && tela.v.parcelas.length > 0
-                    text: "Crediário"
-                    color: Tema.verdeEscuro
-                    Layout.topMargin: 6
-                }
-                Repeater {
-                    model: tela.v ? tela.v.parcelas : []
-                    delegate: Rectangle {
-                        id: faixaDaLista2
-                        required property var modelData
-                        Layout.fillWidth: true
-                        required property int index
-                        // Faixas alternadas (V-6): no roxo, clara e escura com o texto invertido.
-                        readonly property bool par: (index + 1) % 2 === 0
-                        color: Tema.faixa(faixaDaLista2.par)
-                        palette.window: Tema.superficie(color)
-                        radius: Tema.raioCampo
-                        implicitHeight: conteudoDaFaixa2.implicitHeight + 6
-                        implicitWidth: conteudoDaFaixa2.implicitWidth + 16
-                        RowLayout {
-                            id: conteudoDaFaixa2
-                            x: 8
-                            y: 3
-                            width: faixaDaLista2.width - 16
-                            Text {
-                                text: modelData.parcela + "  vence " + modelData.vencimento
-                                textFormat: Text.PlainText
-                                color: modelData.situacao === "vencida" ? Tema.vermelhoDaFaixa(faixaDaLista2.par) : Tema.tintaSuaveDaFaixa(faixaDaLista2.par)
-                                font.family: Tema.texto
-                                font.pixelSize: 14
-                                Layout.fillWidth: true
-                            }
-                            Text {
-                                text: modelData.situacao === "paga" ? "paga" : modelData.situacao === "cancelada" ? "cancelada" : "R$ " + modelData.saldo
-                                textFormat: Text.PlainText
-                                color: Tema.tintaDaFaixa(faixaDaLista2.par)
-                                font.family: Tema.texto
-                                font.pixelSize: 14
-                            }
-                        }
-                    }
-                }
-                Botao {
-                    visible: !!tela.v && tela.v.parcelas.length > 0 && !!tela.v.clienteId
-                    text: "Ver no Receber"
-                    tipo: "discreto"
-                    onClicked: tela.janela.abrir("TelaReceber", { clienteInicial: tela.v.clienteId })
-                }
-                Rotulo {
-                    visible: !!tela.v && tela.v.cheques.length > 0
-                    text: "Cheques"
-                    color: Tema.verdeEscuro
-                    Layout.topMargin: 6
-                }
-                Repeater {
-                    model: tela.v ? tela.v.cheques : []
-                    delegate: Rectangle {
-                        id: faixaDaLista3
-                        required property var modelData
-                        Layout.fillWidth: true
-                        required property int index
-                        // Faixas alternadas (V-6): no roxo, clara e escura com o texto invertido.
-                        readonly property bool par: (index + 1) % 2 === 0
-                        color: Tema.faixa(faixaDaLista3.par)
-                        palette.window: Tema.superficie(color)
-                        radius: Tema.raioCampo
-                        implicitHeight: conteudoDaFaixa3.implicitHeight + 6
-                        implicitWidth: conteudoDaFaixa3.implicitWidth + 16
-                        Text {
-                            id: conteudoDaFaixa3
-                            x: 8
-                            y: 3
-                            width: faixaDaLista3.width - 16
-                            text: modelData
-                            textFormat: Text.PlainText
-                            color: Tema.tintaSuaveDaFaixa(faixaDaLista3.par)
-                            font.family: Tema.texto
-                            font.pixelSize: 14
-                            wrapMode: Text.WordWrap
-                        }
-                    }
-                }
-                Nota {
-                    visible: !!tela.v && tela.v.observacoes !== ""
-                    text: tela.v ? tela.v.observacoes : ""
-                    font.pixelSize: 14
-                    Layout.fillWidth: true
-                }
-            }
+            // O quadro rola dentro do espaço restante. A quantidade de linhas não mede a janela.
+            Layout.preferredHeight: 0
+            Layout.minimumHeight: 0
+        }
+        ResumoDaVenda {
+            visible: tela.parte === "total"
+            venda: tela.v
+            cobrirValores: tela.cobrirValores
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Layout.leftMargin: -margem
+            Layout.rightMargin: -margem
+            Layout.topMargin: -margem
         }
     }
 
     Painel {
         id: caixaCancelar
         // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
-        titulo: tela.orcamento ? "Cancelar o orçamento?" : "Cancelar a venda?"
-        // Como antes (o padrão do Popup): fecha também com um clique fora.
-        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-        width: Math.min(500, Tema.largura - 24)
+        readonly property bool impedida: !!tela.v?.devolucao || tela.recebeuParcela || !!tela.v?.outraGaveta || !!tela.v?.chequeFora
+        titulo: tela.orcamento ? "Cancelar o orçamento?" : tela.v?.caixaFechado ? "Cancelar venda de caixa fechado?"
+                : tela.v?.origemDinheiro && tela.v.origemDinheiro !== "aqui" ? "Cancelar venda de outro caixa?"
+                : tela.v?.numero ? "Cancelar a venda " + tela.v.numero + "?" : "Cancelar a venda?"
+        width: Math.min(Tema.medida.janelinha, Tema.largura - 2 * Tema.e3)
+        property alias erro: motivo.erro
+        readonly property var guardaDoPainel: guardaCancelamento
+        RascunhoDaTela {
+            id: guardaCancelamento
+            janelinhaVinculada: caixaCancelar
+            comando: "venda_cancelar"
+            ondeDescarta: tela.orcamento ? "Cancelar orçamento" : "Cancelar venda"
+            camposDoPainel: () => ({id: tela.vendaId, motivo: motivo.texto})
+            temOQueGuardar: () => motivo.texto.trim() !== ""
+        }
+        voltarUmPasso: () => guardaCancelamento.sairDoPainel()
+        onAboutToHide: if (!ServicosDaTela.fechandoParaGuia) guardaCancelamento.pararCampos()
         contentItem: ColumnLayout {
-            spacing: 14
+            enabled: !guardaCancelamento.desativadoId
+            spacing: Tema.e3
             Nota {
-                text: tela.orcamento ? "O orçamento fica guardado como cancelado."
-                                     : "As peças voltam ao estoque. Venda do caixa aberto neste computador: sai do total do caixa; devolva o dinheiro ao cliente. Venda de um caixa já fechado ou aberto em outro computador: aquela gaveta não muda; o dinheiro devolvido sai da gaveta aberta deste computador (sem caixa aberto, do Caixa geral)."
+                text: tela.efeitos()
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
                 Layout.fillWidth: true
             }
             Campo {
                 id: motivo
+                visible: !caixaCancelar.impedida
                 corretor: "venda_cancelar"
                 valorEnviado: d => d.motivo
                 rotulo: "Motivo"
@@ -352,29 +269,60 @@ FocusScope {
             RowLayout {
                 Layout.alignment: Qt.AlignRight
                 Botao {
-                    id: botaoCancelar
-                    text: tela.orcamento ? "Cancelar orçamento" : "Cancelar venda"
-                    tipo: "perigo"
+                    visible: !!tela.v?.devolucao || (tela.recebeuParcela && !!tela.v?.clienteId)
+                    text: tela.v?.devolucao ? "Ir para a devolução" : "Ir para Receber"
                     onClicked: {
-                        tela.janela.chamarGerente("venda_cancelar", { id: tela.vendaId, motivo: motivo.texto }, r => {
+                        caixaCancelar.close()
+                        if (tela.v.devolucao)
+                            tela.verDevolucao()
+                        else
+                            ServicosDaTela.abrir("TelaReceber", {clienteInicial:tela.v.clienteId})
+                    }
+                }
+                Botao {
+                    id: botaoCancelar
+                    visible: !caixaCancelar.impedida
+                    text: tela.orcamento ? "Cancelar orçamento" : "Cancelar venda"
+                    tipo: "perigoSuave"
+                    onClicked: {
+                        if (caixaCancelar.impedida) return
+                        const dados = guardaCancelamento.pedido(guardaCancelamento.camposDoPainel())
+                        if (!dados) return
+                        ServicosDaTela.chamarGerente("venda_cancelar", dados, r => {
                             if (r.ok) {
-                                tela.v = r.dados
+                                guardaCancelamento.operacaoFeita()
+                                // A resposta gravada não traz os dados de exibição da consulta.
+                                const antes = tela.v
+                                if (r.dados && antes) {
+                                    const itens = r.dados.itens.map((p, i) => antes.itens[i]?.produtoId === p.produtoId
+                                        ? Object.assign({}, antes.itens[i], p) : p)
+                                    tela.v = Object.assign({}, r.dados, {nomeTabela: antes.nomeTabela, itens: itens})
+                                } else {
+                                    tela.v = r.dados
+                                }
                                 caixaCancelar.close()
-                                tela.janela.avisar(tela.orcamento ? "Orçamento cancelado." : "Venda cancelada. As peças voltaram ao estoque.", "ok")
+                                ServicosDaTela.avisar(tela.orcamento ? "Orçamento cancelado." : "Venda cancelada. As peças voltaram ao estoque.", "ok")
                             } else {
                                 motivo.erro = r.erro
+                                ServicosDaTela.oferecerReferencia(r, caixaCancelar)
                             }
                         })
                     }
                 }
             }
         }
-        onOpened: motivo.focar()
+        onOpened: if (!impedida) motivo.focar()
     }
 
     StackView.onActivated: {
-        if (janela && janela.retornandoDeF11)
+        // Só a ficha que já estava aberta tem o que retomar do F11.
+        if (ServicosDaTela.retornandoDeF11 && v)
             return
         carregar()
+        avisarValidade()
+        if (anotacao && v) {
+            cancelar(anotacao)
+            anotacao = null
+        }
     }
 }

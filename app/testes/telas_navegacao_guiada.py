@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Teste das telas da navegação guiada (piloto 0.9.16).
 
-Peças › Importar XML sem o CNPJ da loja › Configurações › Loja › volta a Peças.
+Peças › Importar XML sem o CNPJ da loja › campo no vão › Abrir a tela Configurações › Loja › volta a Peças.
 Abre o Rustinho de verdade numa tela virtual (Xvfb), escolhe os arquivos na
 janela de arquivos de verdade (a pasta pessoal do teste é temporária, com os
 XMLs em Downloads) e confere, pelos textos da tela, pelo banco e pela cor dos
@@ -14,10 +14,10 @@ conferido no núcleo (testes_nav::nav01_arquivos_conferir_separa_os_que_faltam).
   A. gerente: leva a Configurações › Loja (a orientação diz "volta para
      Peças"; a seta é só o desenho) e destaca o campo; CNPJ inválido não volta e mantém o que foi digitado; CNPJ
      válido volta a Peças, reabre a importação com os arquivos, lê de novo e
-     avisa "Requisito satisfeito — conclua a operação."; nada é cadastrado
+     avisa "Configurações salvas."; nada é cadastrado
      sozinho; só uma tela de Configurações na pilha.
-  B. desistir (Esc): volta a Peças com os arquivos escolhidos, sem marcar o
-     requisito; "Tentar de novo" leva outra vez (uma só).
+  B. desistir (Esc e, na segunda vez, seta do vão): volta a Peças com os arquivos escolhidos,
+     sem marcar o requisito; "Tentar de novo" leva outra vez (uma só).
   C. a pasta escolhida some enquanto a pessoa está nas Configurações: avisa,
      sem ler nem cadastrar nada sozinho.
   D. Configurações aberta à mão: sem orientação nem escurecimento.
@@ -51,7 +51,7 @@ TELA = base.TELA
 TEMA = os.environ.get("RUSTINHO_TEMA", "")
 CNPJ_BOM = "11.444.777/0001-61"
 CNPJ_RUIM = "11.444.777/0001-00"
-EXEMPLO = os.path.join(RAIZ, "nucleo", "tests", "nfe_exemplo.xml")
+EXEMPLO = os.path.join(RAIZ, "nucleo", "tests", "pki", "xml", "r13_venda.xml")
 
 
 def xdo(*args):
@@ -101,13 +101,9 @@ def brilho(c):
     return sum(c) / 3
 
 
-# Escurecimento da guia (A11), em Configurações › Loja com a faixa no alto:
-# o campo CNPJ (no destaque) e o campo Endereço (fora dele) têm a mesma cor sem
-# o véu; com o véu, o de fora fica mais escuro. Vale nos três temas. 016 T077: o
-# ponto fica dentro da caixa do CNPJ (y 441–478), e não 18 px abaixo dela: ali
-# agora está a luz magenta, que não clareia como a luz creme de antes.
-CAMPO_NO_DESTAQUE = (260, 470)
-CAMPO_FORA = (700, 575)
+# Mesma altura nas duas caixas, longe do texto, dos ícones e da borda do vão.
+CAMPO_NO_DESTAQUE = (312, 420)
+CAMPO_FORA = (640, 420)
 FUNDO = (1200, 740)
 
 
@@ -213,8 +209,7 @@ class Rustinho(base.Rustinho):
         senha = getattr(self, "senha_da_tela", None)
         if senha:
             self.pediu_senha_da_tela = self.esperar("Importar cadastros: autorize o acesso")
-            xdo("type", "--delay", "80", senha)
-            xdo("key", "Return")
+            self.autorizar("Importar cadastros: autorize o acesso", senha)
             time.sleep(1.5)
         if not self.clicar(botao):
             raise RuntimeError(f"não achei {botao} (veja {self.saida})")
@@ -289,12 +284,119 @@ class Rustinho(base.Rustinho):
             xdo("windowsize", i, str(largura), str(altura))
         time.sleep(1.5)
 
+    def autorizar(self, motivo, senha):
+        """A senha só pode ir para o pedido do gerente que corresponde a este passo."""
+        def pediu(t):
+            if not base.no_cartao_do_vao(t, motivo):
+                return False
+            cx, cy, w, h = base.geos_de(t, "fundoDaJanelinha")[0]
+            return any(s == "Senha do gerente" and (x, y, "TESTE_ROTULO_COM_FOCO") in t
+                       and cx < x < cx + w and cy < y < cy + h
+                       and (0, 0, f"RECORTE:{x},{y}") not in t for x, y, s in t)
+        if not pediu(self.esperar_vao(pediu, 15)):
+            raise RuntimeError(f"faltou o pedido do gerente no vão para {motivo}")
+        xdo("type", "--delay", "80", senha)
+        xdo("key", "Return")
+
+    def campo_do_cnpj(self):
+        """Uma falta só: o campo e a opção de abrir a tela ficam no vão, ainda na origem."""
+        def botao(t):
+            vao = base.vao_da_tela(t)
+            if not vao or not vao["parado"] or base.erro_da_seta_do_vao(t) or (0, 0, "TESTE_PILHA:2") not in t:
+                return None
+            no_vao = [s for x, y, s in t if vao["corte"] < y < vao["corte"] + vao["altura"]
+                      and (0, 0, f"RECORTE:{x},{y}") not in t]
+            if not any(simples(s) in ("cnpj", "cnpj da loja") for s in no_vao):
+                return None
+            return next((s for s in no_vao if simples(s).startswith("abrir a tela") and "configuracoes" in simples(s)), None)
+        return botao(self.esperar_vao(botao, 15))
+
+    def abrir_loja_pela_guia(self, origem=""):
+        """O atalho para a tela completa deve manter a orientação e a seta até resolver ou desistir."""
+        botao = self.campo_do_cnpj()
+        self.foto("-campo-no-vao")
+        return bool(botao and self.clicar(botao) and self.guia_na_loja(origem))
+
+    def guia_na_loja(self, origem=""):
+        # A orientação diz a origem na ida. Assim que acende o campo, dá o passo de preenchimento.
+        viu_origem = not origem
+        fim = time.monotonic() + 15
+        while time.monotonic() < fim:
+            t = self.textos()
+            if any(s.startswith("Falta o CNPJ da loja.") and "volta para " + origem in s for _, _, s in t):
+                viu_origem = True
+            if ((0, 0, "TESTE_PILHA:3") in t and (0, 0, "TESTE_DESTAQUE_ATIVO:1") in t
+                    and base.pilula_no_vao(t, "Falta o CNPJ da loja. Digite o CNPJ e toque em Salvar (F2).", fixo=True) == ""):
+                return viu_origem
+            time.sleep(0.1)
+        return False
+
+    def pedir_consulta(self):
+        """A senha junto do CNPJ serve para salvar ali. Abrir a tela pede autorização para consultar."""
+        botao = self.campo_do_cnpj()
+        return bool(botao and base.no_cartao_do_vao(self.textos(), "Senha do gerente") and self.clicar(botao))
+
+    def uma_orientacao_cnpj(self):
+        t = self.esperar_vao()
+        return (sum("falta o cnpj da loja" in simples(s) for _, _, s in t if not s.startswith("TESTE_")) == 1
+                and not base.geos_de(t, "cartaoNotificacao"))
+
+    def voltar_pela_guia(self):
+        t = self.textos_para_clicar()
+        if base.erro_da_seta_do_vao(t):
+            return False
+        x, y, w, h = base.setas_da_tela(t)[1]
+        xdo("mousemove", str(x + w // 2), str(y + h // 2), "click", "1")
+        return True
+
     def digitar_cnpj(self, cnpj):
         xdo("key", "ctrl+a")
         xdo("type", "--delay", "40", cnpj)
         time.sleep(0.3)
         xdo("key", "F2")
         time.sleep(3)
+
+
+def nota_em_espera(pasta, nome, destinatario_longo=False):
+    """Prepara a fila local de Ana com o XML fictício já usado na navegação."""
+    import hashlib
+    import json
+    from xml.etree import ElementTree
+
+    caminho = os.path.join(pasta, nome)
+    # A loja modelo já lançou a nota de exemplo. Um segundo arquivo da mesma chave
+    # é ignorado pela fila, portanto simular uma outra nota, só para conferência.
+    from pathlib import Path
+    xml = Path(EXEMPLO).read_text(encoding="utf-8")
+    anterior = ElementTree.fromstring(xml).find(".//{*}infNFe").attrib["Id"][3:]
+    nova = anterior[:-2] + "95"
+    assert nova != anterior
+    Path(caminho).write_text(xml.replace(anterior, nova), encoding="utf-8")
+    n = ElementTree.parse(caminho).find(".//{*}infNFe")
+    destinatario = n.findtext("{*}dest/{*}xNome")
+    if destinatario_longo:
+        destinatario = "EMPRESA COM NOME MUITO LONGO QUE OCUPA DUAS LINHAS NO CARTAO DO XML LTDA"
+    def documento(grupo):
+        d = n.findtext("{*}" + grupo + "/{*}CNPJ")
+        return f"{d[:2]}.{d[2:5]}.{d[5:8]}/{d[8:12]}-{d[12:]}"
+
+    nota = dict(chave=n.attrib["Id"].removeprefix("NFe"), numero=n.findtext("{*}ide/{*}nNF"),
+                serie=n.findtext("{*}ide/{*}serie"), emitenteNome=n.findtext("{*}emit/{*}xNome"),
+                emitenteDocumento=documento("emit"), destinatarioNome=destinatario,
+                destinatarioDocumento=documento("dest"), emissao="08/10/2026", total="1.100,50",
+                arquivos=[dict(nome=nome, caminho=caminho)])
+    estado = json.dumps({"notas": [nota]})
+    soma = hashlib.sha256(estado.encode()).hexdigest()
+    # Os gatilhos de trabalho usam as funções da conexão do Rustinho.
+    literal = banco(pasta, "SELECT quote(?)", estado)[0][0]
+    sql = f"""INSERT INTO trabalho
+        (id,usuario_id,dispositivo_origem,tipo,alvo_id,titulo,estado_json,resumo_sha256,
+         criado_em,atualizado_em,atualizado_ms,guardado_aqui_ms,anotado)
+        VALUES ('fila-exemplo',(SELECT id FROM usuario WHERE nome='Ana'),
+        (SELECT valor FROM config WHERE chave='dispositivo_id'),'importacao','compras','Fila fictícia',{literal},'{soma}',
+        datetime('now'),datetime('now'),unixepoch()*1000,unixepoch()*1000,1)"""
+    base._aux_nucleo.executar("estavel", "executar_por_fora",
+                              {"RUSTINHO_LOJA_TESTE": pasta, "RUSTINHO_SQL": sql}, raiz=RAIZ)
 
 
 def casa_com_xmls(raiz, nomes):
@@ -346,14 +448,14 @@ def main():
             r.entrar("Ana")
             sem_guia = r.foto("-0-pecas")
             r.escolher_arquivo()
-            ok("A: abriu Configurações › Loja", r.esperar("CNPJ da loja"), r.foto("-1"))
+            ok("A: do campo no vão, abriu Configurações › Loja", r.abrir_loja_pela_guia("Peças"), r.foto("-1"))
             f = r.foto("-1-guia")
             t = r.textos()
             # D-V1 (dono, 07/11/2026): a seta é só o desenho; o destino aparece na orientação.
             certo &= conferir("A: orientação e origem no voltar", f, t,
-                              tem=["Falta o CNPJ da loja", "volta para Peças"],
+                              tem=["Falta o CNPJ da loja", "Digite o CNPJ e toque em Salvar (F2)."],
                               igual=["Configurações"], sem_igual=["Início"])
-            ok("A: uma orientação só", sum(1 for _, _, x in t if simples(x) == simples("Falta o CNPJ da loja")) == 1, f)
+            ok("A: uma orientação só, no vão", r.uma_orientacao_cnpj(), f)
             # Escurecimento: fora do destaque fica mais escuro (ver escurecimento()).
             passou, detalhe = escurecimento(f, sem_guia)
             ok(f"A: o resto da tela escurece ({detalhe})", passou, f)
@@ -371,7 +473,7 @@ def main():
             f = r.foto("-3-voltou")
             t = r.textos()
             certo &= conferir("A: requisito satisfeito e importação restaurada", f, t,
-                              tem=["Requisito satisfeito — conclua a operação.", "Importar cadastros por XML",
+                              tem=["Configurações salvas.", "Importar cadastros por XML",
                                    "Não encontrei nenhuma nota nestes arquivos.", "1 arquivo ignorado"],
                               igual=["Peças"], nao_tem=["Falta o CNPJ da loja", "Cadastrados:", "Aguarde"])
             ok("A: o CNPJ válido foi gravado", cnpj_gravado(pasta) == "11444777000161")
@@ -401,23 +503,22 @@ def main():
         try:
             r.entrar("Ana")
             r.escolher_arquivo()
-            ok("B: abriu Configurações", r.esperar("Falta o CNPJ da loja"), r.foto("-1"))
+            ok("B: pediu só o campo no vão, sem sair de Peças", r.campo_do_cnpj(), r.foto("-1"))
             xdo("key", "Escape")
             ok("B: voltou a Peças", r.esperar("Importar cadastros por XML"), r.foto("-2"))
             time.sleep(1)
             f = r.foto("-2-voltou")
             certo &= conferir("B: arquivos mantidos, requisito não marcado", f, r.textos(),
-                              tem=["1 arquivo escolhido: a-nota.xml", "Tentar de novo",
-                                   "A operação ainda não foi concluída", "CNPJ da loja"],
-                              nao_tem=["Requisito satisfeito"])
+                              tem=["1 arquivo escolhido: a-nota.xml", "Tentar de novo"],
+                              igual=["TESTE_GUIA:", "TESTE_DESTAQUE_ATIVO:0"],
+                              nao_tem=["Requisito satisfeito", "Configurações salvas.", "Falta o CNPJ da loja"])
             ok("B: nada gravado", cnpj_gravado(pasta) == "")
             r.clicar("Tentar de novo")
-            ok("B: tentar de novo leva outra vez", r.esperar("Falta o CNPJ da loja"), r.foto("-3"))
-            t = r.textos()
-            ok("B: uma orientação só", sum(1 for _, _, x in t if simples(x) == simples("Falta o CNPJ da loja")) == 1,
-               r.foto("-3b"))
-            xdo("key", "Escape")
-            ok("B: e volta de novo a Peças", r.esperar("Tentar de novo"), r.foto("-4"))
+            ok("B: tentar de novo permite abrir a tela completa", r.abrir_loja_pela_guia(), r.foto("-3"))
+            ok("B: uma orientação só, no vão", r.uma_orientacao_cnpj(), r.foto("-3b"))
+            ok("B: a seta do vão volta a Peças com o arquivo", r.voltar_pela_guia() and r.esperar("Tentar de novo")
+               and r.tem("1 arquivo escolhido: a-nota.xml") and not r.tem("Falta o CNPJ da loja")
+               and cnpj_gravado(pasta) == "", r.foto("-4"))
         finally:
             r.fechar()
 
@@ -428,13 +529,13 @@ def main():
         try:
             r.entrar("Ana")
             r.escolher_pasta()
-            ok("C: abriu Configurações", r.esperar("Falta o CNPJ da loja"), r.foto("-1"))
+            ok("C: do campo no vão, abriu Configurações", r.abrir_loja_pela_guia(), r.foto("-1"))
             os.rename(os.path.join(casa, "Downloads"), os.path.join(casa, "Downloads-movida"))
             r.digitar_cnpj(CNPJ_BOM)
             ok("C: voltou a Peças", r.esperar("Importar cadastros por XML"), r.foto("-2"))
             time.sleep(2)
             certo &= conferir("C: avisa que a pasta sumiu, sem ler nada sozinho", r.foto("-2-voltou"), r.textos(),
-                              tem=["não estão mais no lugar (Downloads)", "Escolha de novo", "Requisito satisfeito"],
+                              tem=["não estão mais no lugar (Downloads)", "Escolha de novo", "Configurações salvas."],
                               nao_tem=["notas lidas", "nota lida", "Cadastrados:", "Aguarde"])
         finally:
             r.fechar()
@@ -459,29 +560,29 @@ def main():
             r.senha_da_tela = base.SENHA["Ana"]
             r.escolher_arquivo()
             ok("E: pediu a senha ao abrir a importação (lote 2)", getattr(r, "pediu_senha_da_tela", False), r.foto("-0"))
+            clicou = r.pedir_consulta()
             ok("E: pede a senha do gerente", r.esperar("Configurações da loja: autorize a consulta"), r.foto("-1"))
-            # D-V1 (dono, 07/11/2026): a seta é só o desenho. A Configurações guiada
-            # fica por cima de Peças (Início › Peças › Configurações): a seta volta para lá.
+            # A consulta geral é autorizada ainda em Peças, antes de abrir Configurações.
             certo &= conferir("E: orientação da senha", r.foto("-1b"), r.textos(),
-                              tem=["pede a senha do gerente", "TESTE_PILHA:3"])
+                              tem=["Configurações da loja: autorize a consulta"],
+                              igual=["Senha do gerente", "TESTE_PILHA:2"], sem_igual=["CNPJ da loja"])
             # Janela pequena antes de liberar: o campo tem de ficar à vista.
             r.encolher(760, 480)
-            xdo("type", "--delay", "80", base.SENHA["Ana"])
-            xdo("key", "Return")
-            time.sleep(2.5)
+            r.autorizar("Configurações da loja: autorize a consulta", base.SENHA["Ana"])
+            ok("E: do campo no vão à tela autorizada", clicou and r.guia_na_loja(), r.foto("-2"))
             p = r.posicao("CNPJ da loja")
             f = r.foto("-2-pequena")
             ok("E: com a senha, o campo do CNPJ fica à vista", p is not None and 0 < p[1] < 480, f)
-            certo &= conferir("E: orientação do CNPJ", f, r.textos(), tem=["Falta o CNPJ da loja"])
+            certo &= conferir("E: orientação do CNPJ", f, r.textos(), tem=["Falta o CNPJ da loja"],
+                              igual=["TESTE_PILHA:3", "CNPJ da loja"])
             r.digitar_cnpj(CNPJ_BOM)
             # D-09: cada gravação do caixa pede a senha do gerente (a guia não
             # pula isso).
             ok("E: salvar pede a senha do gerente de novo", r.esperar("Autorize: configurações da loja"),
                r.foto("-3a"))
             ok("E: sem a senha, nada gravado", cnpj_gravado(pasta) == "")
-            xdo("type", "--delay", "80", base.SENHA["Ana"])
-            xdo("key", "Return")
-            ok("E: voltou a Peças", r.esperar("Requisito satisfeito"), r.foto("-3"))
+            r.autorizar("Autorize: configurações da loja", base.SENHA["Ana"])
+            ok("E: voltou a Peças", r.esperar("Configurações salvas.") and r.esperar("Importar cadastros por XML"), r.foto("-3"))
             ok("E: CNPJ gravado", cnpj_gravado(pasta) == "11444777000161")
         finally:
             r.fechar()

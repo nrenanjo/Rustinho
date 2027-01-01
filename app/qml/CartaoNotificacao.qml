@@ -6,9 +6,10 @@ import rustinho
 SuperficieCartao {
     id: cartao
     property string titulo: ""
+    signal toqueNoCorpo()
     property string texto: ""
-    // alerta | check | info
-    property string icone: "alerta"
+    // alerta | check | info, ou "" (sem desenho: as faixas de hoje, pela decisão do dono de 29/12/2026)
+    property string icone: ""
     property alias espacamento: coluna.spacing
     default property alias conteudo: dentro.data
 
@@ -20,22 +21,26 @@ SuperficieCartao {
     readonly property color fixaQuadroFundo: Tema.pergaminho
     readonly property real folgaX: Tema.estreito ? 16 : 22
     readonly property real ladoDoIcone: 18
+    readonly property real lugarDoIcone: icone === "" ? 0 : ladoDoIcone + 8
 
     radius: 12
     implicitHeight: coluna.implicitHeight + 28
-    implicitWidth: coluna.implicitWidth + 2 * folgaX + ladoDoIcone + 8
+    implicitWidth: coluna.implicitWidth + 2 * folgaX + lugarDoIcone
 
     // O leitor de tela anuncia "<título>: <texto>" (R4.6, como o aviso curto).
     Accessible.role: Accessible.AlertMessage
     Accessible.name: titulo !== "" && texto !== "" ? titulo + ": " + texto : titulo + texto
 
-    MouseArea { anchors.fill: parent }
+    MouseArea {
+        anchors.fill: parent
+        onClicked: cartao.toqueNoCorpo()
+    }
     ProtecaoAviso {}
     ColumnLayout {
         id: coluna
         x: cartao.folgaX
         y: 14
-        width: cartao.width - 2 * cartao.folgaX - cartao.ladoDoIcone - 8
+        width: cartao.width - 2 * cartao.folgaX - cartao.lugarDoIcone
         spacing: 8
         ColumnLayout {
             spacing: 3
@@ -74,7 +79,7 @@ SuperficieCartao {
     }
 
     Icone {
-        visible: cartao.icone !== "alerta"
+        visible: cartao.icone === "check" || cartao.icone === "info"
         nome: cartao.icone === "check" ? "check" : "info"
         cor: cartao.fixaTitulo
         tamanho: cartao.ladoDoIcone

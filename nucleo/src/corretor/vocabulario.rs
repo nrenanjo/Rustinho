@@ -16,14 +16,12 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use unicode_normalization::char::is_combining_mark;
 
-use super::{no_estilo, sem_acentos, Corretor, Idioma};
+use super::{composta, no_estilo, respeita_acentos, sem_acentos, Corretor, Idioma, SUGESTOES};
 use crate::erro::{Erro, Resultado};
 use crate::tempo;
 
 /// Em quantos documentos distintos a palavra precisa aparecer para virar aprendida.
 pub const DOCUMENTOS_PARA_APRENDER: i64 = 2;
-/// Sugestões no balão, no máximo.
-const SUGESTOES: usize = 3;
 /// Palavras de uma expressão, no máximo.
 const PALAVRAS_POR_EXPRESSAO: usize = 4;
 /// Usos gravados num documento, no máximo, somados todos os pedidos dele (cada campo ensina no seu pedido, e salvar
@@ -452,6 +450,7 @@ fn vetado(dic: &Corretor, texto: &str) -> bool {
     })
 }
 
+#[derive(Clone)]
 struct Sugestao {
     texto: String,
     inicio: usize,
@@ -459,20 +458,58 @@ struct Sugestao {
     chave: Option<String>,
 }
 
-fn sugerir_ao_balao(saida: &mut Vec<Sugestao>, digitado: &str, s: Sugestao) {
-    if saida.len() == SUGESTOES || chave_de(&s.texto) == chave_de(digitado) {
-        return;
+impl Sugestao {
+    fn ordem(&self, inicio_palavra: usize) -> (u8, usize) {
+        // Entre expressões, prefira a que aproveita mais palavras já digitadas.
+        if self.inicio < inicio_palavra {
+            return (2, self.inicio);
+        }
+        // Entre aprendidas, a mais curta primeiro. O dicionário já traz as peças na ordem de preferência.
+        match (composta(&self.texto), self.chave.is_some()) {
+            (false, true) => (0, self.texto.chars().count()),
+            (false, false) => (1, 0),
+            (true, true) => (3, self.texto.chars().count()),
+            (true, false) => (4, 0),
+        }
     }
-    if saida.iter().any(|x| chave_de(&x.texto) == chave_de(&s.texto)) {
-        return;
-    }
-    saida.push(s);
 }
 
-/// O que a tela desenha no campo: as palavras erradas (fora a do cursor), a palavra do cursor e até 3 sugestões para
-/// ela (a partir da 3ª letra): expressões aprendidas, palavras aprendidas, depois o dicionário. `cursor` em UTF-16;
-/// sem ele (o campo não está sendo editado), nenhuma palavra está em digitação e todas são conferidas.
+fn sugerir_ao_balao(saida: &mut Vec<Sugestao>, inicio: usize, digitado: &str, s: Sugestao) {
+    let ordem = s.ordem(inicio);
+    let pos = saida.partition_point(|x| x.ordem(inicio) <= ordem);
+    if pos == SUGESTOES {
+        return;
+    }
+    let chave = chave_de(&s.texto);
+    if chave == chave_de(digitado) {
+        return;
+    }
+    // A mesma legenda pode corrigir o trecho inteiro ou só a última
+    // palavra. Fica a edição prioritária, mesmo que tenha chegado depois.
+    if let Some(i) = saida.iter().position(|x| chave_de(&x.texto) == chave) {
+        if i < pos {
+            return;
+        }
+        saida.remove(i);
+    }
+    saida.insert(pos, s);
+    saida.truncate(SUGESTOES);
+}
+
+/// As palavras erradas fora do cursor e até quatro sugestões a partir da terceira letra.
+/// O cursor é dado em UTF-16. Sem ele, todas as palavras são conferidas.
 pub fn sugerir(conn: &Connection, usuario: &str, texto: &str, cursor: Option<usize>) -> Resultado<Value> {
+    sugerir_no_campo(conn, usuario, texto, cursor, None, false)
+}
+
+fn sugerir_no_campo(
+    conn: &Connection,
+    usuario: &str,
+    texto: &str,
+    cursor: Option<usize>,
+    maximo: Option<usize>,
+    maiusculas: bool,
+) -> Resultado<Value> {
     let e = escolhas(conn, usuario)?;
     if !e.ligado {
         return Ok(json!({ "ligado": false, "erradas": [], "palavra": null, "sugestoes": [] }));
@@ -503,47 +540,87 @@ pub fn sugerir(conn: &Connection, usuario: &str, texto: &str, cursor: Option<usi
     let w = &lista[k];
     let mut saida: Vec<Sugestao> = Vec::new();
     if w.letras >= 3 && !w.tem_digito {
-        // 1. Expressões aprendidas: com até 3 palavras coladas antes, a mais longa primeiro.
+        // 1. Aprendidas que começam na palavra atual, inclusive expressões sem contexto anterior.
+        let chave = chave_de(&w.texto);
+        let base = sem_acentos(&chave);
+        let aprendida_inteira = palavras_aprendidas.contains(chave.as_str());
+        // A reserva de contexto precisa conhecer também as simples que ficaram fora das quatro vagas.
+        let mut simples = HashSet::new();
+        let espaco = |inicio: usize| super::Espaco {
+            limite: maximo.map_or(usize::MAX, |m| m.saturating_sub(total - (w.fim - inicio))),
+            maiusculas,
+        };
+        let disponivel = espaco(w.inicio);
+        let mut oferecer = |saida: &mut Vec<Sugestao>, texto: String, chave: Option<String>| {
+            if chave.is_some() && !disponivel.cabe(&texto) {
+                return;
+            }
+            if w.colada && !composta(&texto) {
+                simples.insert(texto.clone());
+            }
+            let s = Sugestao { texto, inicio: w.inicio, fim: w.fim, chave };
+            sugerir_ao_balao(saida, w.inicio, &w.texto, s);
+        };
+        for a in &aprendidas {
+            if a.chave != chave && sem_acentos(&a.chave).starts_with(&base) && respeita_acentos(&chave, &a.chave) {
+                oferecer(&mut saida, no_estilo(&w.texto, &a.termo), Some(a.chave.clone()));
+            }
+        }
+        // 2. Garanta vaga para a primeira simples de cada origem antes do corte.
+        let mut termos =
+            if aprendida_inteira { Vec::new() } else { dic.sugerir_no_espaco(&w.texto, &idiomas, disponivel) };
+        termos.retain(|t| {
+            let chave = chave_de(t);
+            !saida.iter().any(|s| chave_de(&s.texto) == chave)
+        });
+        if termos.iter().any(|t| !composta(t)) {
+            saida.truncate(SUGESTOES - 1);
+        }
+        for t in termos {
+            oferecer(&mut saida, t, None);
+        }
+        // 3. Entre quatro simples, reserve uma vaga para a primeira edição distinta.
+        let reservar = saida.len() == SUGESTOES && saida.iter().all(|s| !composta(&s.texto));
         let mut antes = 0;
         while antes < PALAVRAS_POR_EXPRESSAO - 1 && k > antes && expressao_possivel(&lista[k - antes - 1..=k]) {
             antes += 1;
         }
-        for n in (0..=antes).rev() {
+        'contextos: for n in (1..=antes).rev() {
             let trecho = &lista[k - n..=k];
             let digitado = juntar(trecho);
-            let base = sem_acentos(&chave_de(&digitado));
+            let inicio = trecho[0].inicio;
+            let fixo = texto.encode_utf16().skip(inicio).take(w.inicio - inicio);
+            let prefixo = chave_de(&digitado);
+            let base = sem_acentos(&prefixo);
             for a in aprendidas.iter().filter(|a| a.chave.contains(' ')) {
                 let alvo = sem_acentos(&a.chave);
-                if alvo.starts_with(&base) && alvo != base {
+                if alvo.starts_with(&base) && alvo != base && respeita_acentos(&prefixo, &a.chave) {
                     let s = Sugestao {
                         texto: no_estilo(&digitado, &a.termo),
-                        inicio: trecho[0].inicio,
+                        inicio,
                         fim: w.fim,
                         chave: Some(a.chave.clone()),
                     };
-                    sugerir_ao_balao(&mut saida, &digitado, s);
+                    if !espaco(inicio).cabe(&s.texto) {
+                        continue;
+                    }
+                    if reservar {
+                        // Só há repetição se substituir apenas a última palavra der o mesmo texto no campo.
+                        let repetida = s.texto.rsplit_once(' ').is_some_and(|(_, termo)| {
+                            simples.contains(termo)
+                                && fixo.clone().chain(termo.encode_utf16()).eq(s.texto.encode_utf16())
+                        });
+                        if repetida {
+                            continue;
+                        }
+                        let ultima = SUGESTOES - 1;
+                        let unica_do_dicionario = saida.iter().position(|x| x.chave.is_none()) == Some(ultima);
+                        saida.remove(if unica_do_dicionario { ultima - 1 } else { ultima });
+                        saida.push(s);
+                        break 'contextos;
+                    }
+                    sugerir_ao_balao(&mut saida, w.inicio, &digitado, s);
                 }
-            }
-        }
-        // 2. Palavras aprendidas que começam com o que foi digitado (sem acento).
-        let base = sem_acentos(&w.texto);
-        let aprendida_inteira = palavras_aprendidas.contains(chave_de(&w.texto).as_str());
-        for a in aprendidas.iter().filter(|a| !a.chave.contains(' ')) {
-            if sem_acentos(&a.chave).starts_with(&base) && a.chave != chave_de(&w.texto) {
-                let s = Sugestao {
-                    texto: no_estilo(&w.texto, &a.termo),
-                    inicio: w.inicio,
-                    fim: w.fim,
-                    chave: Some(a.chave.clone()),
-                };
-                sugerir_ao_balao(&mut saida, &w.texto, s);
-            }
-        }
-        // 3. O dicionário (complementos e correções), se a palavra não é uma aprendida.
-        if !aprendida_inteira {
-            for t in dic.sugerir(&w.texto, &idiomas) {
-                let s = Sugestao { texto: t, inicio: w.inicio, fim: w.fim, chave: None };
-                sugerir_ao_balao(&mut saida, &w.texto, s);
             }
         }
     }
@@ -599,6 +676,8 @@ pub mod comandos {
     struct SugerirEntrada {
         texto: String,
         cursor: Option<usize>,
+        maximo: Option<usize>,
+        maiusculas: bool,
     }
 
     fn corretor_aprender(p: &mut Pedido, dados: Value) -> Resultado<Value> {
@@ -631,7 +710,7 @@ pub mod comandos {
 
     fn corretor_sugerir(p: &mut Pedido, dados: Value) -> Resultado<Value> {
         let d: SugerirEntrada = ler(dados)?;
-        super::sugerir(&*p.conn, p.usuario_id, &d.texto, d.cursor)
+        super::sugerir_no_campo(&*p.conn, p.usuario_id, &d.texto, d.cursor, d.maximo, d.maiusculas)
     }
 }
 

@@ -82,7 +82,7 @@ def estatica():
                 continue
             corpo = bloco(janela, n + len("onConfirmado:"))
             alvo = corpo
-            chamada = re.fullmatch(r"\s*(?:tela\.|secao\.|janela\.)?(\w+)\(\)\s*", corpo)
+            chamada = re.fullmatch(r"\s*(?:tela\.|secao\.|janela\.)?(\w+)\((?:lista\.currentIndex)?\)\s*", corpo)
             if chamada:
                 alvo = corpo + funcao(texto, chamada.group(1))
             if not ACAO_DE_LISTA.search(alvo):

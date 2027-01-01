@@ -294,7 +294,7 @@ fn carrinho_guardado_e_nota_descartada(varios: bool) -> (comum::Loja, Value, Str
     l.executar("INSERT INTO config (chave, valor) VALUES ('loja_cnpj', '11444777000161')");
     let valida = l.peca("Lâmpada H4", "10,00", "30,00", "5");
     let nota = l.pasta.join("nota.xml");
-    std::fs::write(&nota, include_str!("nfe_exemplo.xml")).unwrap();
+    std::fs::write(&nota, include_str!("pki/xml/r13_venda.xml")).unwrap();
     let r = l.ok("compra_importar", json!({ "caminho": nota.display().to_string() }));
     let compra = r["compras"][0]["id"].as_str().unwrap().to_string();
     let provisoria = r["compras"][0]["itens"][0]["peca"]["id"].as_str().expect("a nota criou a peça").to_string();
