@@ -10,9 +10,9 @@ FocusScope {
     // Como esta tela aparece na orientação da navegação guiada ("Depois o
     // Rustinho volta para …").
     readonly property string nomeNaNavegacao: "Boas-vindas"
-    readonly property var janela: ApplicationWindow.window
     // E7-7 (PEND-30 (a), decisão do proprietário de 26/11/2026): com o banco vazio e cópias da loja na pasta de backup
     // deste computador (o Rustinho reinstalado), oferece restaurar antes de criar uma loja nova.
+    property var copiasLocais: []
     property var copias: []
     // B7 da R1 da 008: a cópia escolhida (a mais nova; dá para escolher outra se ela não abrir).
     property int escolhida: 0
@@ -24,28 +24,53 @@ FocusScope {
         const pasta = Api.caminho(url.toString())
         const r = Api.chamar("inicio_copias", { pasta: pasta })
         if (!r.ok || !Array.isArray(r.dados) || r.dados.length === 0) {
-            janela.avisar("Nenhuma cópia do Rustinho nessa pasta.", "erro")
+            ServicosDaTela.avisar("Nenhuma cópia do Rustinho nessa pasta.", "erro")
             return
         }
-        copias = r.dados
-        pastaDasCopias = pasta
-        escolhida = 0
+        reunirCopias(r.dados, pasta)
         painelRestaurar.open()
     }
+    function reunirCopias(outras, pasta) {
+        // A pasta do pedido precisa ser a do arquivo, mesmo ao voltar à cópia local.
+        const caminhos = new Set(copiasLocais.map(c => c.caminho))
+        const fora = outras.filter(c => !caminhos.has(c.caminho)).map(c => Object.assign({}, c, {deFora:true}))
+        const data = c => c.quando.replace(/^(\d{2})\/(\d{2})\/(\d{4})/, "$3$2$1")
+        pastaDasCopias = pasta
+        copias = copiasLocais.concat(fora).sort((a,b) => data(b).localeCompare(data(a)))
+        escolhida = Math.max(0, copias.findIndex(c => c.caminho === outras[0].caminho))
+        lembrar()
+    }
+    function lembrar() {
+        const estado = {loja: loja.texto, caixa: caixa.texto, nome: nome.texto}
+        const copia = copias[escolhida]
+        // Sem caminhos de mídias removíveis. Só reconhece um arquivo ainda presente.
+        if (copia?.nome && !copia.deFora)
+            estado.copia = copia.nome
+        acesso.guardar(estado)
+    }
     Component.onCompleted: {
+        const salvo = acesso.ler()
+        if (typeof salvo.loja === "string") loja.texto = salvo.loja
+        if (typeof salvo.caixa === "string") caixa.texto = salvo.caixa
+        if (typeof salvo.nome === "string") nome.texto = salvo.nome
         const r = Api.chamar("inicio_copias", {})
-        copias = r.ok && Array.isArray(r.dados) ? r.dados : []
+        copiasLocais = r.ok && Array.isArray(r.dados) ? r.dados : []
+        copias = copiasLocais
+        if (salvo.copia)
+            escolhida = Math.max(0, copias.findIndex(c => c.nome === salvo.copia))
     }
 
     function restaurarCopia() {
         senhaCopia.erro = ""
         const c = copias[escolhida]
-        Api.chamarDemorado("inicio_restaurar", { arquivo: c.caminho, senha: senhaCopia.texto, pasta: pastaDasCopias }, "Restaurando a loja…", r => {
+        if (!c || !senhaCopia.texto) return
+        Api.chamarDemorado("inicio_restaurar", { arquivo: c.caminho, senha: senhaCopia.texto, pasta: c.deFora ? pastaDasCopias : "" }, "Restaurando a loja…", r => {
             if (r.ok) {
+                acesso.guardar(null)
                 painelRestaurar.close()
-                janela.avisar("A loja foi restaurada da cópia de " + c.quando + ". Entre com o seu usuário.", "ok")
-                janela.atualizarEstado()
-                janela.trocarPara("TelaEntrar")
+                ServicosDaTela.avisar("A loja foi restaurada da cópia de " + c.quando + ". Entre com o seu usuário.", "ok")
+                ServicosDaTela.atualizarEstado()
+                ServicosDaTela.trocarPara("TelaEntrar")
                 return
             }
             senhaCopia.erro = r.erro
@@ -62,6 +87,7 @@ FocusScope {
         // T009b P3 (parecer 89, M4): criar a loja deriva as chaves (alguns segundos): numa tarefa à parte, com a espera
         // "Conferindo…" na tela, em vez de a janela parar sem sinal de vida.
         Api.chamarDemorado("configurar_inicio", {
+            mostraCodigo: true,
             loja: loja.texto,
             caixa: caixa.texto,
             nome: nome.texto,
@@ -72,7 +98,8 @@ FocusScope {
 
     function depoisDeComecar(r) {
         if (r.ok) {
-            janela.entrou()
+            acesso.guardar(null)
+            ServicosDaTela.entrou(r.dados)
             return
         }
         console.warn("Rustinho: cadastro inicial recusado (" + (r.campo || "geral") + "): " + r.erro)
@@ -82,150 +109,127 @@ FocusScope {
             alvo.erro = r.erro
             alvo.focarSempre()
         } else {
-            janela.avisar(r.erro, "erro")
+            ServicosDaTela.avisar(r.erro, "erro")
         }
     }
 
-    Flickable {
-        ArrastoLista {}
+    MolduraDeAcesso {
+        id: acesso
         anchors.fill: parent
-        contentHeight: Math.max(height, coluna.implicitHeight + 120)
-        boundsBehavior: Flickable.StopAtBounds
-        ScrollBar.vertical: ScrollBar {}
+        chave: "TelaBoasVindas"
+        legenda: "Vamos preparar este " + Tema.aparelho + " para a loja."
 
+        // Quem reinstalou deve ver a cópia antes de começar outra loja.
         ColumnLayout {
-            id: coluna
-            width: Math.min(620, parent.width - 2 * Tema.margem)
-            x: (parent.width - width) / 2
-            y: Math.max(48, (tela.height - implicitHeight) / 2 - 20)
-            spacing: 18
-
-            ColumnLayout {
-                spacing: 0
+            visible: tela.copias.length > 0
+            Layout.fillWidth: true
+            spacing: Tema.e2
+            Nota {
+                text: tela.copias.length === 0 ? ""
+                      : (tela.pastaDasCopias ? "Encontrei cópias da loja"
+                                             : "Encontrei cópias da loja neste " + Tema.aparelho)
+                        + ". A mais nova é de " + tela.copias[0].quando
+                        + ". Se o Rustinho foi reinstalado, restaure a loja a partir da cópia: ela volta como estava."
+                font: Tema.letra.apoio
                 Layout.fillWidth: true
-                Titulo {
-                    text: "Rustinho"
-                    font.pixelSize: Tema.estreito ? 60 : 76
-                    font.weight: Font.Bold
-                    font.italic: true
-                }
-                Nota {
-                    text: "Bem-vindo. Vamos preparar este " + Tema.aparelho + " para a loja."
-                    font.pixelSize: 18
-                    Layout.fillWidth: true
-                }
-                Botao {
-                    text: Tema.estreito ? "Já uso o Rustinho na loja: juntar" : "Já uso o Rustinho em outro caixa da loja: juntar este " + Tema.aparelho
-                    tipo: "discreto"
-                    icone: "direita"
-                    Layout.leftMargin: -10
-                    Layout.topMargin: 6
-                    onClicked: tela.janela.trocarPara("TelaJuntar")
-                }
             }
-
-            Faixa {
-                visible: tela.copias.length > 0
-                titulo: "Restaurar a loja"
-                Layout.fillWidth: true
-                Layout.topMargin: 8
-                Nota {
-                    text: tela.copias.length === 0 ? ""
-                          : (tela.pastaDasCopias ? "Encontrei cópias da loja na pasta escolhida"
-                                                 : "Encontrei cópias da loja neste " + Tema.aparelho)
-                            + ". A mais nova é de " + tela.copias[0].quando
-                            + ". Se o Rustinho foi reinstalado, restaure a loja a partir da cópia: ela volta como estava."
-                    font.pixelSize: 15
-                    Layout.fillWidth: true
-                }
-                Botao {
-                    text: "Restaurar a loja a partir da cópia"
-                    onClicked: painelRestaurar.open()
-                }
-            }
-
-            // B5 da R2 da 008: a cópia num pen drive ou noutra pasta (o seletor do sistema).
             Botao {
+                Layout.fillWidth: true
+                text: "Restaurar a loja a partir da cópia"
+                onClicked: painelRestaurar.open()
+            }
+        }
+        Titulo { text: "A loja"; font: Tema.letra.tituloCartao }
+        Linha {
+            Layout.fillWidth: true
+            spacing: Tema.e4
+            Campo {
+                id: loja
+                onEditado: tela.lembrar()
+                rotulo: "Nome da loja"
+                dica: "Ex.: Auto Peças Central"
+                maximo: 80
+                Layout.fillWidth: true
+                onConfirmado: caixa.focar()
+            }
+            Campo {
+                id: caixa
+                onEditado: tela.lembrar()
+                rotulo: "Nome deste " + Tema.aparelho
+                texto: Tema.celular ? "Celular 1" : "Caixa 1"
+                maximo: 30
+                Layout.fillWidth: true
+                onConfirmado: nome.focar()
+            }
+        }
+        Linha {
+            Layout.fillWidth: true
+            spacing: Tema.e2
+            Titulo { text: "Seu usuário"; font: Tema.letra.tituloCartao }
+            Nota { text: "Depois você cadastra os outros."; font: Tema.letra.apoio; Layout.fillWidth: true }
+        }
+        Campo {
+            id: nome
+            onEditado: tela.lembrar()
+            rotulo: "Seu nome"
+            dica: "Como vai aparecer na tela de entrada"
+            maximo: 40
+            Layout.fillWidth: true
+            onConfirmado: senha.focar()
+        }
+        Linha {
+            spacing: Tema.e4
+            Layout.fillWidth: true
+            Campo {
+                id: senha
+                rotulo: "Senha"
+                senha: true
+                // M-28 (T013; parecer 40, M-2): quem começa a loja é gerente; mínimo 4, e a recomendação de uma
+                // senha maior vai na nota abaixo (não cabe no campo).
+                dica: "Pelo menos 4 caracteres"
+                maximo: 256
+                Layout.fillWidth: true
+                onConfirmado: senha2.focar()
+            }
+            Campo {
+                id: senha2
+                rotulo: "Repita a senha"
+                senha: true
+                maximo: 256
+                Layout.fillWidth: true
+                onConfirmado: tela.comecar()
+            }
+        }
+        Nota {
+            readonly property bool ehAviso: true
+            ProtecaoAviso {}
+            objectName: "recomendacaoSenhaGerente"
+            text: "Recomendamos uma senha maior, como uma frase curta: ela protege a loja e as cópias de segurança."
+            Layout.fillWidth: true
+        }
+        Botao {
+            text: "Começar"
+            atalho: "Enter"
+            Layout.fillWidth: true
+            icone: "direita"
+            onClicked: tela.comecar()
+        }
+        ColumnLayout {
+            spacing: 0
+            Layout.fillWidth: true
+            LinkAcao {
+                objectName: "juntarEsteComputador"
+                text: "Juntar este " + Tema.aparelho + " a outro caixa da loja"
+                Layout.fillWidth: true
+                onClicked: ServicosDaTela.trocarPara("TelaJuntar")
+            }
+            // B5 da R2 da 008: a cópia num pen drive ou noutra pasta (o seletor do sistema).
+            LinkAcao {
                 objectName: "restaurarDeOutraPasta"
                 text: "Restaurar de um pen drive ou outra pasta"
-                tipo: "discreto"
+                Layout.fillWidth: true
                 onClicked: escolherPastaDasCopias.open()
             }
-
-            Faixa {
-                titulo: "A loja"
-                Layout.fillWidth: true
-                Layout.topMargin: 8
-                Campo {
-                    id: loja
-                    rotulo: "Nome da loja"
-                    dica: "Ex.: Auto Peças Central"
-                    maximo: 80
-                    Layout.fillWidth: true
-                    onConfirmado: caixa.focar()
-                }
-                Campo {
-                    id: caixa
-                    rotulo: "Nome deste " + Tema.aparelho
-                    texto: Tema.celular ? "Celular 1" : "Caixa 1"
-                    maximo: 30
-                    Layout.fillWidth: true
-                    onConfirmado: nome.focar()
-                }
-            }
-
-            Faixa {
-                titulo: "Seu usuário"
-                subtitulo: "Depois você cadastra os outros."
-                Layout.fillWidth: true
-                Campo {
-                    id: nome
-                    rotulo: "Seu nome"
-                    dica: "Como vai aparecer na tela de entrada"
-                    maximo: 40
-                    Layout.fillWidth: true
-                    onConfirmado: senha.focar()
-                }
-                Linha {
-                    spacing: 14
-                    Layout.fillWidth: true
-                    Campo {
-                        id: senha
-                        rotulo: "Senha"
-                        senha: true
-                        // M-28 (T013; parecer 40, M-2): quem começa a loja é gerente; mínimo 4, e a recomendação de uma
-                        // senha maior vai na nota abaixo (não cabe no campo).
-                        dica: "Pelo menos 4 caracteres"
-                        maximo: 256
-                        Layout.fillWidth: true
-                        onConfirmado: senha2.focar()
-                    }
-                    Campo {
-                        id: senha2
-                        rotulo: "Repita a senha"
-                        senha: true
-                        maximo: 256
-                        Layout.fillWidth: true
-                        onConfirmado: tela.comecar()
-                    }
-                }
-                Nota {
-                    readonly property bool ehAviso: true
-                    ProtecaoAviso {}
-                    objectName: "recomendacaoSenhaGerente"
-                    text: "Recomendamos uma senha maior, como uma frase curta: ela protege a loja e as cópias de segurança."
-                    Layout.fillWidth: true
-                }
-            }
-
-            Botao {
-                text: "Começar"
-                atalho: "Enter"
-                Layout.fillWidth: true
-                altura: 48
-                onClicked: tela.comecar()
-            }
-
         }
     }
 
@@ -243,51 +247,42 @@ FocusScope {
         // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
         titulo: "Restaurar a loja"
         contentItem: ColumnLayout {
-            spacing: 12
+            spacing: Tema.e3
             Nota {
-                text: tela.copias.length === 0 ? ""
+                text: !tela.copias[tela.escolhida] ? ""
                       : "A loja volta como estava na cópia de " + tela.copias[tela.escolhida].quando
                         + ". Digite a senha de um gerente da loja (a que ele usava quando a cópia foi feita)"
                         + " ou o código de recuperação de um gerente."
-                font.pixelSize: 15
+                font.pixelSize: Tema.letra.corpo.pixelSize
                 Layout.fillWidth: true
             }
-            // B7: se a mais nova não abrir, outra das mais novas (até 5, sem paginação).
-            Nota {
-                visible: tela.copias.length > 1
-                text: "Outras cópias:"
-                font.pixelSize: 15
-            }
-            Flow {
-                visible: tela.copias.length > 1
-                spacing: 8
+            // B7. Se a mais nova não abrir, a lista oferece todas as cópias encontradas.
+            Selecao {
+                objectName: "copia_" + tela.escolhida
+                rotulo: "Cópia da loja"
                 Layout.fillWidth: true
-                Repeater {
-                    model: tela.copias.slice(0, 5)
-                    delegate: Botao {
-                        required property var modelData
-                        required property int index
-                        objectName: "copia_" + index
-                        text: modelData.quando
-                        tipo: index === tela.escolhida ? "principal" : "secundario"
-                        onClicked: {
-                            tela.escolhida = index
-                            senhaCopia.erro = ""
-                            senhaCopia.focarSempre()
-                        }
-                    }
+                modelo: tela.copias.map(c => c.quando + (c.caixa ? " · " + c.caixa : "")
+                                       + (c.deFora ? " · Outra pasta" : ""))
+                indice: tela.escolhida
+                onEscolhido: {
+                    tela.escolhida = indice
+                    tela.lembrar()
+                    senhaCopia.erro = ""
+                    senhaCopia.focarSempre()
                 }
             }
             Campo {
                 id: senhaCopia
                 rotulo: "Senha de um gerente ou código de recuperação"
                 senha: true
+                podeVer: true
                 maximo: 256
                 Layout.fillWidth: true
                 onConfirmado: tela.restaurarCopia()
             }
             Botao {
                 text: "Restaurar"
+                enabled: !!tela.copias[tela.escolhida] && !!senhaCopia.texto
                 tipo: "principal"
                 Layout.alignment: Qt.AlignRight
                 onClicked: tela.restaurarCopia()

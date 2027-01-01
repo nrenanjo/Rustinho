@@ -73,7 +73,7 @@ Item {
                 SuperficieCartao { id: dentro; x: 60; y: 60; width: 240; height: 140; color: Tema.cartaoDestaque }
             }
         }
-        LinhaItemCompra { id: compra; width: 520; visible: false }
+        LinhaItemCompra { id: compra; width: 520; visible: false; item: ({ordem:1, descricao:"Filtro", fator:"1"}) }
         // Cartões baixos e estreitos, longe uns dos outros, e um grande igual a eles para comparar.
         Rectangle {
             id: mesa
@@ -220,7 +220,7 @@ Item {
         for (const [n, acao] of [[1, ""], [2, ""], [2, "ligar"], [3, "ligar"], [2, "ignorar"]]) {
             compra.item = {ordem: n, acao: acao, descricao: "Filtro", unidade: "UN", quantidade: "2", fator: "1", quantidadePecas: "2",
                            custoUnitario: "10,00", peca: acao !== "ligar" ? null : {id: "p", codigo: "PSL600", nome: "Filtro", unidade: "UN",
-                           custoAtual: "12,00", custoBaixou: true, precoAtual: "30,00", precoNovo: "30,00", precoSeBaixar: "25,00"}}
+                           custoAtual: "12,00", custoBaixou: true, baixarPreco: false, precoAtual: "30,00", precoNovo: "30,00", precoSeBaixar: "25,00"}}
             assentar(fundo, 40)
             const quadros = todos(compra, i => i.focoDoCartao !== undefined && i.visible)
             compare(quadros.length, acao === "ligar" ? 2 : 1)

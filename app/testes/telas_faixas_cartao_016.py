@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
-"""016 T052 · T-47 (R4.6, R4.7; D44, Decisão 4b): as faixas das telas no cartão das notificações.
+"""016 T052 · T-47 (R4.6, R4.7; D44, Decisão 4b) e 023: o cartão do modo seguro e as frases do trabalho parado.
 
-Cada faixa (o modo seguro, as pendências XML de Peças, o "Esperando para importar", as notas de outro CNPJ e a
-conferência da autorização de Compras, e o alerta do ConflitoCnpj) tem de:
-  - usar o fundo de destaque do tema, sem contorno nem degradê
-  - ser anunciada como alerta (ACESSIVEL:<faixa>:<papel AlertMessage>|<título>: …);
-  - continuar à vista depois de um toque no corpo (não minimiza, não some);
-  - ter o botão no Tab (TESTE_FOCO chega no nome dele).
-O modo seguro tem ainda o título "Atenção" e não sai em nenhuma tela.
+Com o abismo, o modo seguro é uma pílula (qml_023_faixas.py). O cartão do alto é a reserva, e aqui roda com --sem-abismo:
+  - usa o fundo de destaque do tema, sem contorno nem degradê
+  - é anunciado como alerta (ACESSIVEL:<faixa>:<papel AlertMessage>|<título>: …);
+  - continua à vista depois de um toque no corpo (não minimiza, não some);
+  - tem o botão no Tab (TESTE_FOCO chega no nome dele), o título "Atenção", e não sai em nenhuma tela.
+O trabalho parado de Peças e de Compras (pendências de XML, arquivos esperando, notas de outro CNPJ, conferência) é uma frase
+da tela com o botão ao lado: um toque nela não a tira, e o botão entra no Tab.
 
 Sai com 0 (tudo certo), 1 (algo errado) ou 2 (inconclusivo: não conta como verde).
 
     RUSTINHO_TELA=:87 python3 app/testes/telas_faixas_cartao_016.py [pasta para as fotos]
 """
 
+import hashlib
 import json
 import os
 import shutil
@@ -106,6 +107,40 @@ def conferir_cartao(r, nome, faixa, titulo, botao, sufixo):
         ok(f"{nome}: o botão da faixa entra no Tab", achou, f"o foco não chegou em {botao}", r.foto(f"-{sufixo}-tab"))
 
 
+def conferir_frase(r, nome, frase, botao, sufixo):
+    """A frase da tela, o toque que não a tira e o botão no Tab."""
+    def achada():
+        return next(((x, y) for x, y, tx in r.textos() if frase in tx), None)
+    onde = achada()
+    if not ok(f"{nome}: a frase \"{frase}\" está na tela", onde is not None, "", r.foto(f"-{sufixo}")):
+        return
+    xdo("mousemove", str(onde[0]), str(onde[1]), "click", "1")
+    time.sleep(1.2)
+    ok(f"{nome}: depois do toque, a frase continua no lugar", achada() == onde, f"antes {onde}", r.foto(f"-{sufixo}-toque"))
+    achou = False
+    for _ in range(40):
+        xdo("key", "Tab")
+        time.sleep(0.15)
+        if linha(r.textos(), "TESTE_FOCO:") == botao:
+            achou = True
+            break
+    ok(f"{nome}: o botão da frase entra no Tab", achou, f"o foco não chegou em {botao}", r.foto(f"-{sufixo}-tab"))
+
+
+def sem_abismo(caso):
+    """O caso com o abismo desligado: é a reserva que aparece."""
+    def rodar(fotos):
+        antes = os.environ.get("RUSTINHO_ARGS_TESTE", "")
+        os.environ["RUSTINHO_ARGS_TESTE"] = (antes + " --sem-abismo").strip()
+        try:
+            caso(fotos)
+        finally:
+            os.environ["RUSTINHO_ARGS_TESTE"] = antes
+    rodar.__name__ = caso.__name__
+    return rodar
+
+
+@sem_abismo
 def modo_seguro(fotos):
     pasta = tempfile.mkdtemp(prefix="rustinho-faixas-seguro-")
     try:
@@ -115,6 +150,8 @@ def modo_seguro(fotos):
         try:
             r.entrar("Ana")
             time.sleep(2)
+            # A frase do modo seguro é a que a faixa diz ao leitor de tela: o roteiro a compara, sem repetir as palavras dela.
+            dita = (linha(r.textos(), "ACESSIVEL:faixaModoSeguro:") or "").split(": ", 1)[-1]
             conferir_cartao(r, "modo seguro", "faixaModoSeguro", "Atenção", "botaoRestaurarBackupModoSeguro", "1")
             # Revisão 26 (achado 2): com o foco no botão da faixa (o Tab acima), o Esc ainda volta a tela.
             pilha0 = linha(r.textos(), "TESTE_PILHA:")
@@ -127,7 +164,7 @@ def modo_seguro(fotos):
                f"pilha antes {pilha0}, depois {pilha1}", r.foto("-2"))
             # Em outra tela, a faixa continua.
             ok("modo seguro: a faixa continua no Início", linha(t, "COR:faixaModoSeguro:") is not None
-               and any("nada é gravado" in tx for _, _, tx in t), "", r.foto("-2"))
+               and dita != "" and any(tx == dita for _, _, tx in t), f"a frase: {dita}", r.foto("-2"))
             # Revisão 26 (achado 3): o clique no "Restaurar um backup" abre o backup e não leva o teclado para o
             # botão (a faixa fica fora da pilha: com o foco nele, o Enter repetiria a ida e a tela nova ficaria sem
             # teclado).
@@ -183,6 +220,7 @@ def dentro(geo, largura, altura):
     return w > 0 and h > 0 and x >= 0 and y >= 0 and x + w <= largura + 0.5 and y + h <= altura + 0.5
 
 
+@sem_abismo
 def modo_seguro_temas(fotos):
     """Revisão 26 (achado 4): a faixa do modo seguro nos temas escuro e roxo (as cores do cartão são as mesmas) e
     na janela pequena de 340 × 480 (a faixa e o botão inteiros, dentro da largura)."""
@@ -240,66 +278,100 @@ def pendencias_xml(fotos):
         try:
             r.entrar("Ana")
             time.sleep(3)
-            conferir_cartao(r, "Peças", "faixaPendenciasXml", "Pendências de identificação XML",
-                            "botaoPendenciasXml", "1")
+            # A frase passou para a dica do botão. Abrir a lista e voltar não dispensa a pendência.
+            t = r.textos_para_clicar()
+            onde = linha(t, "GEO:botaoPendenciasXml:")
+            titulo = "2 pendências XML"
+            if not ok("Peças: a contagem aparece no botão do assistente",
+                      onde and any(s == titulo for _, _, s in t), "", r.foto("-1")):
+                return
+            x, y, w, h = map(int, onde.split(","))
+            xdo("mousemove", str(x + w // 2), str(y + h // 2))
+            time.sleep(1)
+            ok("Peças: a dica explica o que falta",
+               any("2 itens de XML esperam virar peça." in s for _, _, s in r.textos()), "", r.foto("-1-dica"))
+            xdo("click", "1")
+            aberto = r.esperar_vao(lambda tx: any(s == "Pendências de identificação" for _, _, s in tx))
+            ok("Peças: o toque abre as pendências",
+               any(s == "Pendências de identificação" for _, _, s in aberto), "", r.foto("-1-abriu"))
+            xdo("key", "Escape")
+            voltou = r.esperar_vao(lambda tx: any(s == titulo for _, _, s in tx))
+            ok("Peças: depois de voltar, a contagem continua no lugar",
+               linha(voltou, "GEO:botaoPendenciasXml:") == onde and any(s == titulo for _, _, s in voltou),
+               "", r.foto("-1-volta"))
+            for _ in range(40):
+                xdo("key", "Tab")
+                time.sleep(0.15)
+                if linha(r.textos(), "TESTE_FOCO:") == "botaoPendenciasXml":
+                    break
+            ok("Peças: o botão das pendências entra no Tab", linha(r.textos(), "TESTE_FOCO:") == "botaoPendenciasXml",
+               "", r.foto("-1-tab"))
         finally:
             r.fechar()
     finally:
         shutil.rmtree(pasta, ignore_errors=True)
 
 
-def notas(n):
-    return [{
-        "arquivo": f"nota-{i:03d}.xml", "lojaNome": "Loja", "lojaDocumento": "11.444.777/0001-61",
-        "emitenteNome": f"FORNECEDOR {i:03d}", "emitenteDocumento": "12.345.678/0001-95",
-        "destinatarioNome": "OUTRA", "destinatarioDocumento": "11.222.333/0001-81",
-        "numero": str(1000 + i), "serie": "1", "emissao": "08/10/2026", "total": "1,00", "itens": [],
-    } for i in range(1, n + 1)]
+def arquivo_esperando(pasta):
+    """Um arquivo à espera em Compras, guardado como o núcleo guarda (024 T006): a tela lê a espera do banco ao abrir."""
+    caminho = os.path.join(pasta, "nota-esperando.xml")
+    with open(caminho, "w", encoding="utf-8") as f:
+        f.write("<nfeProc/>")
+    estado = json.dumps({"arquivos": [caminho]})
+    resumo = hashlib.sha256(estado.encode()).hexdigest()
+    texto = estado.replace("'", "''")
+    sql = f"""INSERT INTO trabalho
+        (id, usuario_id, dispositivo_origem, tipo, alvo_id, titulo, estado_json, resumo_sha256,
+         criado_em, atualizado_em, atualizado_ms, guardado_aqui_ms, anotado)
+        VALUES ('espera-teste', (SELECT id FROM usuario WHERE nome = 'Ana'),
+        (SELECT valor FROM config WHERE chave = 'dispositivo_id'), 'importacao', 'compras', 'Espera de teste', '{texto}',
+        '{resumo}', datetime('now'), datetime('now'), unixepoch() * 1000, unixepoch() * 1000, 1)"""
+    _aux_nucleo.executar("estavel", "executar_por_fora", {"RUSTINHO_LOJA_TESTE": pasta, "RUSTINHO_SQL": sql}, raiz=RAIZ)
 
 
 def compras(fotos):
     pasta = tempfile.mkdtemp(prefix="rustinho-faixas-compras-")
     try:
-        montar_loja(pasta)
-        r = Rustinho(pasta, "TelaCompras", {"naoImportadas": notas(2)}, fotos, "faixa-compras-cnpj")
+        # Duas notas de outro CNPJ, com os arquivos (as mesmas da T054): a espera está no banco, e a tela a lê ao abrir.
+        loja_das_notas = os.path.join(pasta, "outro-cnpj")
+        _aux_nucleo.executar("lojas_de_teste", "montar_geometria",
+                             {"RUSTINHO_LOJA_TESTE": loja_das_notas, "RUSTINHO_NOTAS_T054": "2"}, raiz=RAIZ)
+        r = Rustinho(loja_das_notas, "TelaCompras", {}, fotos, "faixa-compras-cnpj")
         try:
             r.entrar("Ana")
             time.sleep(2.5)
-            conferir_cartao(r, "Compras, outro CNPJ", "faixaNotasDeOutroCnpj",
-                            "Não importadas: 2 notas de outro CNPJ", "", "1")
-            # O ConflitoCnpj: o "Ver" da primeira nota abre a janelinha com o alerta no cartão.
-            t = r.textos_para_clicar()
-            ver = [(x, y) for x, y, tx in t if tx == "Ver"]
-            if not ver:
-                ok("ConflitoCnpj: o botão Ver está na lista", False, "sem Ver", r.foto("-sem-ver"))
-            else:
-                xdo("mousemove", str(ver[0][0]), str(ver[0][1]), "click", "1")
+            conferir_frase(r, "Compras, outro CNPJ", "2 notas são de outro CNPJ.", "botaoVerNotasDeOutroCnpj", "1")
+            # O botão abre a lista no vão, e o clique numa nota mostra os dois CNPJs no mesmo vão (a lista espera).
+            for alvo, abre in (("Ver as notas", "Notas de outro CNPJ"), ("nota 501", "CNPJ da nota é diferente")):
+                onde = [(x, y) for x, y, tx in r.textos_para_clicar() if alvo in tx]
+                if not ok(f"Compras, outro CNPJ: \"{alvo}\" está à vista", bool(onde), "", r.foto("-sem-alvo")):
+                    return
+                xdo("mousemove", str(onde[0][0]), str(onde[0][1]), "click", "1")
                 time.sleep(1.5)
                 t = r.textos()
-                foto = r.foto("-conflito")
-                cor = linha(t, "COR:faixaConflitoCnpj:")
-                ok("ConflitoCnpj: o alerta tem as cores do cartão", confere_cor(cor, t), f"COR {cor}", foto)
-                # Revisão 26 (5c): o alerta da janelinha também é anunciado como alerta.
-                ac = linha(t, "ACESSIVEL:faixaConflitoCnpj:")
-                alerta = papel_alerta(t)
-                ok("ConflitoCnpj: o leitor de tela anuncia o alerta como alerta",
-                   ac is not None and alerta is not None and ac.split("|")[0] == alerta, f"ACESSIVEL {ac}", foto)
+                fora = base.janelinha_no_vao(t)
+                ok(f"Compras, outro CNPJ: \"{alvo}\" abre \"{abre}\" no vão",
+                   not fora and any(abre in tx for _, _, tx in t), fora, r.foto("-conflito"))
+            ok("ConflitoCnpj: diz que a nota não entrou",
+               any("não é a loja. A nota não foi importada" in tx for _, _, tx in r.textos()), "", r.foto("-conflito"))
         finally:
             r.fechar()
-        r = Rustinho(pasta, "TelaCompras", {"pendentes": ["/tmp/nota-esperando.xml"]}, fotos, "faixa-compras-espera")
+        montar_loja(os.path.join(pasta, "loja"))
+        arquivo_esperando(os.path.join(pasta, "loja"))
+        r = Rustinho(os.path.join(pasta, "loja"), "TelaCompras", {}, fotos, "faixa-compras-espera")
         try:
             r.entrar("Ana")
             time.sleep(2.5)
-            conferir_cartao(r, "Compras, esperando", "faixaEsperandoImportar", "Esperando para importar",
-                            "botaoImportarAgora", "1")
+            conferir_frase(r, "Compras, esperando", "1 arquivo espera", "botaoImportarAgora", "1")
         finally:
             r.fechar()
-        r = Rustinho(pasta, "TelaCompras", {"filtro": "aguardando_autorizacao"}, fotos, "faixa-compras-conferencia")
+        r = Rustinho(os.path.join(pasta, "loja"), "TelaCompras", {"filtro": "aguardando_autorizacao"}, fotos,
+                     "faixa-compras-conferencia")
         try:
             r.entrar("Ana")
             time.sleep(2.5)
-            conferir_cartao(r, "Compras, conferência", "faixaConferencia", "Conferência da autorização",
-                            "botaoMostrarTodasConferencia", "1")
+            conferir_frase(r, "Compras, conferência", "Todas as notas de compra já tiveram a autorização conferida.",
+                           "botaoMostrarTodasConferencia", "1")
         finally:
             r.fechar()
     finally:

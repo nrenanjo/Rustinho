@@ -3,7 +3,7 @@
 //!
 //! **A regra** ([`escolher`]): o que o programa gera sozinho nunca vence uma mudança que a pessoa fez.
 //!
-//! 1. Vale a senha criada por último: a de maior posição na corrente e, no empate, a de menor resumo. Nenhum código, nem
+//! 1. Vale a senha criada por último pela data de criação da senha. Posição e resumo desempatam. Nenhum código, nem
 //!    o pedido pela pessoa, traz de volta uma senha que ela já trocou em outro computador, por mais mudanças que a conta
 //!    tenha feito do lado de lá.
 //! 2. Entre os conjuntos com essa senha, vale o do último código que a pessoa pediu. O código que o programa gerou sozinho
@@ -30,6 +30,7 @@ use super::loja::{Cadeado, Cadeados, Finalidade, Sal};
 /// Um conjunto de cadeados que é nó da corrente de uma conta.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Conjunto {
+    pub instante: i128,
     pub posicao: u32,
     pub resumo: Resumo,
     pub cadeados: Cadeados,
@@ -37,6 +38,7 @@ pub struct Conjunto {
 
 /// O lugar de um conjunto na corrente: a maior posição vence e, no empate, o menor resumo.
 type Ordem = (u32, Reverse<Resumo>);
+type OrdemSenha = (i128, Ordem);
 
 /// Quem fez o código novo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -160,15 +162,15 @@ impl<'a> Conjuntos<'a> {
 
     /// O conjunto que vale.
     fn que_vale(&self) -> Option<&'a Conjunto> {
-        let mut senhas: BTreeMap<Option<&[u8]>, Ordem> = BTreeMap::new();
+        let mut senhas: BTreeMap<Option<&[u8]>, OrdemSenha> = BTreeMap::new();
         // A mudança da pessoa a que cada conjunto pertence: ele mesmo ou, no código do programa, a que ele encontrou.
         let mut da_pessoa: Vec<Ordem> = Vec::with_capacity(self.todos.len());
-        let mut melhor: Option<((Ordem, Ordem, Ordem), &Conjunto)> = None;
+        let mut melhor: Option<((OrdemSenha, Ordem, Ordem), &Conjunto)> = None;
         for c in &self.todos {
             let ordem = (c.posicao, Reverse(c.resumo));
             let senha = c.cadeados.de(Finalidade::Senha);
             // O primeiro com esta senha é o que a criou.
-            let da_senha = *senhas.entry(senha.map(|s| s.0.as_slice())).or_insert(ordem);
+            let da_senha = *senhas.entry(senha.map(|s| s.0.as_slice())).or_insert((c.instante, ordem));
             let base = self.substituido(c, Origem::Programa);
             let da_mudanca = base.map_or(ordem, |i| da_pessoa[i]);
             da_pessoa.push(da_mudanca);
@@ -213,7 +215,20 @@ mod testes {
     fn conjunto(posicao: u32, n: u8, senha: u8, codigo: Option<Cadeado>) -> Conjunto {
         let mut itens = vec![(Finalidade::Senha, cadeado([senha; 16], senha))];
         itens.extend(codigo.map(|c| (Finalidade::Codigo, c)));
-        Conjunto { posicao, resumo: resumo(n), cadeados: Cadeados::novo(itens).unwrap() }
+        Conjunto { instante: 0, posicao, resumo: resumo(n), cadeados: Cadeados::novo(itens).unwrap() }
+    }
+
+    #[test]
+    fn t019_a_data_manda_antes_da_posicao() {
+        let mut a = conjunto(3, 1, 1, None);
+        let mut b = conjunto(2, 2, 2, None);
+        a.instante = 100;
+        b.instante = 101;
+        assert_eq!(vale(&[a.clone(), b.clone()]), 2);
+        a.instante = 101;
+        assert_eq!(vale(&[a.clone(), b.clone()]), 1);
+        a.instante = 102;
+        assert_eq!(vale(&[a, b]), 1);
     }
 
     /// O código `n`, criado pela `origem` no lugar do conjunto `substitui`.

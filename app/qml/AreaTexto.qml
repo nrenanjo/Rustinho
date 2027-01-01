@@ -14,9 +14,8 @@ ColumnLayout {
     property string corretor: ""
     property alias moduloCorretor: modulo
     function _teclaDoCorretor(evento, sondar) {
-        try {
-            return !!(modulo.item && modulo.item.tecla(evento.key, evento.modifiers, sondar))
-        } catch (e) { return false }
+        return !!modulo.item && typeof PreferenciasCorretor !== "undefined"
+            && PreferenciasCorretor.tratarTecla(modulo.item, evento, sondar)
     }
     property var valorEnviado: null
     property bool participa: visible

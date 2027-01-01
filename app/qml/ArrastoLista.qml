@@ -136,8 +136,9 @@ PointHandler {
                     interrompida = false
             }
             readonly property bool disponivel: visivel && gesto.area.Window.active
-            readonly property var janelaAtual: gesto.area ? gesto.area.Window.window : null
-            onJanelaAtualChanged: {
+            // O item de conteúdo muda com a janela, mesmo quando as duas estão ocultas.
+            readonly property Item conteudoAtual: gesto.area ? gesto.area.Window.contentItem : null
+            onConteudoAtualChanged: {
                 gesto.contato = false
                 liberar()
             }

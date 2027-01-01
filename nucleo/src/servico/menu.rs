@@ -157,6 +157,7 @@ pub struct Menu {
     pub todos: Vec<ItemMenu>,
     pub fixadas: usize,
     pub fixadas_maximas: usize,
+    pub pausa_xml_segundos: i64,
 }
 
 /// As fixadas do usuário, na ordem em que foram fixadas (ids atuais, sem
@@ -193,7 +194,11 @@ pub fn menu(conn: &Connection, usuario_id: &str) -> Resultado<Menu> {
     // 016 (R1.33, D24): o mesmo número do aviso `xml_pendencias` e da faixa de Peças (sem as disputas). Uma falha ao
     // contar não esconde o menu: o selo fica em 0 e o aviso da Início mostra a falha (A13).
     let pend_pecas = crate::compras::pendencias::contar_para_assistente(conn).unwrap_or(0);
-    Ok(montar(fixadas(conn, usuario_id)?, pend_pecas))
+    let mut menu = montar(fixadas(conn, usuario_id)?, pend_pecas);
+    if pend_pecas > 0 {
+        menu.pausa_xml_segundos = crate::avisos::pausa_xml_segundos(conn, usuario_id)?;
+    }
+    Ok(menu)
 }
 
 /// RVI-03: o menu sem as fixadas (no modo seguro, um banco de versão anterior
@@ -219,7 +224,7 @@ fn montar(fixas: Vec<String>, pend_pecas: i64) -> Menu {
     let mut todos: Vec<ItemMenu> =
         fixas.iter().filter_map(|id| FUNCOES.iter().find(|f| f.id == id)).map(item).collect();
     todos.extend(FUNCOES.iter().filter(|f| !fixas.iter().any(|x| x == f.id)).map(item));
-    Menu { todos, fixadas: fixas.len(), fixadas_maximas: FIXADAS_MAXIMAS }
+    Menu { todos, fixadas: fixas.len(), fixadas_maximas: FIXADAS_MAXIMAS, pausa_xml_segundos: 0 }
 }
 
 /// Conta mais um uso da função (só um registro; não muda a ordem).

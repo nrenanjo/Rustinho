@@ -87,6 +87,11 @@ class Programa:
                    XDG_CACHE_HOME=casa + "/.cache", RUSTINHO_DADOS=loja, LD_PRELOAD=piloto,
                    QT_FORCE_STDERR_LOGGING="1", QT_SCALE_FACTOR=str(escala), QT_SCALE_FACTOR_ROUNDING_POLICY="PassThrough",
                    QT_LOGGING_RULES="qml.info=true;js.info=true;default.info=true")
+        if env.get("RUSTINHO_ABISMO_ETAPAS"):
+            env["QT_LOGGING_RULES"] += ";qt.qml.gc.statistics.debug=true;qt.qml.gc.forcedRuns.debug=true"
+            env["QT_MESSAGE_PATTERN"] = "[%{time process}] %{category} %{message}"
+        if env.get("RUSTINHO_ABISMO_LIMPEZA"):
+            env["QT_LOGGING_RULES"] += ";qt.qml.gc.allocatorStats.debug=true"
         bibliotecas = qt("QT_INSTALL_LIBS")
         if not bibliotecas.startswith("/usr/"):
             env.update(LD_LIBRARY_PATH=bibliotecas, QT_PLUGIN_PATH=qt("QT_INSTALL_PLUGINS"),

@@ -488,6 +488,13 @@ fn caixa_antigo_para_no_rascunho_e_nada_se_perde() {
     // O caixa é atualizado: confirma a versão e recebe tudo, a partir dali.
     com_par(&a, "caixa-antigo", "Caixa 2");
     sync::registrar_versao(c, "caixa-antigo", &json!({ "esquema": 23, "recursos": ["pendencias-v1"] })).unwrap();
+    assert_eq!(contar(c, "SELECT COUNT(*) FROM sync_pendencia WHERE lado = 'nao_enviada' AND estado = 'pendente'"), 1);
+    sync::registrar_versao(
+        c,
+        "caixa-antigo",
+        &json!({ "esquema": banco::versao_da_estrutura(), "recursos": sync::RECURSOS }),
+    )
+    .unwrap();
     assert_eq!(contar(c, "SELECT COUNT(*) FROM sync_pendencia WHERE lado = 'nao_enviada' AND estado = 'pendente'"), 0);
     let (enviada, _) = sync::preparar_para(
         c,
@@ -636,6 +643,168 @@ fn aplicar_lote(b: &mut Banco, lote: &[Alteracao], de: i64) -> sync::Aplicacao {
 }
 
 #[test]
+fn tro05_conta_na_segunda_parte_segurando_pagamento_que_chegou_antes() {
+    let mut b = Banco::em_memoria().unwrap();
+    com_par(&b, "caixa-2", "Segundo");
+    let mut fornecedor = pessoa("x", "Fornecedor");
+    fornecedor["tipo"] = json!("invalido");
+    let pg = json!({"id":"p","conta_pagar_id":"c","valor":50,"data":"2026-12-01","criado_em":"2026-12-01","dispositivo":"caixa-2"});
+    let conta = json!({"id":"c","fornecedor_id":"x","valor":50,"vencimento":"2026-12-01","criado_em":"2026-12-01","dispositivo":"caixa-2"});
+    let mut lote = vec![
+        alteracao("g1", 1, "pagamento", json!(["p"]), Some(pg), None),
+        alteracao("g2", 2, "pessoa", json!(["aux"]), Some(pessoa("aux", "Outra")), Some("op")),
+        alteracao("g3", 3, "conta_pagar", json!(["c"]), Some(conta), Some("op")),
+        alteracao("g4", 4, "pessoa", json!(["x"]), Some(fornecedor), None),
+        alteracao("g5", 5, "pessoa", json!(["y"]), Some(pessoa("y", "Independente")), None),
+    ];
+    for i in 1..=2 {
+        lote[i].marca.posicao = i as i64;
+        lote[i].marca.total = 2;
+    }
+    assert!(aplicar_lote(&mut b, &lote, 0).suspenso);
+    sync::reaplicar_pendencias(&mut b.conn).unwrap();
+    assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM pagamento"), 0);
+    assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM alteracao WHERE id IN ('g1','g2','g3','g4')"), 0);
+    assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM pessoa WHERE id='y'"), 1);
+    b.conn
+        .execute("UPDATE sync_pendencia SET dados=?1 WHERE alteracao_id='g4'", [pessoa("x", "Fornecedor").to_string()])
+        .unwrap();
+    sync::reaplicar_pendencias(&mut b.conn).unwrap();
+    assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM pagamento"), 1);
+    assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM alteracao WHERE id IN ('g1','g2','g3','g4')"), 4);
+    conferir_marca_dagua(&b, &lote, 5);
+}
+
+#[test]
+fn tro05_ligacao_invalida_nao_segura_primeiro_item_da_tabela() {
+    let mut b = Banco::em_memoria().unwrap();
+    com_par(&b, "caixa-2", "Segundo");
+    let item = |id: &str, ordem: &str| json!({"id":id,"ordem_id":ordem,"ordem":1,"tipo":"servico","descricao":"Teste","quantidade":1000,"preco":100});
+    let mut ultimo = alteracao("c5", 5, "ordem_servico", json!(["b"]), None, None);
+    ultimo.base = Some("c3".to_string());
+    ultimo.ordem = 2;
+    let lote = vec![
+        alteracao("c1", 1, "ordem_servico", json!(["a"]), Some(os("a", "orcamento")), None),
+        alteracao("c2", 2, "ordem_servico_item", json!(["a1"]), Some(item("a1", "a")), None),
+        alteracao("c3", 3, "ordem_servico", json!(["b"]), Some(os("b", "orcamento")), None),
+        alteracao("c4", 4, "ordem_servico_item", json!(["b1"]), Some(item("b1", "b")), None),
+        ultimo,
+    ];
+    assert!(aplicar_lote(&mut b, &lote, 0).suspenso);
+    sync::reaplicar_pendencias(&mut b.conn).unwrap();
+    assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM ordem_servico_item WHERE id='a1'"), 1);
+    assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM ordem_servico_item WHERE id='b1'"), 0);
+    conferir_marca_dagua(&b, &lote, 5);
+}
+
+#[test]
+fn tro05_descendentes_antes_do_cliente_recusado_tambem_esperam() {
+    let mut b = Banco::em_memoria().unwrap();
+    com_par(&b, "caixa-2", "Segundo");
+    let mut p = pessoa("x", "Cliente");
+    p["tipo"] = json!("invalido");
+    let mut o = os("o", "orcamento");
+    o["cliente_id"] = json!("x");
+    let i =
+        json!({"id":"i","ordem_id":"o","ordem":1,"tipo":"servico","descricao":"Teste","quantidade":1000,"preco":100});
+    let lote = vec![
+        alteracao("s1", 1, "ordem_servico_item", json!(["i"]), Some(i), None),
+        alteracao("s2", 2, "ordem_servico", json!(["o"]), Some(o), Some("op-os")),
+        alteracao("s3", 3, "pessoa", json!(["x"]), Some(p), None),
+        alteracao("s4", 4, "pessoa", json!(["y"]), Some(pessoa("y", "Independente")), None),
+    ];
+    assert!(aplicar_lote(&mut b, &lote, 0).suspenso);
+    assert_eq!(sync::reaplicar_pendencias(&mut b.conn).unwrap(), 1);
+    assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM ordem_servico_item WHERE id='i'"), 0);
+    assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM alteracao WHERE id IN ('s1','s2','s3')"), 0);
+    b.conn
+        .execute("UPDATE sync_pendencia SET dados=?1 WHERE alteracao_id='s3'", [pessoa("x", "Cliente").to_string()])
+        .unwrap();
+    assert_eq!(sync::reaplicar_pendencias(&mut b.conn).unwrap(), 3);
+    assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM ordem_servico_item WHERE id='i'"), 1);
+    conferir_marca_dagua(&b, &lote, 4);
+}
+
+#[test]
+fn tro05_cem_recusas_nao_repetem_cem_vezes_os_bons() {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    let mut b = Banco::em_memoria().unwrap();
+    com_par(&b, "caixa-2", "Segundo");
+    let lote: Vec<_> = (1..=200)
+        .map(|n| {
+            let id = format!("linha-{n}");
+            let mut p = pessoa(&id, &id);
+            if n > 100 {
+                p["tipo"] = json!("invalido");
+            }
+            alteracao(&id, n, "pessoa", json!([id]), Some(p), None)
+        })
+        .collect();
+    assert!(aplicar_lote(&mut b, &lote, 0).suspenso);
+    let vezes = Arc::new(AtomicUsize::new(0));
+    let contador = vezes.clone();
+    b.conn
+        .create_scalar_function("contar_insercoes", 0, rusqlite::functions::FunctionFlags::SQLITE_UTF8, move |_| {
+            contador.fetch_add(1, Ordering::SeqCst);
+            Ok(0)
+        })
+        .unwrap();
+    b.conn
+        .execute_batch("CREATE TEMP TRIGGER contar_boas AFTER INSERT ON pessoa BEGIN SELECT contar_insercoes(); END;")
+        .unwrap();
+    assert_eq!(sync::reaplicar_pendencias(&mut b.conn).unwrap(), 100);
+    let vezes = vezes.load(Ordering::SeqCst);
+    assert!(vezes <= 200, "{vezes} gravações de bons registros");
+    assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM sync_pendencia WHERE estado='pendente'"), 100);
+    conferir_marca_dagua(&b, &lote, 200);
+}
+
+#[test]
+fn tro05_recusa_no_meio_preserva_operacao_e_libera_outro_caixa() {
+    let mut b = Banco::em_memoria().unwrap();
+    com_par(&b, "caixa-2", "Segundo");
+    com_par(&b, "caixa-3", "Terceiro");
+    let invalida = vec![
+        alteracao("t1", 1, "pessoa", json!(["x"]), Some(pessoa("x", "Primeiro")), Some("op-x")),
+        alteracao("t2", 2, "ordem_servico", json!(["o"]), Some(os("o", "recusada")), Some("op-x")),
+        alteracao("t3", 3, "pessoa", json!(["z"]), Some(pessoa("z", "Último")), Some("op-x")),
+        alteracao(
+            "t4",
+            4,
+            "pessoa_veiculo",
+            json!(["v"]),
+            Some(json!({"id":"v","pessoa_id":"x","ordem":0,"descricao":"Teste"})),
+            Some("op-v"),
+        ),
+    ];
+    assert!(aplicar_lote(&mut b, &invalida, 0).suspenso);
+    let mut independente = alteracao("t5", 1, "pessoa", json!(["y"]), Some(pessoa("y", "Outro")), None);
+    independente.dispositivo = "caixa-3".into();
+    let mut outro = alteracao("t6", 2, "ordem_servico", json!(["o2"]), Some(os("o2", "invalida")), None);
+    outro.dispositivo = "caixa-3".into();
+    assert!(sync::aplicar_de(&mut b.conn, &[independente, outro], "caixa-3", None).unwrap().suspenso);
+    assert_eq!(sync::reaplicar_pendencias(&mut b.conn).unwrap(), 1);
+    conferir_marca_dagua(&b, &invalida, 4);
+    assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM pessoa WHERE id='y'"), 1);
+    assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM pessoa WHERE id IN ('x','z')"), 0);
+    assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM pessoa_veiculo WHERE id='v'"), 0);
+    assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM alteracao WHERE id IN ('t1','t2','t3','t4')"), 0);
+    assert_eq!(sync::reaplicar_pendencias(&mut b.conn).unwrap(), 0);
+    b.conn
+        .execute("UPDATE sync_pendencia SET dados=?1 WHERE alteracao_id='t2'", [os("o", "orcamento").to_string()])
+        .unwrap();
+    assert_eq!(sync::reaplicar_pendencias(&mut b.conn).unwrap(), 4);
+    assert_eq!(sync::reaplicar_pendencias(&mut b.conn).unwrap(), 0);
+    assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM alteracao WHERE id IN ('t1','t2','t3','t4','t5')"), 5);
+    assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM sync_pendencia WHERE estado='pendente' AND alteracao_id='t6'"), 1);
+    assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM pessoa_veiculo WHERE id='v'"), 1);
+    conferir_marca_dagua(&b, &invalida, 4);
+}
+
+#[test]
 fn erro_de_check_desfaz_o_lote_guarda_tudo_e_a_troca_continua() {
     let mut b = Banco::em_memoria().unwrap();
     com_par(&b, "caixa-2", "Caixa 2");
@@ -696,16 +865,23 @@ fn erro_de_check_desfaz_o_lote_guarda_tudo_e_a_troca_continua() {
     let r = aplicar_lote(&mut b, &lote2, 6);
     assert_eq!((r.novas, r.pendentes), (0, 0));
     conferir_marca_dagua(&b, &tudo, 6);
-    // Tentar de novo da cópia guardada: o lote com erro continua recusado e nada muda.
-    assert_eq!(sync::reaplicar_pendencias(&mut b.conn).unwrap(), 0);
-    assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM pessoa WHERE id IN ('p1', 'p3')"), 0);
-    assert!(contar(&b.conn, "SELECT MIN(tentativas) FROM sync_pendencia WHERE estado = 'pendente'") >= 1);
+    // TRO-05. Na reaplicação, a1, a4 e a5 são independentes de op-b.
+    let tentativas = contar(&b.conn, "SELECT tentativas FROM sync_pendencia WHERE alteracao_id='a2'");
+    assert_eq!(sync::reaplicar_pendencias(&mut b.conn).unwrap(), 3);
+    assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM pessoa WHERE id='p1'"), 1);
+    assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM pessoa_veiculo WHERE id='v1'"), 1);
+    assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM pessoa WHERE id='p3'"), 0);
+    assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM alteracao WHERE id IN ('a2','a6')"), 0);
+    assert_eq!(contar(&b.conn, "SELECT tentativas FROM sync_pendencia WHERE alteracao_id='a2'"), tentativas + 1);
+    assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM sync_pendencia WHERE estado='pendente'"), 2);
+    assert_eq!(cursor_de(&b, "caixa-2"), 6);
     // O gerente arquiva a que não tem conserto: as outras entram na próxima tentativa.
     let u = usuarios::criar(&b.conn, &b.dispositivo, "Maria", "12345678", true).unwrap();
     assert!(sync::arquivar_pendencia(&b.conn, "a2", "", &u.id).is_err(), "motivo obrigatório");
     sync::arquivar_pendencia(&b.conn, "a2", "OS estragada no outro caixa", &u.id).unwrap();
     let aplicadas = sync::reaplicar_pendencias(&mut b.conn).unwrap();
-    assert_eq!(aplicadas, 4, "a1, a4, a5 e a6");
+    assert_eq!(aplicadas, 1, "faltava a6 da mesma operação da ordem");
+    assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM pessoa WHERE id='p3'"), 1);
     let nome: String = b.conn.query_row("SELECT nome FROM pessoa WHERE id = 'p1'", [], |l| l.get(0)).unwrap();
     assert_eq!(nome, "Zé da Silva", "a versão mais nova vale");
     assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM pessoa_veiculo WHERE id = 'v1'"), 1);
@@ -935,6 +1111,36 @@ fn v03_pai_guardado_em_pendencia_nao_vira_inconsistente() {
 /// Controle da FALHA-03: com o pai ausente de todo lugar (nenhuma pendência
 /// com ele), a prova dos pares continua valendo e o dinheiro é bloqueado.
 #[test]
+fn tro09_conferencia_interrompida_mantem_bloqueio_dos_pares() {
+    let mut b = Banco::em_memoria().unwrap();
+    com_par(&b, "caixa-3", "Caixa 3");
+    let filho = alteracao(
+        "c1",
+        1,
+        "pessoa_veiculo",
+        json!(["v1"]),
+        Some(json!({"id":"v1","pessoa_id":"p9","ordem":0,"descricao":"Teste"})),
+        Some("op-x"),
+    );
+    sync::aplicar_de(&mut b.conn, &[filho], "caixa-3", None).unwrap();
+    b.conn.execute("UPDATE sync_par SET completo_em = '2999-01-01T00:00:00.000Z'", []).unwrap();
+    let tx = b.conn.transaction().unwrap();
+    sync::registrar_referencias(&tx).unwrap();
+    tx.commit().unwrap();
+    assert!(sync::exigir_editavel(&b.conn, "pessoa_veiculo", "v1").is_err());
+    b.conn
+        .execute_batch(
+            "CREATE TEMP TRIGGER tro09 BEFORE UPDATE ON sync_referencia
+        WHEN OLD.estado = 'esperando' AND NEW.estado = 'inconsistente'
+        BEGIN SELECT RAISE(ABORT, 'interrompida'); END;",
+        )
+        .unwrap();
+    let erro = sync::registrar_referencias(&b.conn).unwrap_err();
+    assert!(erro.to_string().contains("interrompida"), "{erro}");
+    assert!(sync::exigir_editavel(&b.conn, "pessoa_veiculo", "v1").is_err());
+}
+
+#[test]
 fn v03_pai_ausente_de_todo_lugar_continua_inconsistente() {
     let mut b = Banco::em_memoria().unwrap();
     com_par(&b, "caixa-3", "Caixa 3");
@@ -1143,7 +1349,7 @@ fn defeitos_anotados(antes: &str, depois: &str) -> Vec<String> {
 
 /// 010 (T024b, M17; V11): o ramo em que a cópia SAI de um banco com defeito (a cópia para o suporte, `backup.rs`, o
 /// `if let Some(d) = &defeito_na_origem` depois da conferência). O defeito aqui é só da estrutura das páginas (páginas
-/// soltas, que a lista de páginas livres esqueceu): o `quick_check` reprova, mas os dados se leem inteiros, a cópia
+/// soltas, que a lista de páginas livres esqueceu): a conferência reprova, mas os dados se leem inteiros, a cópia
 /// lógica sai e passa na conferência. A frase não leva o defeito (o que o `fazer()` recebeu, lido do registro) nem o
 /// caminho; diz o nome da pasta; os backups antigos ficam.
 #[test]
@@ -1160,6 +1366,7 @@ fn f06_backup_que_sai_de_banco_com_defeito_nao_leva_o_defeito() {
         b.conn.execute_batch("DROP TABLE lixo_m17").unwrap();
         let livres: i64 = b.conn.query_row("PRAGMA freelist_count", [], |l| l.get(0)).unwrap();
         assert!(livres > 10, "o cenário precisa de páginas livres: {livres}");
+        crate::banco::conferir_integridade(&b.conn).expect("páginas livres contabilizadas são válidas");
         b.conn.execute_batch("PRAGMA journal_mode = DELETE").unwrap();
     }
     // A lista das páginas livres some do cabeçalho (o primeiro tronco, bytes 32 a 35, e a contagem, 36 a 39): as
@@ -1172,9 +1379,10 @@ fn f06_backup_que_sai_de_banco_com_defeito_nao_leva_o_defeito() {
     }
     let primeira = {
         let c = Connection::open(&db).unwrap();
-        let bruto: String = c.query_row("PRAGMA quick_check", [], |l| l.get(0)).unwrap();
-        assert!(bruto != "ok", "o cenário precisa de um banco com defeito");
-        bruto.lines().next().unwrap_or_default().to_string()
+        let erro = crate::banco::conferir_integridade(&c).expect_err("páginas sem referência devem ser detectadas");
+        let bruto = erro.to_string();
+        assert!(bruto.contains("***") || bruto.contains("sem referência"), "defeito inesperado: {bruto}");
+        bruto
     };
     drop(Banco::abrir(&db).expect("abre mesmo com defeito (em modo seguro)"));
 
@@ -1215,8 +1423,8 @@ fn backups_velhos(pasta: &Path) -> Vec<String> {
     v
 }
 
-/// Controle do teste acima: num banco íntegro, a retenção de sempre apaga os
-/// antigos (é ela que o defeito suspende).
+/// DAD-01. Mesmo com banco íntegro, só o nome não prova a origem do arquivo.
+/// A retenção de arquivos próprios é testada em beta_retencao_so_apaga_o_tipo4.
 #[test]
 fn f06_backup_de_banco_integro_segue_a_retencao() {
     let pasta = pasta_nova("f06-backup-ok");
@@ -1224,8 +1432,11 @@ fn f06_backup_de_banco_integro_segue_a_retencao() {
     drop(Banco::abrir(&db).unwrap());
     let backups = pasta.join("backups");
     let velhos = backups_velhos(&backups);
-    crate::backup::fazer(&db, false).unwrap();
-    assert!(velhos.iter().any(|v| !backups.join(v).exists()), "a retenção normal apagou algum antigo");
+    let nova = crate::backup::fazer(&db, false).unwrap();
+    assert!(std::path::Path::new(&nova.arquivo).is_file());
+    for v in velhos {
+        assert_eq!(std::fs::read(backups.join(v)).unwrap(), b"backup antigo");
+    }
     let _ = std::fs::remove_dir_all(&pasta);
 }
 

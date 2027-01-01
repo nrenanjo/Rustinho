@@ -2,7 +2,7 @@
 //! confirmado, o aviso do trabalho de um usuário desativado, o caixa que entrou na loja e a anotação do gerente ligada ao
 //! rascunho do usuário desativado. Dados de mentira.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use rustinho_nucleo::Servico;
 use serde_json::{json, Value};
@@ -342,6 +342,61 @@ fn t005_o_recado_do_caixa_que_entrou_se_esconde() {
     assert!(l.aviso("caixa_entrou.disp4").is_some());
 }
 
+/// O mesmo banco, na estrutura `n` de verdade (a que as migrações 0001 a `n` deixam), com os dados que cabem nela. Tirar do
+/// banco de hoje só o que uma migração criou deixaria o que as seguintes puseram, e o Rustinho recusa a mistura.
+fn refazer_na_estrutura(caminho: &Path, n: usize) {
+    let pasta = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/migracoes");
+    let mut arquivos: Vec<PathBuf> = std::fs::read_dir(pasta).unwrap().map(|e| e.unwrap().path()).collect();
+    arquivos.retain(|p| p.extension().is_some_and(|x| x == "sql"));
+    arquivos.sort();
+    let novo = caminho.with_extension("na-estrutura-antiga");
+    let c = rusqlite::Connection::open(&novo).unwrap();
+    rustinho_nucleo::banco::registrar_funcoes(&c).unwrap();
+    for (i, arquivo) in arquivos.iter().take(n).enumerate() {
+        let nome = arquivo.file_name().unwrap().to_str().unwrap();
+        assert!(nome.starts_with(&format!("{:04}_", i + 1)), "faltou a migração {}: {nome}", i + 1);
+        let sql = std::fs::read_to_string(arquivo).unwrap();
+        // Como em `estrutura::aplicar_migracao`: a que recria tabelas roda sem as chaves estrangeiras.
+        let sem_chaves = sql.starts_with("-- rustinho: sem_chaves_estrangeiras");
+        c.pragma_update(None, "foreign_keys", !sem_chaves).unwrap();
+        c.pragma_update(None, "legacy_alter_table", sem_chaves).unwrap();
+        c.execute_batch(&sql).unwrap();
+    }
+    c.pragma_update(None, "legacy_alter_table", false).unwrap();
+    c.pragma_update(None, "user_version", n as i64).unwrap();
+    // Os dados, nas colunas que existem nas duas estruturas. Os gatilhos são do programa, que os cria ao abrir.
+    c.pragma_update(None, "foreign_keys", false).unwrap();
+    c.execute("ATTACH ?1 AS atual", [caminho.to_str().unwrap()]).unwrap();
+    let gatilhos: i64 =
+        c.query_row("SELECT COUNT(*) FROM main.sqlite_master WHERE type = 'trigger'", [], |l| l.get(0)).unwrap();
+    assert_eq!(gatilhos, 0, "até a {n}, nenhuma migração cria gatilho: ele registraria a cópia como mudança");
+    let tabelas: Vec<(String, String)> = c
+        .prepare(
+            "SELECT name, (SELECT group_concat('\"' || a.name || '\"') FROM pragma_table_info(m.name, 'main') a
+                             JOIN pragma_table_info(m.name, 'atual') b ON b.name = a.name)
+               FROM main.sqlite_master m WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+                AND name IN (SELECT name FROM atual.sqlite_master WHERE type = 'table')",
+        )
+        .unwrap()
+        .query_map([], |l| Ok((l.get(0)?, l.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    for (nome, colunas) in &tabelas {
+        c.execute_batch(&format!(
+            "DELETE FROM main.\"{nome}\";
+             INSERT INTO main.\"{nome}\" ({colunas}) SELECT {colunas} FROM atual.\"{nome}\";"
+        ))
+        .unwrap();
+    }
+    c.execute_batch("DETACH atual").unwrap();
+    c.close().unwrap();
+    for sobra in ["-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{sobra}", caminho.display()));
+    }
+    std::fs::rename(&novo, caminho).unwrap();
+}
+
 /// Quem já estava na loja quando esta versão chegou não é notícia, para nenhum gerente. Quem entra depois é.
 #[test]
 fn t005_os_caixas_que_ja_estavam_na_loja_nao_viram_noticia() {
@@ -350,11 +405,11 @@ fn t005_os_caixas_que_ja_estavam_na_loja_nao_viram_noticia() {
     entrou(&l, 4, "Oficina", "Caio");
     // O banco como era antes da 0047.
     l.s.take();
-    l.sql(
-        "DROP TRIGGER IF EXISTS trabalho_motivo_sai_junto; DROP TABLE trabalho_motivo; DROP TABLE aviso_dispensado;
-         DROP TABLE conta_uso; ALTER TABLE sync_par DROP COLUMN relogio_ms; PRAGMA user_version = 46;",
-    );
+    refazer_na_estrutura(&l.pasta.join("rustinho.db"), 46);
+    assert_eq!(l.numero("PRAGMA user_version"), 46);
+    assert_eq!(l.numero("SELECT COUNT(*) FROM sqlite_master WHERE name = 'aviso_dispensado'"), 0);
     l.reabrir("Ana");
+    assert_eq!(l.numero("PRAGMA user_version"), rustinho_nucleo::banco::versao_da_estrutura() as i64);
     assert_eq!(l.aviso("caixa_entrou.disp3"), None);
     l.entrar("Caio");
     assert_eq!(l.aviso("caixa_entrou.disp4"), None);

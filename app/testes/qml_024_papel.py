@@ -21,6 +21,13 @@ import bancada  # noqa: E402
 # Telas que ainda pintam o próprio fundo, com a tarefa que tira cada uma.
 FUNDO_PROPRIO = {}
 
+# Configurações pede a senha do gerente ao abrir (decisão do dono de 27/12/2026). Trocar de tela com o pedido aberto faz o
+# Main perguntar ao Sistema se ainda há operação rodando, para dizer o que ficou sem resposta.
+SISTEMA = bancada.SISTEMA.rstrip()[:-1] + """    signal salvou(int pedido, string resposta)
+    function ocupado() { return false }
+}
+"""
+
 CENA = """
 import QtQuick
 import QtTest
@@ -45,6 +52,9 @@ TestCase {
         Api.respostas = {
             menu: {ok: true, dados: {todos: funcoes}}, avisos_do_dia: {ok: true, dados: []}, trabalho_listar: {ok: true, dados: []},
             produtos_buscar: {ok: true, dados: {itens: pecas, total: 40, temMais: false}},
+            // Sem resposta, a falha de guardar a busca vira um aviso que fica, e a tela medida encolhe.
+            lembranca_ler: {ok: true, dados: {de: "u1", estado: null}},
+            lembranca_guardar: d => ({ok: true, dados: {guardado: d.estado !== null, apagado: d.estado === null}}),
             caixa_estado: {ok: true, dados: {aberto: false, resumo: null, caixa: "Caixa 1", historico: [], lojaToda: false, gaveta: null,
                                           souGaveta: false, caixaDaLoja: null, computadores: []}}
         }
@@ -233,4 +243,4 @@ if __name__ == "__main__":
     telas = ["TelaInicio", "TelaPecas", "TelaPeca", "TelaVender", "TelaPessoas", "TelaCompras", "TelaEstoque", "TelaFinanceiro",
              "TelaFiscal", "TelaConfiguracoes", "TelaPainel", "TelaOrdens", "TelaPendenciasXml", "TelaRascunhos", "TelaUsuarios"]
     cena = CENA.replace("@TELAS@", json.dumps(telas)).replace("@FUNDO_PROPRIO@", json.dumps(FUNDO_PROPRIO))
-    raise SystemExit(bancada.rodar(raiz, cena, casos=["Papel024::" + c for c in sys.argv[2:]]))
+    raise SystemExit(bancada.rodar(raiz, cena, extras={"Sistema": SISTEMA}, casos=["Papel024::" + c for c in sys.argv[2:]]))

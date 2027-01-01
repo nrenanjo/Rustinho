@@ -95,7 +95,7 @@ fn retirar_chaves(
     let (par_loja, par_conta) = (acao.par_loja()?, acao.par_conta()?);
     let mut novas = Vec::new();
     for parte in lista.chunks(tamanho::RETIRADA_CHAVES_MAXIMAS) {
-        novas.push(RetiradaLoja::assinar(
+        let nova = RetiradaLoja::assinar(
             &par_loja,
             &par_conta,
             acao.conta,
@@ -104,7 +104,11 @@ fn retirar_chaves(
             motivo,
             &agora,
             propria,
-        )?);
+        )?;
+        // O limite de cada parte inclui o texto já codificado, com aspas e acentos.
+        // Verificar todas antes de aplicar qualquer parte e avisar no campo editável.
+        nova.para_json().map_err(|_| Erro::campo("motivo", "Encurte o motivo e tente de novo."))?;
+        novas.push(nova);
     }
     let (_, reg) = guardado::aplicar(conn, &acao.raiz, &[], &[], &[], &novas)?;
     // T023 (parecer 111, B-3): relê e confere que cada chave saiu, como o `aprovar_este_mesmo` confere a dele.
@@ -283,6 +287,21 @@ mod testes {
 
     /// P5 (§6, D9, I2): retirar um computador assina a retirada das chaves autorizadas dele; ele passa a valer como
     /// retirado. A própria chave nunca: nem pelo computador, nem pela chave.
+    #[test]
+    fn tro07_motivo_que_nao_cabe_avisa_no_campo_e_permite_corrigir() {
+        let m = montar();
+        aprovar(&m, &[7; 32], "disp-k");
+        let ac = acao_da_ana(&m);
+        let retirar = |motivo: &str| retirar_computador(&m.b.conn, &ac, "disp-k", None, motivo, &m.propria);
+        for motivo in ["a".repeat(200), "á".repeat(100), "\"".repeat(120)] {
+            let e = retirar(&motivo).unwrap_err();
+            assert_eq!(e.nome_do_campo(), Some("motivo"), "{e}");
+            assert!(registro(&m).autorizada(&[7; 32]));
+        }
+        assert_eq!(retirar("Caixa fora de uso.").unwrap(), 1);
+        assert!(!registro(&m).autorizada(&[7; 32]));
+    }
+
     #[test]
     fn retirar_um_computador_e_nunca_a_si_mesmo() {
         let m = montar();

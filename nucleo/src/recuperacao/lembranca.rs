@@ -11,6 +11,8 @@
 //! - **Segredos:** passa pelo mesmo filtro dos rascunhos ([`super::sanitizar_estado`]), que diz de quais campos tirou.
 //! - **Modo seguro:** não grava e não dá erro: perder a lembrança não atrapalha quem está consultando.
 
+pub(crate) mod fila;
+
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -33,6 +35,12 @@ pub struct Pedido {
     /// De quem era a tela quando ela leu a lembrança (o `de` da resposta de `ler`). A pessoa mudou no meio: a tela de
     /// uma não grava na lembrança da outra.
     pub de: Option<String>,
+    /// Na limpeza depois de imprimir, inclui a versão lida antes de enviar a folha.
+    pub estado_esperado: Option<Value>,
+    /// Saída normal. Só as buscas deste usuário e deste caixa voltam a ficar vazias.
+    pub limpar_buscas: bool,
+    /// Impede que uma tentativa atrasada atinja uma nova sessão da mesma pessoa.
+    pub geracao_busca: Option<String>,
 }
 
 /// A dona da linha: a pessoa conectada, ou ninguém nas telas de acesso. `None`: não há o que guardar nem ler.
@@ -50,6 +58,14 @@ fn nome_da_tela(tela: &str) -> Resultado<&str> {
         return Err(Erro::validacao("A tela não disse o nome dela para guardar a lembrança."));
     }
     Ok(tela)
+}
+
+pub(crate) fn esquecer_buscas(conn: &Connection, dispositivo: &str, pessoa: &str) -> Resultado<()> {
+    conn.execute(
+        "DELETE FROM lembranca_tela WHERE dispositivo_id=?1 AND usuario_id=?2 AND tela GLOB 'busca/*'",
+        params![dispositivo, pessoa],
+    )?;
+    Ok(())
 }
 
 fn apagar(conn: &Connection, dispositivo: &str, dono: &str, tela: &str) -> Resultado<()> {
@@ -133,9 +149,44 @@ pub struct Atendente<'a> {
 impl Atendente<'_> {
     /// O comando `lembranca_guardar`. `retirados` só vem quando o filtro dos segredos tirou um texto de algum campo.
     pub fn guardar(&self, p: &Pedido) -> Resultado<Value> {
+        if p.limpar_buscas {
+            if self.modo_seguro {
+                return Ok(json!({ "guardado": false }));
+            }
+            let pessoa = dono(false, self.usuario)
+                .filter(|id| p.de.as_deref() == Some(*id))
+                .filter(|_| !p.acesso && p.tela.is_empty() && p.estado.is_null() && p.estado_esperado.is_none())
+                .ok_or_else(|| Erro::validacao("Não deu para limpar as buscas desta sessão."))?;
+            // Um único comando atômico, inclusive para buscas de telas que não reabriram
+            // depois da queda. Posição da folha, filtros e andamento ficam em linhas próprias.
+            esquecer_buscas(self.conn, self.dispositivo, pessoa)?;
+            return Ok(json!({ "guardado": false, "apagado": true }));
+        }
+        if let Some(esperado) = &p.estado_esperado {
+            let Some(id) = dono(p.acesso, self.usuario).filter(|id| p.de.as_deref() == Some(*id)) else {
+                return Ok(json!({ "guardado": false }));
+            };
+            if self.modo_seguro || !p.estado.is_null() || !esperado.is_object() {
+                return Ok(json!({ "guardado": false }));
+            }
+            // A comparação e a exclusão são uma operação só, inclusive para folhas antigas sem versão.
+            let n = self.conn.execute(
+                "DELETE FROM lembranca_tela
+                 WHERE dispositivo_id = ?1 AND usuario_id = ?2 AND tela = ?3 AND estado_json = ?4",
+                params![self.dispositivo, id, nome_da_tela(&p.tela)?, serde_json::to_string(esperado)?],
+            )?;
+            return Ok(json!({ "guardado": false, "apagado": n == 1, "superada": n == 0 }));
+        }
         let mut retirados = Vec::new();
         let guardado = !self.modo_seguro && guardar(self.conn, self.dispositivo, self.usuario, p, &mut retirados)?;
         let mut resposta = json!({ "guardado": guardado });
+        // Um pedido nulo só chegou a apagar se a gravação estava liberada e a pessoa ainda era a mesma.
+        if !self.modo_seguro
+            && p.estado.is_null()
+            && dono(p.acesso, self.usuario).is_some_and(|id| p.de.as_deref().is_none_or(|de| de == id))
+        {
+            resposta["apagado"] = json!(true);
+        }
         if !retirados.is_empty() {
             resposta["retirados"] = json!(retirados);
         }

@@ -4,11 +4,10 @@ use rusqlite::types::Value;
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
+use super::fornecedor::conferir_documento_fornecedor;
 use crate::documento::{self, UFS};
 use crate::erro::{Erro, Resultado};
 use crate::{auditoria, faixas, numeros, tempo, texto};
-
-const MAX_VEICULOS: usize = 50;
 
 /// Ficha da pessoa, com os campos como aparecem na tela.
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -231,9 +230,6 @@ fn validar(f: &PessoaFicha) -> Resultado<Dados> {
         }
         veiculos.push(VeiculoFicha { placa, descricao });
     }
-    if veiculos.len() > MAX_VEICULOS {
-        return Err(Erro::validacao(format!("Use no máximo {MAX_VEICULOS} carros por cliente.")));
-    }
 
     Ok(Dados {
         cliente: f.cliente,
@@ -354,6 +350,7 @@ pub fn muda_limite(conn: &Connection, ficha: &PessoaFicha) -> Resultado<bool> {
     Ok(antes != dados.limite_credito)
 }
 
+#[cfg(any(test, feature = "ancoras-de-teste"))]
 pub fn salvar(conn: &Connection, dispositivo: &str, usuario_id: &str, ficha: &PessoaFicha) -> Resultado<String> {
     salvar_com_mudanca(conn, dispositivo, usuario_id, ficha).map(|(id, _)| id)
 }
@@ -368,6 +365,11 @@ fn salvar_com_mudanca(
     let novo = ficha.id.trim().is_empty();
     let antes = if novo { None } else { Some(carregar(conn, &ficha.id)?.1) };
     let dados = validar(ficha)?;
+    // Uma ficha mista anterior continua editável como cliente. Não atribuir o
+    // papel de fornecedor da própria loja a um cadastro novo ou corrigido.
+    if dados.fornecedor && antes.as_ref().is_none_or(|a| !a.fornecedor || a.documento != dados.documento) {
+        conferir_documento_fornecedor(conn, &dados.documento, "documento")?;
+    }
     let id = if novo { tempo::novo_id() } else { ficha.id.clone() };
     let codigo_antes = antes_codigo(conn, &id, novo)?;
     let codigo = {
@@ -395,20 +397,19 @@ fn salvar_com_mudanca(
             .query_row("SELECT nome FROM pessoa WHERE codigo = ?1 AND id <> ?2", params![codigo, id], |l| l.get(0))
             .optional()?;
         if let Some(outro) = mesmo_codigo {
-            return Err(Erro::campo("codigo", format!("O código {codigo} já é de \"{outro}\".")));
+            return Err(Erro::campo("codigo", format!("O código {codigo} já é de “{outro}”.")));
         }
     }
-    if !dados.documento.is_empty() {
+    // Dois caixas podem ter cadastrado o mesmo documento sem comunicação.
+    // Conferir o conflito não impede editar os outros campos da ficha.
+    if !dados.documento.is_empty() && antes.as_ref().is_none_or(|a| a.documento != dados.documento) {
         let mesmo_doc: Option<String> =
             conn.query_row(SQL_DOCUMENTO_DE_OUTRA, params![dados.documento, id], |l| l.get(0)).optional()?;
         if let Some(outro) = mesmo_doc {
-            return Err(Erro::campo("documento", format!("Este documento já está cadastrado em \"{outro}\".")));
+            return Err(Erro::campo("documento", format!("Este documento já está cadastrado em “{outro}”.")));
         }
     }
-    // O código vale já (de números, ou confirmado aqui pelo caixa que
-    // distribui as faixas) ou fica esperando a confirmação dele (veja
-    // `faixas`). Com o código igual ao de antes, continua como estava, e o
-    // distribuidor confirma se já pode.
+    // A validação é local. Um código ainda pendente é conferido ao salvar.
     let validado: i64 = if !novo && codigo == codigo_antes {
         let atual: i64 = conn.query_row("SELECT codigo_validado FROM pessoa WHERE id = ?1", [&id], |l| l.get(0))?;
         if atual == 1 {
@@ -624,7 +625,7 @@ pub fn ficha(conn: &Connection, id: &str) -> Resultado<PessoaFicha> {
         })?;
     let codigo_pendente = faixas::pessoa_esperando_confirmacao(conn, id)?;
     let codigo_aviso = if codigo.is_empty() {
-        "Cadastro com código a definir: o código sai quando este caixa receber a faixa de códigos.".to_string()
+        "Cadastro com código a definir. Confira em Duplicatas no assistente de XML.".to_string()
     } else {
         let outro: Option<String> = conn
             .query_row("SELECT nome FROM pessoa WHERE codigo = ?1 AND id <> ?2 LIMIT 1", params![codigo, id], |l| {
@@ -633,10 +634,10 @@ pub fn ficha(conn: &Connection, id: &str) -> Resultado<PessoaFicha> {
             .optional()?;
         match (outro, codigo_pendente) {
             (Some(n), _) => {
-                format!("O código {codigo} também é de \"{n}\". O gerente pode dar um código novo a um dos dois.")
+                format!("O código {codigo} também é de \"{n}\". Confira os dois cadastros em Duplicatas no assistente de XML.")
             }
             (None, true) => format!(
-                "O código {codigo} ainda não foi confirmado pelo caixa que distribui os códigos. Até lá, ache este cadastro pelo nome: o código pode ser mudado se outro caixa já tiver escolhido o mesmo."
+                "O código {codigo} ainda não foi confirmado. Confira em Duplicatas no assistente de XML. Por enquanto, busque pelo nome."
             ),
             (None, false) => String::new(),
         }
@@ -683,16 +684,46 @@ pub fn ficha(conn: &Connection, id: &str) -> Resultado<PessoaFicha> {
     })
 }
 
+// Só na consulta da ficha. As três leituras têm a mesma classe (Leitura).
+// O histórico ampliado não faz parte do cadastro nem da resposta guardada pelo salvar.
+fn historico_da_ficha(conn: &Connection, id: &str) -> Resultado<Vec<serde_json::Value>> {
+    let mut eventos: Vec<_> =
+        auditoria::historico(conn, "pessoa", id, -1)?.into_iter().map(|r| serde_json::json!(r)).collect();
+    let mut consulta = conn.prepare(
+        "SELECT v.criado_em, COALESCE(u.nome, ''), v.id, 'Venda ' || v.numero, v.total, 1
+           FROM venda v LEFT JOIN usuario u ON u.id = v.vendedor_id
+          WHERE v.cliente_id = ?1 AND v.tipo = 'venda' AND v.situacao = 'concluida'
+          UNION ALL
+         SELECT COALESCE(c.lancada_em, c.criado_em), COALESCE(u.nome, ''), c.id, 'NF ' || c.numero, c.total, 0
+           FROM compra c LEFT JOIN usuario u ON u.id = c.lancada_por
+          WHERE c.fornecedor_id = ?1 AND c.situacao = 'lancada'",
+    )?;
+    let linhas = consulta.query_map([id], |l| {
+        let numero: String = l.get(3)?;
+        let total = numeros::escrever_dinheiro(l.get(4)?);
+        let mut evento = serde_json::json!({
+            "quando": l.get::<_, String>(0)?, "usuario": l.get::<_, String>(1)?,
+            "descricao": format!("{numero} · R$ {total}"), "detalhes": []
+        });
+        let chave = if l.get::<_, bool>(5)? { "vendaId" } else { "compraId" };
+        evento[chave] = l.get::<_, String>(2)?.into();
+        Ok(evento)
+    })?;
+    for linha in linhas {
+        eventos.push(linha?);
+    }
+    eventos.sort_by(|a, b| b["quando"].as_str().cmp(&a["quando"].as_str()));
+    Ok(eventos)
+}
+
 /// Ficha em branco. `papel` = "cliente" ou "fornecedor".
 pub fn ficha_nova(conn: &Connection, papel: &str) -> Resultado<PessoaFicha> {
     let fornecedor = papel == "fornecedor";
     let codigo_previsto = faixas::previsto_de(conn, faixas::Uso::Pessoa)?.unwrap_or_default();
     let codigo_aviso = if let Some(m) = faixas::bloqueio(conn)? {
         faixas::texto_do_bloqueio(&m).to_string()
-    } else if codigo_previsto.is_empty() && !faixas::sou_distribuidor(conn)? {
-        "Este caixa ainda não recebeu a faixa de códigos: o cadastro fica com código a definir até a troca de dados \
-         com o caixa que distribui as faixas."
-            .to_string()
+    } else if codigo_previsto.is_empty() {
+        "Confira os códigos em Duplicatas no assistente de XML.".to_string()
     } else {
         String::new()
     };
@@ -709,6 +740,86 @@ pub fn ficha_nova(conn: &Connection, papel: &str) -> Resultado<PessoaFicha> {
     })
 }
 
+// Na ficha da peça, só caixa, acentos e espaços podem variar. A pontuação faz parte do nome.
+fn chave_do_nome(nome: &str) -> String {
+    use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
+    nome.nfd().filter(|c| !is_combining_mark(*c) && !c.is_whitespace()).flat_map(char::to_lowercase).collect()
+}
+
+/// A reserva de escrita da peça já vale aqui. A próxima linha enxerga até o cadastro feito pela anterior.
+pub(crate) fn fornecedor_da_peca(
+    conn: &Connection,
+    dispositivo: &str,
+    usuario: &str,
+    nome: &str,
+    escolhido: &str,
+    campo: &str,
+) -> Resultado<String> {
+    let chave = chave_do_nome(nome);
+    if chave.is_empty() {
+        return Err(Erro::campo(campo, "Digite o nome do fornecedor."));
+    }
+    let loja = crate::config::cnpj_configurado(conn)?;
+    let mut consulta = conn.prepare_cached(
+        "SELECT id, nome, ativo, documento FROM pessoa
+          WHERE (fornecedor = 1 OR documento = ?1) AND (?2 = '' OR id = ?2)",
+    )?;
+    let mut linhas = consulta.query(params![loja, escolhido])?;
+    let mut encontrado = None;
+    while let Some(l) = linhas.next()? {
+        if chave_do_nome(&l.get::<_, String>(1)?) != chave {
+            continue;
+        }
+        if encontrado.is_some() {
+            return Err(Erro::campo(campo, "Escolha na lista qual fornecedor tem esse nome."));
+        }
+        encontrado = Some((l.get::<_, String>(0)?, l.get::<_, bool>(2)?, l.get::<_, String>(3)?));
+    }
+    if let Some((id, ativo, documento)) = encontrado {
+        conferir_documento_fornecedor(conn, &documento, campo)?;
+        if !ativo {
+            return Err(Erro::campo(campo, "Este fornecedor está inativo. Confira o cadastro."));
+        }
+        return Ok(id);
+    }
+    if !escolhido.is_empty() {
+        return Err(Erro::campo(campo, "O cadastro mudou. Escolha o fornecedor de novo."));
+    }
+    if chave_do_nome(&crate::config::nome_loja(conn)?) == chave {
+        return Err(Erro::campo(campo, "A própria loja não pode ser fornecedora."));
+    }
+    let mut ficha = ficha_nova(conn, "fornecedor")?;
+    ficha.nome = nome.to_string();
+    salvar_com_mudanca(conn, dispositivo, usuario, &ficha).map(|(id, _)| id).map_err(|e| match e {
+        Erro::Validacao { mensagem, .. } => Erro::campo(campo, mensagem),
+        outro => outro,
+    })
+}
+
+/// As condições (" AND ...") que acham em `pessoa p` cada palavra do texto, com os valores postos no fim de `valores`.
+/// Sem texto, nenhuma.
+pub(crate) fn condicoes_da_busca(texto_busca: &str, valores: &mut Vec<Value>) -> String {
+    let mut sql = String::new();
+    for t in texto::normalizar(texto_busca).split(' ').filter(|t| !t.is_empty()).take(10) {
+        // Código, CPF/CNPJ ou telefone com pontuação: compara só os números e letras
+        let limpo = documento::limpar(t).to_lowercase();
+        let sem_sinais = limpo.len() >= 4 && limpo.chars().any(|c| c.is_ascii_digit());
+        valores.push(Value::Text(format!("%{}%", if sem_sinais { limpo } else { t.to_lowercase() })));
+        let n = valores.len();
+        if sem_sinais {
+            // O texto antigo do veículo conserva os sinais do modelo. Retirá-los
+            // na comparação mantém a busca das fichas que já estão gravadas.
+            sql.push_str(&format!(
+                " AND (lower(p.busca) LIKE ?{n} OR
+                  lower(replace(replace(replace(p.busca, '-', ''), '.', ''), '/', '')) LIKE ?{n})"
+            ));
+        } else {
+            sql.push_str(&format!(" AND lower(p.busca) LIKE ?{n}"));
+        }
+    }
+    sql
+}
+
 /// Busca por nome, fantasia, código, CPF/CNPJ, telefone, cidade ou placa.
 /// `papel`: "cliente", "fornecedor" ou "" (todos).
 pub fn buscar(
@@ -718,49 +829,44 @@ pub fn buscar(
     inativos: bool,
     limite: i64,
 ) -> Resultado<Vec<PessoaResumo>> {
-    let limite = limite.clamp(1, 1000);
-    let normalizado = texto::normalizar(texto_busca);
-    let tokens: Vec<String> = normalizado
-        .split(' ')
-        .filter(|t| !t.is_empty())
-        .take(10)
-        .map(|t| {
-            // CPF/CNPJ/telefone com pontuação: compara só os números e letras
-            let limpo = documento::limpar(t).to_lowercase();
-            if limpo.len() >= 4 && limpo.chars().any(|c| c.is_ascii_digit()) {
-                limpo
-            } else {
-                t.to_string()
-            }
-        })
-        .collect();
+    consultar_pessoas(conn, texto_busca, papel, inativos, Some(limite))
+}
+
+// A lista do cadastro mostra todas. As sugestões de outros campos continuam limitadas.
+fn consultar_pessoas(
+    conn: &Connection,
+    texto_busca: &str,
+    papel: &str,
+    inativos: bool,
+    limite: Option<i64>,
+) -> Resultado<Vec<PessoaResumo>> {
     let mut sql = String::from(
         "SELECT p.id, p.codigo, p.nome, p.fantasia, p.documento, CASE WHEN p.celular <> '' THEN p.celular ELSE p.telefone END,
                 CASE WHEN p.municipio <> '' THEN p.municipio || CASE WHEN p.uf <> '' THEN ' · ' || p.uf ELSE '' END ELSE '' END,
-                p.cliente, p.fornecedor, p.ativo,
+                p.cliente, p.fornecedor AND p.documento IS NOT ?1, p.ativo,
                 (SELECT group_concat(placa, ' · ') FROM pessoa_veiculo v WHERE v.pessoa_id = p.id AND placa <> ''),
                 p.codigo_validado = 0 AND p.codigo <> ''
            FROM pessoa p WHERE 1 = 1",
     );
-    let mut valores: Vec<Value> = Vec::new();
+    let mut valores = vec![Value::from(crate::config::cnpj_configurado(conn)?)];
     match papel {
         "cliente" => sql.push_str(" AND p.cliente = 1"),
-        "fornecedor" => sql.push_str(" AND p.fornecedor = 1"),
+        "fornecedor" => sql.push_str(" AND p.fornecedor = 1 AND p.documento IS NOT ?1"),
         _ => {}
     }
     if !inativos {
         sql.push_str(" AND p.ativo = 1");
     }
-    for t in &tokens {
-        valores.push(Value::Text(format!("%{}%", t.to_lowercase())));
-        sql.push_str(&format!(" AND lower(p.busca) LIKE ?{}", valores.len()));
-    }
-    if tokens.is_empty() {
+    let condicoes = condicoes_da_busca(texto_busca, &mut valores);
+    sql.push_str(&condicoes);
+    if condicoes.is_empty() {
         sql.push_str(" ORDER BY p.atualizado_em DESC");
     } else {
         sql.push_str(" ORDER BY p.ativo DESC, p.nome COLLATE NOCASE");
     }
-    sql.push_str(&format!(" LIMIT {limite}"));
+    if let Some(n) = limite {
+        sql.push_str(&format!(" LIMIT {}", n.clamp(1, 1000)));
+    }
     let mut consulta = conn.prepare(&sql)?;
     let linhas = consulta.query_map(params_from_iter(valores), |l| {
         let placas: Option<String> = l.get(10)?;
@@ -792,7 +898,14 @@ pub fn buscar(
 pub fn total(conn: &Connection, papel: &str) -> Resultado<i64> {
     let sql = match papel {
         "cliente" => "SELECT COUNT(*) FROM pessoa WHERE cliente = 1 AND ativo = 1",
-        "fornecedor" => "SELECT COUNT(*) FROM pessoa WHERE fornecedor = 1 AND ativo = 1",
+        "fornecedor" => {
+            let loja = crate::config::cnpj_configurado(conn)?;
+            return Ok(conn.query_row(
+                "SELECT COUNT(*) FROM pessoa WHERE fornecedor = 1 AND ativo = 1 AND documento IS NOT ?1",
+                [loja],
+                |l| l.get(0),
+            )?);
+        }
         _ => "SELECT COUNT(*) FROM pessoa WHERE ativo = 1",
     };
     Ok(conn.query_row(sql, [], |l| l.get(0))?)
@@ -815,6 +928,108 @@ pub struct Emitente {
     pub municipio: String,
     pub municipio_ibge: String,
     pub uf: String,
+}
+
+pub(crate) type EscolhasFornecedor = std::collections::BTreeMap<String, String>;
+
+#[derive(Debug, Serialize)]
+pub struct FornecedorConferir {
+    documento: String,
+    pub(crate) nome: String,
+    fichas: Vec<FichaFornecedorNota>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FichaFornecedorNota {
+    id: String,
+    nome: String,
+    codigo: String,
+    municipio: String,
+    ativo: bool,
+    caixa: String,
+    criado_em: String,
+}
+
+pub(crate) fn conferir_fornecedor(
+    conn: &Connection,
+    doc: &str,
+    nome: &str,
+    escolha: Option<&String>,
+) -> Resultado<Option<FornecedorConferir>> {
+    conferir_documento_fornecedor(conn, doc, "fornecedorEscolhido")?;
+    let mut stmt = conn.prepare_cached(
+        "SELECT id,nome,codigo,municipio,ativo,criado_em FROM pessoa
+          WHERE documento=?1 AND documento<>'' ORDER BY nome,codigo,id",
+    )?;
+    let mut fichas = stmt
+        .query_map([doc], |r| {
+            Ok(FichaFornecedorNota {
+                id: r.get(0)?,
+                nome: r.get(1)?,
+                codigo: r.get(2)?,
+                municipio: r.get(3)?,
+                ativo: r.get(4)?,
+                caixa: String::new(),
+                criado_em: r.get(5)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let resolvido = match escolha {
+        Some(id) => fichas.iter().any(|f| f.ativo && &f.id == id),
+        None => fichas.is_empty() || (fichas.len() == 1 && fichas[0].ativo),
+    };
+    if resolvido {
+        return Ok(None);
+    }
+    // pessoa.dispositivo acompanha a edição. Só a criação identifica a origem.
+    let mut origem = conn.prepare_cached(
+        "SELECT dispositivo FROM auditoria WHERE entidade='pessoa' AND entidade_id=?1 AND acao='pessoa.criar'
+          ORDER BY quando,id LIMIT 1",
+    )?;
+    for ficha in &mut fichas {
+        if let Some(dispositivo) = origem.query_row([&ficha.id], |l| l.get::<_, String>(0)).optional()? {
+            ficha.caixa = crate::caminhos::nome_do_caixa(conn, &dispositivo)?;
+        }
+    }
+    Ok(Some(FornecedorConferir { documento: doc.to_string(), nome: nome.to_string(), fichas }))
+}
+
+pub(crate) fn falta_escolher_fornecedor() -> Erro {
+    Erro::campo("fornecedorEscolhido", "Confira o fornecedor e escolha uma ficha ativa para a nota.")
+}
+
+/// A escolha feita na conferência mantém a ficha e o que foi escrito nela.
+pub(crate) fn completar_fornecedor(
+    conn: &Connection,
+    dispositivo: &str,
+    usuario_id: &str,
+    mut f: PessoaFicha,
+    e: &Emitente,
+) -> Resultado<()> {
+    f.documento = e.documento.clone();
+    if f.indicador_ie != 2 && f.ie.is_empty() {
+        f.ie = e.ie.clone();
+    }
+    for (campo, dado) in [
+        (&mut f.fantasia, &e.fantasia),
+        (&mut f.telefone, &e.telefone),
+        (&mut f.email, &e.email),
+        (&mut f.cep, &e.cep),
+        (&mut f.logradouro, &e.logradouro),
+        (&mut f.numero, &e.numero),
+        (&mut f.complemento, &e.complemento),
+        (&mut f.bairro, &e.bairro),
+        (&mut f.municipio, &e.municipio),
+        (&mut f.municipio_ibge, &e.municipio_ibge),
+        (&mut f.uf, &e.uf),
+    ] {
+        if campo.trim().is_empty() {
+            campo.clone_from(dado);
+        }
+    }
+    salvar_com_mudanca(conn, dispositivo, usuario_id, &f)?;
+    Ok(())
 }
 
 /// Acha o fornecedor pelo CNPJ/CPF ou cadastra com os dados da nota.
@@ -874,10 +1089,37 @@ pub fn garantir_pela_nota(
     cliente: bool,
     origem: &str,
 ) -> Resultado<(String, bool)> {
+    garantir_ficha_da_nota(conn, dispositivo, usuario_id, e, cliente, origem, None)
+}
+
+pub(crate) fn garantir_ficha_da_nota(
+    conn: &Connection,
+    dispositivo: &str,
+    usuario_id: &str,
+    e: &Emitente,
+    cliente: bool,
+    origem: &str,
+    escolha: Option<&String>,
+) -> Resultado<(String, bool)> {
     let doc = documento::limpar(&e.documento);
+    if !cliente && conferir_fornecedor(conn, &doc, &e.nome, escolha)?.is_some() {
+        return Err(falta_escolher_fornecedor());
+    }
     if !doc.is_empty() {
-        let achou: Option<(String, bool, bool)> =
-            conn.query_row(SQL_PESSOA_PELO_DOCUMENTO, [&doc], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?))).optional()?;
+        let linha = |l: &rusqlite::Row<'_>| Ok((l.get(0)?, l.get(1)?, l.get(2)?));
+        let achou: Option<(String, bool, bool)> = if let Some(id) = escolha {
+            Some(
+                conn.query_row(
+                    "SELECT id,cliente,fornecedor FROM pessoa WHERE documento=?1 AND id=?2 AND ativo=1",
+                    params![doc, id],
+                    linha,
+                )
+                .optional()?
+                .ok_or_else(falta_escolher_fornecedor)?,
+            )
+        } else {
+            conn.query_row(SQL_PESSOA_PELO_DOCUMENTO, [&doc], linha).optional()?
+        };
         if let Some((id, eh_cliente, eh_fornecedor)) = achou {
             if cliente && !eh_cliente {
                 conn.execute("UPDATE pessoa SET cliente = 1 WHERE id = ?1", [&id])?;
@@ -1029,7 +1271,11 @@ mod comandos {
 
     fn pessoas_buscar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
         let d: BuscaPessoas = ler(dados)?;
-        let itens = pessoas::buscar(p.conn, &d.texto, &d.papel, d.inativos, d.limite.unwrap_or(200))?;
+        let itens = if d.completa {
+            super::consultar_pessoas(p.conn, &d.texto, &d.papel, d.inativos, None)?
+        } else {
+            pessoas::buscar(p.conn, &d.texto, &d.papel, d.inativos, d.limite.unwrap_or(200))?
+        };
         let total = pessoas::total(p.conn, &d.papel)?;
         Ok(json!({ "itens": itens, "total": total }))
     }
@@ -1040,8 +1286,13 @@ mod comandos {
     }
 
     fn pessoa_abrir(p: &mut Pedido, dados: Value) -> Resultado<Value> {
+        let completo = dados["historicoCompleto"] == true;
         let d: Id = ler(dados)?;
-        Ok(json!(pessoas::ficha(p.conn, &d.id)?))
+        let mut resposta = json!(pessoas::ficha(p.conn, &d.id)?);
+        if completo {
+            resposta["historico"] = Value::Array(super::historico_da_ficha(p.conn, &d.id)?);
+        }
+        Ok(resposta)
     }
 
     fn pessoa_salvar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
@@ -1068,6 +1319,7 @@ mod comandos {
         texto: String,
         papel: String,
         inativos: bool,
+        completa: bool,
         limite: Option<i64>,
     }
 
@@ -1088,6 +1340,60 @@ mod testes {
         let b = Banco::em_memoria().unwrap();
         let u = usuarios::criar(&b.conn, &b.dispositivo, "Maria", "1234", true).unwrap();
         (b, u.id)
+    }
+
+    #[test]
+    fn historico_da_ficha_separa_pessoas_e_so_traz_operacoes_concluidas() {
+        let (b, _, id, outra) = loja_com_ficha_mista();
+        b.conn.execute(
+            "INSERT INTO venda (id, tipo, numero, dispositivo, caixa_nome, situacao, cliente_id, subtotal, total, criado_em)
+             VALUES ('v', 'venda', 7, 'd', 'C', 'concluida', ?1, 120, 120, '2026-12-12'),
+                    ('o', 'orcamento', 8, 'd', 'C', 'aberto', ?1, 120, 120, '2026-12-13')",
+            [&id],
+        ).unwrap();
+        b.conn
+            .execute(
+                "INSERT INTO compra (id, fornecedor_id, numero, total, situacao, criado_em, dispositivo)
+             VALUES ('c', ?1, '9431', 500, 'lancada', '2026-12-13', 'd'),
+                    ('r', ?1, '9432', 500, 'rascunho', '2026-12-14', 'd')",
+                [&id],
+            )
+            .unwrap();
+        let h = historico_da_ficha(&b.conn, &id).unwrap();
+        let mov: Vec<_> = h.iter().filter(|e| e.get("compraId").is_some() || e.get("vendaId").is_some()).collect();
+        assert_eq!(mov.len(), 2);
+        assert_eq!(mov[0]["compraId"], "c");
+        assert_eq!(mov[1]["vendaId"], "v");
+        assert_eq!(mov[1]["descricao"], "Venda 7 · R$ 1,20");
+        let h = historico_da_ficha(&b.conn, &outra).unwrap();
+        assert!(h.iter().all(|e| e.get("compraId").is_none() && e.get("vendaId").is_none()));
+    }
+
+    #[test]
+    fn lista_completa_de_clientes_mantem_as_sugestoes_limitadas() {
+        let (b, u) = base();
+        let mut f = ficha_nova(&b.conn, "cliente").unwrap();
+        for i in 0..201 {
+            f.nome = format!("Cliente de teste {i}");
+            salvar(&b.conn, &b.dispositivo, &u, &f).unwrap();
+        }
+        assert_eq!(buscar(&b.conn, "teste", "cliente", false, 10).unwrap().len(), 10);
+        assert_eq!(consultar_pessoas(&b.conn, "teste", "cliente", false, None).unwrap().len(), 201);
+        assert!(consultar_pessoas(&b.conn, "teste", "fornecedor", false, None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn pec07_modelo_com_pontuacao_na_busca_de_cliente() {
+        let (b, u) = base();
+        let mut f = ficha_nova(&b.conn, "cliente").unwrap();
+        f.nome = "Cliente de teste".into();
+        f.veiculos = vec![VeiculoFicha { placa: String::new(), descricao: "CG-160 Modelo.300".into() }];
+        let id = salvar(&b.conn, &b.dispositivo, &u, &f).unwrap();
+        for termo in ["CG-160", "cg160", "cliente CG-160", "Modelo.300", "modelo300"] {
+            let pessoas = buscar(&b.conn, termo, "cliente", false, 10).unwrap();
+            assert!(pessoas.iter().any(|p| p.id == id), "busca {termo}");
+        }
+        assert!(buscar(&b.conn, "outro cg160", "cliente", false, 10).unwrap().is_empty());
     }
 
     #[test]
@@ -1120,6 +1426,13 @@ mod testes {
         outra.documento = "52998224725".into();
         let e = salvar(&b.conn, &b.dispositivo, &u, &outra).unwrap_err();
         assert_eq!(e.nome_do_campo(), Some("documento"));
+        assert_eq!(e.to_string(), "Este documento já está cadastrado em “José da Silva”.");
+        // código repetido
+        let mut outra = ficha_nova(&b.conn, "cliente").unwrap();
+        outra.nome = "Outro".into();
+        outra.codigo = lida.codigo.clone();
+        let e = salvar(&b.conn, &b.dispositivo, &u, &outra).unwrap_err();
+        assert_eq!(e.to_string(), format!("O código {} já é de “José da Silva”.", lida.codigo));
 
         // alterar registra no histórico
         let mut f2 = lida.clone();
@@ -1208,6 +1521,115 @@ mod testes {
         let nota = Emitente { documento: "12ABC34501DE35".into(), nome: "Outro nome".into(), ..Default::default() };
         let (id2, criado) = garantir_fornecedor(&b.conn, &b.dispositivo, &u, &nota).unwrap();
         assert_eq!((id2.as_str(), criado), (id.as_str(), false), "a nota acha o mesmo cadastro");
+    }
+
+    #[test]
+    fn mor09_preserva_0800_na_ficha_e_no_fornecedor_da_nota() {
+        let (b, u) = base();
+        let telefone = "0800 000 0000";
+        let mut f = ficha_nova(&b.conn, "cliente").unwrap();
+        f.nome = "Cliente de teste".into();
+        f.telefone = telefone.into();
+        let cliente = salvar(&b.conn, &b.dispositivo, &u, &f).unwrap();
+        assert_eq!(ficha(&b.conn, &cliente).unwrap().telefone, telefone);
+        let e = Emitente { nome: "Fornecedor de teste".into(), telefone: telefone.into(), ..Default::default() };
+        let (id, _) = garantir_pela_nota(&b.conn, &b.dispositivo, &u, &e, false, "Teste").unwrap();
+        assert_eq!(ficha(&b.conn, &id).unwrap().telefone, telefone);
+    }
+
+    fn loja_com_ficha_mista() -> (Banco, String, String, String) {
+        let (b, u) = base();
+        let mut f = ficha_nova(&b.conn, "fornecedor").unwrap();
+        f.nome = "Empresa A de teste".into();
+        f.cliente = true;
+        f.documento = "12.abc.345/01de-35".into();
+        let mista = salvar(&b.conn, &b.dispositivo, &u, &f).unwrap();
+        f.nome = "Empresa B de teste".into();
+        f.cliente = false;
+        f.documento = String::new();
+        let outra = salvar(&b.conn, &b.dispositivo, &u, &f).unwrap();
+        crate::config::gravar(&b.conn, "loja_cnpj", "12.abc.345/01de-35").unwrap();
+        (b, u, mista, outra)
+    }
+
+    #[test]
+    fn r13_busca_filtra_a_loja_antes_do_limite_sem_perder_o_cliente() {
+        let (b, _, mista, outra) = loja_com_ficha_mista();
+        let c = &b.conn;
+        for inativos in [false, true] {
+            let lista = buscar(c, "empresa", "fornecedor", inativos, 1).unwrap();
+            assert_eq!(lista.len(), 1);
+            assert_eq!(lista[0].id, outra);
+            assert!(buscar(c, "12abc345", "fornecedor", inativos, 10).unwrap().is_empty());
+        }
+        for papel in ["", "cliente"] {
+            let lista = buscar(c, "12abc345", papel, false, 10).unwrap();
+            assert_eq!(lista.len(), 1);
+            assert!(lista[0].cliente && !lista[0].fornecedor);
+            assert_eq!(lista[0].id, mista);
+        }
+        assert_eq!(total(c, "cliente").unwrap(), 1);
+        assert_eq!(total(c, "").unwrap(), 2);
+    }
+
+    #[test]
+    fn r13_total_de_fornecedores_acompanha_o_documento_sem_regravar_ficha() {
+        let (b, u, id, _) = loja_com_ficha_mista();
+        let c = &b.conn;
+        assert_eq!(total(c, "fornecedor").unwrap(), 1);
+        let mut f = ficha(c, &id).unwrap();
+        assert!(f.ativo && f.cliente && f.fornecedor);
+        f.nome = "Cliente de teste".into();
+        salvar(c, &b.dispositivo, &u, &f).unwrap();
+        crate::config::gravar(c, "loja_cnpj", "11.222.333/0001-81").unwrap();
+        assert_eq!(total(c, "fornecedor").unwrap(), 2);
+        assert_eq!(buscar(c, "12abc345", "fornecedor", false, 10).unwrap()[0].id, id);
+        assert!(ficha(c, &id).unwrap().cliente);
+    }
+
+    #[test]
+    fn r13_nota_nao_promove_a_loja_a_fornecedor_nem_com_escolha() {
+        let (b, u, id, _) = loja_com_ficha_mista();
+        let e = Emitente { documento: "12ABC34501DE35".into(), nome: "Empresa de teste".into(), ..Default::default() };
+        for escolha in [None, Some(&id)] {
+            let erro = garantir_ficha_da_nota(&b.conn, &b.dispositivo, &u, &e, false, "Teste", escolha).unwrap_err();
+            assert!(erro.to_string().contains("loja"));
+        }
+        assert_eq!(garantir_pela_nota(&b.conn, &b.dispositivo, &u, &e, true, "Teste").unwrap(), (id, false));
+    }
+
+    #[test]
+    fn r13_cadastro_nao_cria_fornecedor_com_documento_da_loja() {
+        let (b, u) = base();
+        crate::config::gravar(&b.conn, "loja_cnpj", "12ABC34501DE35").unwrap();
+        let mut f = ficha_nova(&b.conn, "fornecedor").unwrap();
+        f.nome = "Empresa de teste".into();
+        f.documento = "12.abc.345/01de-35".into();
+        assert_eq!(salvar(&b.conn, &b.dispositivo, &u, &f).unwrap_err().nome_do_campo(), Some("documento"));
+        f.cliente = true;
+        f.fornecedor = false;
+        f.id = salvar(&b.conn, &b.dispositivo, &u, &f).unwrap();
+        f.fornecedor = true;
+        assert!(salvar(&b.conn, &b.dispositivo, &u, &f).is_err());
+        assert_eq!(total(&b.conn, "cliente").unwrap(), 1);
+        assert!(!ficha(&b.conn, &f.id).unwrap().fornecedor);
+    }
+
+    #[test]
+    fn r13_pagar_reconfere_o_fornecedor_antes_de_criar_conta_manual() {
+        let (b, u, mista, outra) = loja_com_ficha_mista();
+        let mut e = crate::pagar::LancamentoEntrada {
+            fornecedor_id: outra,
+            parcelas: 1,
+            valor: "1,00".into(),
+            ..Default::default()
+        };
+        let id = crate::pagar::lancar(&b.conn, &b.dispositivo, &u, &e).unwrap();
+        e.fornecedor_id = mista;
+        let erro = crate::pagar::lancar(&b.conn, &b.dispositivo, &u, &e).unwrap_err();
+        assert_eq!(erro.nome_do_campo(), Some("fornecedorId"));
+        assert_eq!(b.conn.query_row("SELECT id FROM conta_pagar", [], |l| l.get::<_, String>(0)).unwrap(), id[0]);
+        assert_eq!(b.conn.query_row("SELECT COUNT(*) FROM conta_pagar", [], |l| l.get::<_, i64>(0)).unwrap(), 1);
     }
 
     #[test]

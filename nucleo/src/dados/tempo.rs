@@ -5,6 +5,19 @@ use time::{Date, Month, OffsetDateTime};
 
 use crate::erro::{Erro, Resultado};
 
+/// Os registros antigos têm segundos inteiros. Novas definições de senha distinguem
+/// duas mudanças que ocorreram no mesmo segundo, mesmo em caixas diferentes.
+pub(crate) fn instante_da_senha() -> String {
+    instante_depois_de(i128::MIN)
+}
+
+/// Mesmo se o relógio voltou, a troca que viu a senha anterior sempre vem depois dela.
+pub(crate) fn instante_depois_de(anterior: i128) -> String {
+    let agora_utc = OffsetDateTime::now_utc();
+    let proximo = OffsetDateTime::from_unix_timestamp_nanos(anterior.saturating_add(1)).unwrap_or(agora_utc);
+    agora_utc.max(proximo).format(&Rfc3339).unwrap_or_else(|_| agora())
+}
+
 /// Data e hora atuais em UTC, no formato "2026-10-13T17:30:05Z".
 pub fn agora() -> String {
     OffsetDateTime::now_utc()

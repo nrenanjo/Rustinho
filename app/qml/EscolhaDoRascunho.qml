@@ -17,6 +17,20 @@ Painel {
     property var aoEscolher: null
     property var aoDesistir: null
     property bool _escolheu: false
+    readonly property bool incluiCustos: conflitos.some(c => c.custoDaFicha)
+    function acessoAtual() {
+        if (!incluiCustos || ServicosDaTela.podeGerente("custos_ficha", false, true))
+            return true
+        conflitos = []
+        aoEscolher = null
+        close()
+        return false
+    }
+    ConferirConsulta {
+        running: escolha.visible && escolha.incluiCustos
+        proteger: [escolha]
+        onConferir: escolha.acessoAtual()
+    }
     readonly property bool completo: {
         for (const c of conflitos)
             if (escolhas[c.chave] === undefined)
@@ -31,6 +45,11 @@ Painel {
     width: Math.min(Tema.medida.janelinhaLista, Tema.largura - 24)
 
     function mostrar(lista, aoEscolherFn, aoDesistirFn) {
+        if (lista.some(c => c.custoDaFicha) && !ServicosDaTela.podeGerente("custos_ficha", false, true)) {
+            if (aoDesistirFn)
+                aoDesistirFn()
+            return
+        }
         conflitos = lista
         escolhas = ({})
         aoEscolher = aoEscolherFn
@@ -44,6 +63,9 @@ Painel {
         escolhas = e
     }
     onClosed: {
+        // A resposta pode ter aberto outra conferência com os valores atualizados.
+        if (escolha.visible)
+            return
         const fn = _escolheu ? null : aoDesistir
         aoEscolher = null
         aoDesistir = null
@@ -86,7 +108,7 @@ Painel {
                             Text {
                                 text: faixaCampo.modelData.agora
                                 textFormat: Text.PlainText
-                                color: Tema.tinta
+                                color: Tema.tintaNo(palette.window)
                                 font.family: Tema.texto
                                 font.pixelSize: 15
                                 wrapMode: Text.Wrap
@@ -108,7 +130,7 @@ Painel {
                             Text {
                                 text: faixaCampo.modelData.anotado
                                 textFormat: Text.PlainText
-                                color: Tema.tinta
+                                color: Tema.tintaNo(palette.window)
                                 font.family: Tema.texto
                                 font.pixelSize: 15
                                 wrapMode: Text.Wrap
@@ -132,6 +154,8 @@ Painel {
             enabled: escolha.completo
             Layout.alignment: Qt.AlignRight
             onClicked: {
+                if (!escolha.acessoAtual())
+                    return
                 const fn = escolha.aoEscolher
                 const e = escolha.escolhas
                 escolha._escolheu = true

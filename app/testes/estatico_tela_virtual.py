@@ -85,9 +85,11 @@ for nome in sorted(os.listdir(AQUI)):
         for n, linha in enumerate(texto.splitlines(), 1):
             if proibido.search(linha):
                 falhas.append(f"{nome}:{n}: use o tela_virtual")
-        # Sem a própria pasta no sys.path, `python3 -I` não acha o auxiliar.
-        if re.search(r"^import tela_virtual\b", texto, re.M) and not re.search(
-                r"^sys\.path\.(insert|append)\(.*__file__|^sys\.path\.(insert|append)\(.*\bAQUI\b", texto, re.M):
+        # Sem a própria pasta no sys.path antes dele, `python3 -I` não acha o auxiliar.
+        usa = re.search(r"^import tela_virtual\b", texto, re.M)
+        if usa and not re.search(
+                r"^sys\.path\.(insert|append)\(.*(__file__|\bAQUI\b)"
+                r"|^sys\.path\[:0\] = \[str\((AQUI|Path\(__file__\)\.resolve\(\)\.parent)\)[,\]]", texto[:usa.start()], re.M):
             falhas.append(f"{nome}: ponha a pasta do roteiro no sys.path antes do import tela_virtual")
 
 # Os roteiros de shell e os YAML da CI.

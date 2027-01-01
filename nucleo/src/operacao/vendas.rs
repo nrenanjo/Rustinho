@@ -27,6 +27,8 @@ const MAX_ITENS: usize = 500;
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ItemEntrada {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub linha_os: String,
     /// Vazio = serviço (mão de obra), com a descrição e o preço digitados.
     pub produto_id: String,
     /// Serviço: o que foi feito (ex.: "Troca de pastilhas").
@@ -49,6 +51,16 @@ pub struct PagamentoEntrada {
     pub vale_id: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemConferido {
+    produto_id: String,
+    quantidade: String,
+    preco: String,
+    desconto: String,
+    total: String,
+}
+
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct VendaEntrada {
@@ -59,6 +71,14 @@ pub struct VendaEntrada {
     pub cliente_nome: String,
     /// Desconto no total: "5,00" ou "10%".
     pub desconto: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_conferido: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub desconto_conferido: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub itens_conferidos: Option<Vec<ItemConferido>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vencimentos_conferidos: Option<Vec<String>>,
     pub pagamentos: Vec<PagamentoEntrada>,
     pub observacoes: String,
     /// Orçamento que está virando venda.
@@ -73,6 +93,10 @@ pub struct VendaEntrada {
     pub cheques: cheques::ChequesEntrada,
     /// Encomenda que está sendo entregue (e paga) nesta venda.
     pub encomenda_id: String,
+    /// Sem produto no cadastro, a pessoa escolhe a linha ou -1 para só vender.
+    pub linha_encomenda: Option<i64>,
+    pub pedido_primeiro: String,
+    pub entrega_confirmada: String,
     /// Ordem de serviço que está sendo entregue (e paga) nesta venda.
     pub os_id: String,
 }
@@ -93,6 +117,7 @@ pub struct ItemCalculado {
     pub preco: String,
     pub preco_tabela: String,
     pub desconto: String,
+    pub desconto_rateado: bool,
     pub total: String,
     pub estoque: String,
     /// Vende mais do que o sistema diz que tem.
@@ -138,6 +163,10 @@ pub struct ItemCalculado {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Calculo {
+    pub exige_gerente: bool,
+    /// A ficha e o orçamento registram a mesma tabela consultada na precificação.
+    #[serde(skip)]
+    tabela_aplicada: i64,
     pub itens: Vec<ItemCalculado>,
     pub quantidade_itens: String,
     pub subtotal: String,
@@ -152,6 +181,15 @@ pub struct Calculo {
     /// Itens marcados para encomendar.
     pub encomendas: i64,
     pub erro_encomenda: String,
+    pub escolha_entrega: String,
+    pub escolher_pedido: bool,
+    pub confirmar_entrega: String,
+    pub outros_pedidos: Vec<serde_json::Value>,
+    pub aviso_entrega: String,
+    #[serde(skip)]
+    entrega_encomenda: i64,
+    #[serde(skip)]
+    entrega_os: EntregaOs,
     pub crediario: Crediario,
     pub cheques: ChequesCalculo,
     #[serde(skip)]
@@ -170,8 +208,12 @@ pub struct Calculo {
 #[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Crediario {
+    #[serde(skip)]
+    acima_do_limite: bool,
     pub valor: String,
     pub parcelas: Vec<crediario::ParcelaPrevia>,
+    pub disponivel: Option<String>,
+    pub excesso: String,
     pub avisos: Vec<String>,
     pub erro: String,
     pub campo: String,
@@ -199,29 +241,19 @@ fn calcular_crediario(conn: &Connection, e: &VendaEntrada) -> Resultado<Crediari
         }
         Err(outro) => return Err(outro),
     }
-    c.avisos = crediario::avisos_venda(conn, &e.cliente_id, valor)?;
+    // O selo usa a mesma leitura do aviso, inclusive quando outro caixa está recebendo.
+    let situacao;
+    (c.avisos, c.acima_do_limite, situacao) = crediario::conferir_venda(conn, &e.cliente_id, valor)?;
+    c.disponivel = Some(situacao.disponivel);
+    if let Some(limite) = situacao.v_limite.filter(|_| c.acima_do_limite) {
+        c.excesso = numeros::escrever_dinheiro(situacao.v_em_aberto + valor - limite);
+    }
     Ok(c)
 }
 
-/// "10%" → percentual sobre `base`; "5,00" → reais. Devolve centavos.
-fn ler_desconto(texto: &str, base: i64) -> Result<i64, String> {
-    let t = texto.trim();
-    if t.is_empty() {
-        return Ok(0);
-    }
-    if let Some(p) = t.strip_suffix('%') {
-        let pct = numeros::ler_percentual(p)?.unwrap_or(0);
-        if !(0..=10_000).contains(&pct) {
-            return Err("Use um desconto entre 0 e 100%.".into());
-        }
-        return Ok(numeros::saturar((base as i128 * pct as i128 + 5_000) / 10_000));
-    }
-    let v = numeros::ler_dinheiro(t)?.unwrap_or(0);
-    if v < 0 {
-        return Err("O desconto não pode ser negativo.".into());
-    }
-    Ok(v)
-}
+use crate::numeros::ler_desconto;
+
+use super::rateio::ratear_desconto;
 
 /// Limites de uma venda de balcão (bem acima de qualquer venda real; evitam
 /// contas que passariam do tamanho dos números).
@@ -341,24 +373,21 @@ fn item_sem_peca(conn: &Connection, it: &ItemEntrada) -> Resultado<ItemCalculado
     })
 }
 
-/// R4: com a parte dele no desconto da venda (`desconto_venda`, repartido pela proporção do total do item em `soma`,
-/// a soma dos totais dos itens), o item passa do desconto máximo da peça? A conta é exata (em i128, sem arredondar):
-/// dado = cheio − (total − parte), e passa quando dado × 10000 > cheio × máximo.
-fn passa_do_maximo(i: &ItemCalculado, desconto_venda: i64, soma: i64) -> bool {
-    excede_com_a_venda(i, desconto_venda, soma)
+/// R4: conferir os centavos que de fato couberam à linha, inclusive a sobra.
+fn passa_do_maximo(i: &ItemCalculado, parte: i64, desconto_venda: i64, soma: i64) -> bool {
+    excede_com_a_venda(i, parte)
         // R18: com a parte do desconto da venda, o item ainda não fica abaixo do valor líquido do orçamento.
-        && !i.v_orcamento.is_some_and(|o| o.cobre_com_a_venda(i.v_total, i.v_quantidade, desconto_venda, soma))
+        && !i.v_orcamento.is_some_and(|o| o.cobre_com_a_venda(i.v_total, i.v_quantidade, parte, desconto_venda, soma))
 }
 
 /// R4: a conta de [`passa_do_maximo`] sem a garantia do orçamento.
-fn excede_com_a_venda(i: &ItemCalculado, desconto_venda: i64, soma: i64) -> bool {
+fn excede_com_a_venda(i: &ItemCalculado, parte: i64) -> bool {
     let Some(max) = i.v_desconto_maximo else { return false };
-    if desconto_venda <= 0 || soma <= 0 || i.v_cheio <= 0 {
+    if parte <= 0 || i.v_cheio <= 0 {
         return false;
     }
-    let dado_vezes_soma =
-        (i.v_cheio as i128 - i.v_total as i128) * soma as i128 + desconto_venda as i128 * i.v_total as i128;
-    dado_vezes_soma * 10_000 > i.v_cheio as i128 * max as i128 * soma as i128
+    let dado = i128::from(i.v_cheio) - i128::from(i.v_total) + i128::from(parte);
+    dado * 10_000 > i128::from(i.v_cheio) * i128::from(max)
 }
 
 /// R18 (DP-17, decisão do proprietário de 25/11/2026, regra 18: o orçamento vencido vira venda pelos preços originais
@@ -368,10 +397,14 @@ fn excede_com_a_venda(i: &ItemCalculado, desconto_venda: i64, soma: i64) -> bool
 /// i128); se passarem do limite do i128, a peça fica sem a garantia do orçamento (vale a regra de sempre).
 #[derive(Debug, Clone, Copy)]
 pub struct NoOrcamento {
+    preco: i64,
+    desconto_linha: i64,
     /// Total do item no orçamento, depois do desconto do item.
     item: i64,
     quantidade: i64,
-    /// A parte que fica depois do desconto da venda inteira do orçamento: `fica_num / fica_den`.
+    /// O orçamento garante o preço líquido de cada linha na ordem original.
+    liquido_orcado: Option<i64>,
+    /// A ordem de serviço admite entregas parciais com desconto proporcional.
     fica_num: i64,
     fica_den: i64,
     /// Decisão 7 do proprietário (25/11/2026): a quantidade orçada da peça (somadas as linhas dela). A garantia vale
@@ -382,9 +415,44 @@ pub struct NoOrcamento {
 /// O orçamento de onde a venda sai: o cliente dele e as peças (R18 e decisão 7).
 #[derive(Debug, Default)]
 struct DoOrcamento {
+    linhas: std::collections::HashMap<String, (String, NoOrcamento)>,
+    por_posicao: std::collections::HashMap<usize, (String, NoOrcamento)>,
     cliente_id: String,
     cliente: String,
     pecas: std::collections::HashMap<String, NoOrcamento>,
+    precos_da_ordem: std::collections::HashMap<String, Vec<NoOrcamento>>,
+}
+
+impl DoOrcamento {
+    fn mesmo_cliente(&self, e: &VendaEntrada) -> bool {
+        if self.cliente_id.is_empty() && e.cliente_id.is_empty() {
+            texto::limpar(&self.cliente).to_lowercase() == texto::limpar(&e.cliente_nome).to_lowercase()
+        } else {
+            self.cliente_id == e.cliente_id
+        }
+    }
+
+    /// Cada linha da ordem só cobre as unidades negociadas naquele preço.
+    /// Gastar primeiro o preço mais alto que cabe preserva os menores para as demais linhas.
+    fn reservar_da_ordem(&mut self, chave: &str, i: &ItemCalculado, desconto: i64, soma: i64) -> bool {
+        let Some(linhas) = self.precos_da_ordem.get_mut(chave) else { return false };
+        let mut falta = i.v_quantidade;
+        for linha in linhas.iter_mut() {
+            if linha.orcada == 0
+                || !linha.cobre_o_item(i.v_total, i.v_quantidade)
+                || (desconto > 0 && !linha.cobre_com_a_venda(i.v_total, i.v_quantidade, 0, desconto, soma))
+            {
+                continue;
+            }
+            let usar = falta.min(linha.orcada);
+            falta -= usar;
+            linha.orcada -= usar;
+            if falta == 0 {
+                return true;
+            }
+        }
+        false
+    }
 }
 
 impl ItemCalculado {
@@ -409,9 +477,13 @@ impl NoOrcamento {
 
     /// O mesmo depois da parte do desconto da venda: `total × (soma − desconto_venda) / soma` contra o líquido final
     /// do orçamento (`item × fica_num / fica_den`), por unidade.
-    fn cobre_com_a_venda(&self, total: i64, quantidade: i64, desconto_venda: i64, soma: i64) -> bool {
+    fn cobre_com_a_venda(&self, total: i64, quantidade: i64, parte: i64, desconto_venda: i64, soma: i64) -> bool {
         if quantidade <= 0 || soma <= 0 || self.fica_den <= 0 {
             return false;
+        }
+        if let Some(liquido) = self.liquido_orcado {
+            return i128::from(total - parte) * i128::from(self.quantidade)
+                >= i128::from(liquido) * i128::from(quantidade);
         }
         let agora = (total as i128)
             .checked_mul((soma - desconto_venda) as i128)
@@ -427,51 +499,359 @@ impl NoOrcamento {
 
 /// R18: o valor líquido de cada peça no orçamento ainda aberto (a venda o fecha; vendido ou cancelado não serve de
 /// referência). Peça repetida no orçamento: vale a linha de maior valor por unidade (a mais exigente).
-fn liquidos_do_orcamento(conn: &Connection, orcamento_id: &str) -> Resultado<DoOrcamento> {
+fn liquidos_do_orcamento(conn: &Connection, orcamento_id: &str, os_id: &str) -> Resultado<DoOrcamento> {
     let mut o = DoOrcamento::default();
-    if orcamento_id.is_empty() {
+    let ordem = !os_id.is_empty();
+    if !ordem && orcamento_id.is_empty() {
         return Ok(o);
     }
-    let cabeca: Option<(i64, String, String)> = conn
-        .query_row(
-            "SELECT desconto, COALESCE(cliente_id, ''), cliente_nome FROM venda
-              WHERE id = ?1 AND tipo = 'orcamento' AND situacao = 'aberto'",
-            [orcamento_id],
-            |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?)),
-        )
-        .optional()?;
+    let origem = if ordem { os_id } else { orcamento_id };
+    let consulta = if ordem {
+        "SELECT desconto_restante,COALESCE(cliente_id,''),cliente_nome FROM ordem_saldo
+         WHERE id=?1 AND situacao IN ('orcamento','aprovada','pronta')"
+    } else {
+        "SELECT desconto, COALESCE(cliente_id, ''), cliente_nome FROM venda
+         WHERE id = ?1 AND tipo = 'orcamento' AND situacao = 'aberto'"
+    };
+    let cabeca: Option<(i64, String, String)> =
+        conn.query_row(consulta, [origem], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?))).optional()?;
     let Some((desconto_total, cliente_id, cliente)) = cabeca else { return Ok(o) };
     o.cliente_id = cliente_id;
     o.cliente = cliente;
     let mapa = &mut o.pecas;
-    let linhas: Vec<(String, i64, i64, i64)> = conn
-        .prepare("SELECT COALESCE(produto_id, ''), quantidade, preco, desconto FROM venda_item WHERE venda_id = ?1")?
-        .query_map([orcamento_id], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?)))?
+    let itens = if ordem {
+        "SELECT COALESCE(produto_id, ''), falta, preco, desconto_restante,descricao,id FROM ordem_item_saldo WHERE ordem_id=?1 AND falta>0"
+    } else {
+        "SELECT COALESCE(produto_id, ''), quantidade, preco, desconto,descricao,id FROM venda_item WHERE venda_id=?1 ORDER BY ordem,id"
+    };
+    let linhas: Vec<(String, i64, i64, i64, String, String)> = conn
+        .prepare(itens)?
+        .query_map([origem], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?, l.get(4)?, l.get(5)?)))?
         .collect::<Result<_, _>>()?;
-    let totais: Vec<i64> = linhas.iter().map(|(_, q, p, d)| multiplicar(*q, *p) - d).collect();
-    let soma: i64 = totais.iter().sum();
-    let desconto_itens: i64 = linhas.iter().map(|l| l.3).sum();
+    let totais: Vec<i64> = linhas.iter().map(|(_, q, p, d, ..)| multiplicar(*q, *p) - d).collect();
+    let soma = numeros::soma(totais.iter().copied())?;
+    // Na OS, o desconto dos itens já está fora do desconto geral.
+    let desconto_itens = if ordem { 0 } else { numeros::soma(linhas.iter().map(|l| l.3))? };
     let desconto_venda = (desconto_total - desconto_itens).clamp(0, soma.max(0));
-    for ((produto_id, quantidade, _, _), item) in linhas.into_iter().zip(totais) {
-        if produto_id.is_empty() || quantidade <= 0 {
+    let partes = ratear_desconto(desconto_venda, &totais);
+    for (posicao, (((produto_id, quantidade, preco, desconto_linha, descricao, linha_id), item), parte)) in
+        linhas.into_iter().zip(totais).zip(partes).enumerate()
+    {
+        if quantidade <= 0 {
             continue;
         }
+        let avulso = produto_id.is_empty();
         // R13: a peça do orçamento pela raiz (o carrinho também está pela raiz).
-        let produto_id = estoque::raiz(conn, &produto_id)?;
+        let produto_id = if produto_id.is_empty() {
+            format!("avulso:{}", texto::limpar(&descricao))
+        } else {
+            estoque::raiz(conn, &produto_id)?
+        };
         let orcada = mapa.get(&produto_id).map_or(0, |v| v.orcada) + quantidade;
-        let novo = NoOrcamento { item, quantidade, fica_num: soma - desconto_venda, fica_den: soma, orcada };
-        // Fica a linha de maior valor por unidade: a nova, se ela não fica abaixo da que já estava.
+        let novo = NoOrcamento {
+            preco,
+            desconto_linha,
+            item,
+            quantidade,
+            liquido_orcado: (!ordem).then_some(item - parte),
+            fica_num: soma - desconto_venda,
+            fica_den: soma,
+            orcada,
+        };
+        // O orçamento continua usando a linha mais exigente. Na ordem, a primeira
+        // conferência é pelo menor valor e a reserva a seguir distribui os preços.
+        if ordem {
+            o.linhas.insert(linha_id, (produto_id.clone(), novo));
+            o.precos_da_ordem.entry(produto_id.clone()).or_default().push(NoOrcamento { orcada: quantidade, ..novo });
+        } else {
+            o.por_posicao.insert(posicao, (produto_id.clone(), novo));
+            // Sem ficha, só a própria linha pode usar o desconto combinado.
+            if avulso {
+                continue;
+            }
+        }
         let fica = match mapa.get(&produto_id) {
-            Some(velho) if !velho.cobre_o_item(novo.item, novo.quantidade) => NoOrcamento { orcada, ..*velho },
+            Some(velho)
+                if !ordem
+                    && velho.cobre_o_item(novo.item, novo.quantidade)
+                    && novo.cobre_o_item(velho.item, velho.quantidade)
+                    && i128::from(velho.liquido_orcado.unwrap_or(0)) * i128::from(novo.quantidade)
+                        > i128::from(novo.liquido_orcado.unwrap_or(0)) * i128::from(velho.quantidade) =>
+            {
+                NoOrcamento { orcada, ..*velho }
+            }
+            Some(velho) if velho.cobre_o_item(novo.item, novo.quantidade) == ordem => NoOrcamento { orcada, ..*velho },
             _ => novo,
         };
         mapa.insert(produto_id, fica);
     }
+    for linhas in o.precos_da_ordem.values_mut() {
+        linhas.sort_by(|a, b| {
+            (i128::from(b.item) * i128::from(a.quantidade)).cmp(&(i128::from(a.item) * i128::from(b.quantidade)))
+        });
+    }
     Ok(o)
+}
+
+#[derive(Debug, Default)]
+struct EntregaOs {
+    linhas: Vec<serde_json::Value>,
+    por_item: Vec<i64>,
+    sob_encomenda: Vec<i64>,
+    combinado: i64,
+    desconto: i64,
+    parcial: bool,
+}
+
+/// Cada linha só pode consumir o saldo da peça ou da mão de obra correspondente.
+/// Quando a mesma peça tem dois preços, o preço combinado identifica a linha primeiro.
+fn conferir_entrega_os(
+    conn: &Connection,
+    e: &VendaEntrada,
+    itens: &[ItemCalculado],
+    reservada: &[i64],
+) -> Resultado<EntregaOs> {
+    if e.os_id.is_empty() {
+        return Ok(EntregaOs::default());
+    }
+    let combinado = conn
+        .query_row("SELECT desconto_restante FROM ordem_saldo WHERE id=?1", [&e.os_id], |l| l.get::<_, i64>(0))
+        .optional()?
+        .ok_or_else(|| Erro::NaoEncontrado("Ordem de serviço".into()))?;
+    let mut entrega = EntregaOs { combinado, ..Default::default() };
+    let mut disponivel: Vec<_> =
+        itens.iter().enumerate().map(|(n, i)| i.v_quantidade - reservada.get(n).copied().unwrap_or_default()).collect();
+    let iniciais = disponivel.clone();
+    let mut consulta = conn.prepare(
+        "SELECT id,COALESCE(produto_id,''),descricao,falta,preco,desconto_restante
+        FROM ordem_item_saldo WHERE ordem_id=?1 AND falta>0 ORDER BY ordem",
+    )?;
+    let mut linhas = consulta.query([&e.os_id])?;
+    let (mut total, mut levou) = (0i128, 0i128);
+    struct Pendente {
+        id: String,
+        raiz: String,
+        descricao: String,
+        falta: i64,
+        preco: i64,
+        desconto: i64,
+        q: i64,
+        abatido: i64,
+    }
+    let mut pendentes = Vec::new();
+    while let Some(l) = linhas.next()? {
+        let id: String = l.get(0)?;
+        let produto: String = l.get(1)?;
+        let descricao: String = l.get(2)?;
+        let falta: i64 = l.get(3)?;
+        let preco: i64 = l.get(4)?;
+        let desconto: i64 = l.get(5)?;
+        let raiz = if produto.is_empty() { produto } else { estoque::raiz(conn, &produto)? };
+        pendentes.push(Pendente {
+            id,
+            raiz,
+            descricao: texto::limpar(&descricao),
+            falta,
+            preco,
+            desconto,
+            q: 0,
+            abatido: 0,
+        });
+    }
+    if pendentes.is_empty() && tem_encomenda_paga(conn, &e.os_id)? {
+        return Err(Erro::campo("osId", "A peça já está paga. Faça a entrega em Estoque › Encomendas."));
+    }
+    // Primeiro reserve todas as correspondências exatas. Só depois distribua
+    // itens cujo preço foi alterado, sem tomar o lugar de uma linha posterior.
+    for prioridade in 0..3 {
+        for p in &mut pendentes {
+            for ((i, resta), entrada) in itens.iter().zip(&mut disponivel).zip(&e.itens) {
+                if p.q == p.falta {
+                    break;
+                }
+                if *resta == 0
+                    || (!entrada.linha_os.is_empty() && entrada.linha_os != p.id)
+                    || i.produto_id != p.raiz
+                    || (p.raiz.is_empty() && p.descricao != texto::limpar(&i.descricao))
+                {
+                    continue;
+                }
+                let usar = (*resta).min(p.falta - p.q);
+                let nivel = if p.preco != i.v_preco {
+                    2
+                } else if i128::from(p.desconto) * i128::from(i.v_quantidade)
+                    == i128::from(i.v_desconto) * i128::from(p.falta)
+                {
+                    0
+                } else {
+                    1
+                };
+                if prioridade != nivel {
+                    continue;
+                }
+                // A linha editada pode ter recebido menos desconto que o
+                // combinado. A diferença entre cotas acumuladas evita contar
+                // os mesmos centavos duas vezes ao dividir o item.
+                let consumido = i.v_quantidade - *resta;
+                let cota = |q| i128::from(i.v_desconto) * i128::from(q) / i128::from(i.v_quantidade);
+                p.abatido += (cota(consumido + usar) - cota(consumido)) as i64;
+                *resta -= usar;
+                p.q += usar;
+            }
+        }
+    }
+    for Pendente { id, falta, preco, desconto, q, abatido, .. } in pendentes {
+        let base = (multiplicar(falta, preco) - desconto).max(0);
+        total += i128::from(base);
+        entrega.parcial |= q < falta;
+        if q > 0 {
+            entrega.linhas.push(serde_json::json!({"id":id,"q":q,"d":abatido}));
+            levou += i128::from(base) * i128::from(q) / i128::from(falta);
+        }
+    }
+    // Trabalhar em centavos. Uma parcela parcial não consome o centavo da última.
+    if total > 0 && levou > 0 {
+        entrega.desconto = (i128::from(combinado) * levou / total) as i64;
+    }
+    for ((i, inicio), resto) in itens.iter().zip(iniciais).zip(disponivel) {
+        entrega.por_item.push(inicio - resto);
+        entrega.sob_encomenda.push(if i.encomendar { (i.v_falta - resto).max(0) } else { 0 });
+    }
+    Ok(entrega)
+}
+
+fn tem_encomenda_paga(conn: &Connection, ordem: &str) -> Resultado<bool> {
+    Ok(conn.query_row("SELECT EXISTS(SELECT 1 FROM ordem_encomenda WHERE ordem_id=?1)", [ordem], |l| l.get(0))?)
+}
+
+fn quantidade_entregue(i: &ItemCalculado) -> i64 {
+    (i.v_quantidade - if i.encomendar { i.v_falta } else { 0 }).max(0)
+}
+
+/// Calculada também na reserva da venda. Não aceita a quantidade pronta da tela.
+fn conferir_encomenda(
+    conn: &Connection,
+    e: &VendaEntrada,
+    itens: &[ItemCalculado],
+    usadas: &[i64],
+) -> Resultado<(String, String, i64, Vec<i64>)> {
+    if e.encomenda_id.is_empty() {
+        return Ok(Default::default());
+    }
+    let (produto, descricao, falta,cliente,nome): (Option<String>, String, i64, String, String) = conn
+        .query_row(
+            "SELECT produto_id,descricao,falta,COALESCE(cliente_id,''),cliente_nome FROM encomenda_saldo WHERE id=?1 AND venda_id IS NULL
+         AND situacao IN ('aberta','pedida','chegou') AND falta>0",
+            [&e.encomenda_id],
+            |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?,l.get(3)?,l.get(4)?)),
+        )
+        .optional()?
+        .ok_or_else(|| Erro::campo("encomenda", "A encomenda foi encerrada ou já foi paga. Confira em Encomendas."))?;
+    if cliente != e.cliente_id
+        || cliente.is_empty() && texto::limpar(&nome).to_lowercase() != texto::limpar(&e.cliente_nome).to_lowercase()
+    {
+        return Ok((
+            String::new(),
+            "O cliente mudou. A venda pode continuar e a encomenda ficará aberta.".into(),
+            0,
+            vec![],
+        ));
+    }
+    let raiz = produto.map(|p| estoque::raiz(conn, &p)).transpose()?;
+    let pergunta = if raiz.is_none() { descricao.clone() } else { String::new() };
+    if raiz.is_none()
+        && e.linha_encomenda
+            .is_some_and(|n| n != -1 && !itens.get(n as usize).is_some_and(|i| !i.servico && !i.produto_id.is_empty()))
+    {
+        return Err(Erro::campo("linhaEncomenda", "Selecione a peça da encomenda no carrinho."));
+    }
+    let mut q = 0;
+    let mut reservada = vec![0; itens.len()];
+    for (n, i) in itens.iter().enumerate() {
+        if raiz.as_ref().map_or(e.linha_encomenda == Some(n as i64), |p| *p == i.produto_id) {
+            reservada[n] = (quantidade_entregue(i) - usadas.get(n).copied().unwrap_or_default()).clamp(0, falta - q);
+            q += reservada[n];
+        }
+    }
+    let aviso = if q < falta {
+        format!(
+            "A encomenda continuará aberta. Falta entregar {} de “{}”.",
+            numeros::escrever_quantidade(falta - q),
+            descricao
+        )
+    } else {
+        String::new()
+    };
+    Ok((pergunta, aviso, q, reservada))
+}
+
+/// A ficha abre uma origem por vez. Procura a outra só quando a quantidade
+/// da mesma peça não basta para os dois pedidos do mesmo cliente.
+fn outros_pedidos(
+    conn: &Connection,
+    e: &VendaEntrada,
+    itens: &[ItemCalculado],
+    os: &EntregaOs,
+    enc: &[i64],
+) -> Resultado<Vec<serde_json::Value>> {
+    if e.os_id.is_empty() == e.encomenda_id.is_empty() {
+        return Ok(Vec::new());
+    }
+    let pela_os = !e.os_id.is_empty();
+    let mut soma = std::collections::BTreeMap::<&str, (i64, i64)>::new();
+    for (n, i) in itens.iter().enumerate().filter(|(_, i)| !i.servico) {
+        let disponivel = quantidade_entregue(i);
+        let usadas = if pela_os { os.por_item[n].min(disponivel) } else { enc.get(n).copied().unwrap_or_default() };
+        let entrada = soma.entry(&i.produto_id).or_default();
+        entrada.0 += usadas;
+        entrada.1 += disponivel - usadas;
+    }
+    let sql = if pela_os {
+        "SELECT id,numero,falta FROM encomenda_saldo WHERE produto_id=?1 AND venda_id IS NULL
+        AND situacao IN ('aberta','pedida','chegou') AND COALESCE(cliente_id,'')=?2
+        AND (?2<>'' OR normalizar(cliente_nome)=normalizar(?3)) ORDER BY numero,id"
+    } else {
+        "SELECT o.id,o.numero,SUM(i.falta) FROM ordem_item_saldo i JOIN ordem_servico o ON o.id=i.ordem_id
+        WHERE i.produto_id=?1 AND o.situacao IN ('orcamento','aprovada','pronta')
+        AND COALESCE(o.cliente_id,'')=?2 AND (?2<>'' OR normalizar(o.cliente_nome)=normalizar(?3))
+        GROUP BY o.id ORDER BY o.numero,o.id"
+    };
+    let mut consulta = conn.prepare(sql)?;
+    let mut outros = Vec::new();
+    for (p, (usadas, livres)) in soma {
+        if usadas == 0 {
+            continue;
+        }
+        let mut linhas = consulta.query(params![p, e.cliente_id, e.cliente_nome])?;
+        while let Some(l) = linhas.next()? {
+            let id: String = l.get(0)?;
+            if l.get::<_, i64>(2)? > livres && !outros.iter().any(|v: &serde_json::Value| v["id"] == id) {
+                outros.push(
+                    serde_json::json!({"tipo":if pela_os{"encomenda"}else{"os"},"id":id,"numero":l.get::<_,i64>(1)?}),
+                );
+            }
+        }
+    }
+    Ok(outros)
 }
 
 /// Calcula o carrinho. Não grava nada.
 pub fn calcular(conn: &Connection, e: &VendaEntrada) -> Resultado<Calculo> {
+    calcular_com_desconto(conn, e, Desconto::Conferir)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Desconto {
+    // Quem consulta o cálculo diretamente vê qual item excede o limite.
+    Conferir,
+    Operador,
+    // Avisa enquanto digita. A gravação confere a autorização na transação.
+    Previa,
+    PreviaOuAutorizado,
+}
+
+fn calcular_com_desconto(conn: &Connection, e: &VendaEntrada, regra: Desconto) -> Resultado<Calculo> {
+    let mut exige_gerente = false;
     if e.itens.len() > MAX_ITENS {
         return Err(Erro::validacao(format!("Use no máximo {MAX_ITENS} itens por venda.")));
     }
@@ -491,15 +871,21 @@ pub fn calcular(conn: &Connection, e: &VendaEntrada) -> Resultado<Calculo> {
         e
     };
     let tabela = if (1..=5).contains(&e.tabela) { e.tabela } else { 1 };
-    let orcamento = liquidos_do_orcamento(conn, &e.orcamento_id)?;
+    let orcamento = liquidos_do_orcamento(conn, &e.orcamento_id, "")?;
+    let mut ordem = liquidos_do_orcamento(conn, "", &e.os_id)?;
     // Decisão 7 (25/11/2026): a garantia do orçamento vale para o mesmo cliente e até a quantidade orçada. O mesmo
     // cliente: o mesmo cadastro; sem cadastro dos dois lados, o mesmo nome digitado (B5 da revisão R6). A cota conta
     // as linhas que só passam do desconto máximo por causa da garantia (A2 da R6), seja qual for o preço digitado.
-    let mesmo_cliente = if orcamento.cliente_id.is_empty() && e.cliente_id.is_empty() {
-        texto::limpar(&orcamento.cliente).to_lowercase() == texto::limpar(&e.cliente_nome).to_lowercase()
+    let cliente_orcamento = orcamento.mesmo_cliente(e);
+    let cliente = if !e.cliente_id.is_empty() {
+        conn.query_row("SELECT nome FROM pessoa WHERE id = ?1", [&e.cliente_id], |l| l.get(0))
+            .optional()?
+            .unwrap_or_default()
     } else {
-        orcamento.cliente_id == e.cliente_id
+        texto::limpar(&e.cliente_nome)
     };
+    let cliente_ordem = !e.os_id.is_empty()
+        && crate::oficina::mesmo_cliente(&ordem.cliente_id, &ordem.cliente, &e.cliente_id, &cliente);
     // A linha que passa do máximo e que a garantia cobre: conta na cota (decidido depois de todas as linhas).
     let mut depende_da_garantia: Vec<bool> = Vec::new();
     let mut itens = Vec::new();
@@ -507,7 +893,7 @@ pub fn calcular(conn: &Connection, e: &VendaEntrada) -> Resultado<Calculo> {
     let mut usado: Vec<(String, i64)> = Vec::new();
     for it in &e.itens {
         let avulso = it.produto_id.is_empty();
-        let p = if avulso {
+        let mut p = if avulso {
             // Serviço: sem estoque nem custo; o preço é o digitado.
             Peca {
                 codigo: String::new(),
@@ -534,6 +920,13 @@ pub fn calcular(conn: &Connection, e: &VendaEntrada) -> Resultado<Calculo> {
             continue;
         };
         let servico = p.servico;
+        p.desconto_maximo = if regra == Desconto::PreviaOuAutorizado {
+            None
+        } else if avulso && !e.os_id.is_empty() {
+            Some(0)
+        } else {
+            Some(config::desconto_do_item(conn, &it.produto_id, servico, p.desconto_maximo)?)
+        };
         let mut erro = String::new();
         if avulso && p.nome.is_empty() {
             erro = "Diga qual foi o serviço.".into();
@@ -592,7 +985,40 @@ pub fn calcular(conn: &Connection, e: &VendaEntrada) -> Resultado<Calculo> {
         } else {
             (quantidade, preco, bruto)
         };
+        let chave = if avulso { format!("avulso:{}", p.nome) } else { it.produto_id.clone() };
+        let identificada = ordem.linhas.get(&it.linha_os).filter(|(k, _)| k == &chave).map(|(_, l)| l);
+        if !it.linha_os.is_empty() && identificada.is_none() && !e.os_id.is_empty() {
+            return Err(Erro::campo(
+                "saldo",
+                "O item da ordem mudou ou já foi entregue. Reabra a ordem para conferir o saldo.",
+            ));
+        }
+        let mut desconto_rateado = false;
         let desconto = match ler_desconto(&it.desconto, bruto) {
+            Ok(d)
+                if d > 0
+                    && cliente_ordem
+                    && !it.desconto.trim().ends_with('%')
+                    && ordem.precos_da_ordem.contains_key(&chave) =>
+            {
+                let linha = identificada
+                    .or_else(|| {
+                        ordem.precos_da_ordem[&chave]
+                            .iter()
+                            .filter(|l| l.preco == preco && l.desconto_linha == d && quantidade <= l.quantidade)
+                            .min_by_key(|l| l.quantidade)
+                    })
+                    .filter(|l| l.preco == preco && l.desconto_linha == d && quantidade < l.quantidade);
+                if let Some(l) = linha {
+                    desconto_rateado = true;
+                    (i128::from(d) * i128::from(quantidade) / i128::from(l.quantidade)) as i64
+                } else if d > bruto {
+                    erro = "O desconto é maior que o valor do item.".into();
+                    0
+                } else {
+                    d
+                }
+            }
             Ok(d) if d > bruto => {
                 erro = "O desconto é maior que o valor do item.".into();
                 0
@@ -605,9 +1031,38 @@ pub fn calcular(conn: &Connection, e: &VendaEntrada) -> Resultado<Calculo> {
         };
         // Desconto máximo da peça: conta também o preço digitado abaixo da tabela. R18: na venda de um orçamento,
         // vender pelo valor líquido dele não esbarra no máximo (veja `NoOrcamento`).
-        let cheio = multiplicar(quantidade, preco_tabela);
-        let candidato = orcamento.pecas.get(&it.produto_id).copied();
-        let no_orcamento = candidato.filter(|_| mesmo_cliente);
+        let cheio = if preco_tabela > 0 { multiplicar(quantidade, preco_tabela) } else { bruto };
+        // Um item da ordem conserva seu acordo. O orçamento pode cobrir os demais,
+        // sem duplicar a quantidade garantida quando as duas origens têm a mesma peça.
+        let (origem, mesmo_cliente) =
+            if ordem.pecas.contains_key(&chave) { (&ordem, cliente_ordem) } else { (&orcamento, cliente_orcamento) };
+        let candidato = if avulso && !ordem.pecas.contains_key(&chave) {
+            orcamento
+                .por_posicao
+                .get(&itens.len())
+                .filter(|(nome, linha)| {
+                    nome == &chave
+                        && linha.preco == preco
+                        && linha.quantidade == quantidade
+                        && desconto <= linha.desconto_linha
+                })
+                .map(|(_, linha)| *linha)
+        } else {
+            identificada.or_else(|| origem.pecas.get(&chave)).copied()
+        };
+        let mut no_orcamento = candidato.filter(|_| mesmo_cliente);
+        // Linhas de mesmo valor unitário podem receber centavos diferentes.
+        // Só a posição original conserva essa parcela, sem multiplicar a cota.
+        if let (Some(o), Some((peca, linha))) = (&mut no_orcamento, origem.por_posicao.get(&itens.len())) {
+            if peca == &chave
+                && linha.quantidade == quantidade
+                && linha.item == bruto - desconto
+                && o.cobre_o_item(linha.item, quantidade)
+                && linha.cobre_o_item(o.item, o.quantidade)
+            {
+                *o = NoOrcamento { orcada: o.orcada, ..*linha };
+            }
+        }
         let mut depende = false;
         if let Some(max) = p.desconto_maximo {
             let dado = cheio - (bruto - desconto);
@@ -616,15 +1071,26 @@ pub fn calcular(conn: &Connection, e: &VendaEntrada) -> Resultado<Calculo> {
             if excede && erro.is_empty() {
                 if no_orcamento.as_ref().is_some_and(cobre) {
                     depende = true;
+                } else if regra == Desconto::Previa {
+                    exige_gerente = true;
+                } else if regra == Desconto::Operador {
+                    return Err(Erro::campo(
+                        "gerente",
+                        format!(
+                            "O desconto de {} passa de {}%. Peça a senha de um gerente.",
+                            p.nome,
+                            numeros::escrever_percentual(max)
+                        ),
+                    ));
                 } else if candidato.as_ref().is_some_and(cobre) {
                     // Decisão 7: o orçamento é de outro cliente (ou sem cliente): a garantia não vale aqui.
                     erro = format!(
                         "O preço do orçamento vale só para {}. Use o preço de hoje (R$ {}); o desconto máximo desta \
                          peça é {}%.",
-                        if orcamento.cliente.is_empty() {
+                        if origem.cliente.is_empty() {
                             "a venda sem cliente (o orçamento não tem cliente)".to_string()
                         } else {
-                            orcamento.cliente.clone()
+                            origem.cliente.clone()
                         },
                         numeros::escrever_dinheiro(preco_tabela),
                         numeros::escrever_percentual(max)
@@ -660,6 +1126,7 @@ pub fn calcular(conn: &Connection, e: &VendaEntrada) -> Resultado<Calculo> {
             preco: numeros::escrever_dinheiro(preco),
             preco_tabela: numeros::escrever_dinheiro(preco_tabela),
             desconto: if desconto > 0 { numeros::escrever_dinheiro(desconto) } else { String::new() },
+            desconto_rateado,
             total: numeros::escrever_dinheiro(total),
             estoque: if servico { String::new() } else { numeros::escrever_quantidade(p.estoque) },
             falta_estoque: !servico && pedido > p.estoque,
@@ -691,7 +1158,25 @@ pub fn calcular(conn: &Connection, e: &VendaEntrada) -> Resultado<Calculo> {
     let subtotal = numeros::somar(itens.iter().map(|i| multiplicar(i.v_quantidade, i.v_preco))).ok_or_else(grande)?;
     let desconto_itens = numeros::somar(itens.iter().map(|i| i.v_desconto)).ok_or_else(grande)?;
     let depois_itens = subtotal - desconto_itens;
+    let mut entrega_os = conferir_entrega_os(conn, e, &itens, &[])?;
+    let (escolha_entrega, mut aviso_entrega, mut entrega_encomenda, reservada) =
+        conferir_encomenda(conn, e, &itens, &[])?;
+    let outros_pedidos = outros_pedidos(conn, e, &itens, &entrega_os, &reservada)?;
+    let mut escolher_pedido = !outros_pedidos.is_empty();
+    if entrega_encomenda > 0 && !e.os_id.is_empty() {
+        let (_, aviso, livres, _) = conferir_encomenda(conn, e, &itens, &entrega_os.por_item)?;
+        escolher_pedido = livres < entrega_encomenda;
+        if escolher_pedido && e.pedido_primeiro == "encomenda" {
+            entrega_os = conferir_entrega_os(conn, e, &itens, &reservada)?;
+        } else {
+            entrega_encomenda = livres;
+            aviso_entrega = aviso;
+        }
+    }
     let (desconto, erro_desconto) = match ler_desconto(&e.desconto, depois_itens) {
+        Ok(d) if entrega_os.combinado > 0 && d == entrega_os.combinado && entrega_os.desconto <= depois_itens => {
+            (entrega_os.desconto, String::new())
+        }
         Ok(d) if d > depois_itens => (0, "O desconto é maior que o total.".to_string()),
         Ok(d) => (d, String::new()),
         Err(m) => (0, m),
@@ -699,28 +1184,61 @@ pub fn calcular(conn: &Connection, e: &VendaEntrada) -> Resultado<Calculo> {
     // Decisão 7 (A2 da revisão R6): a cota da quantidade orçada. Contam as linhas que só passam do desconto máximo
     // pela garantia do orçamento (pelo desconto do item ou pela parte do desconto da venda), na ordem do carrinho; a
     // linha que estoura a cota perde a garantia e diz o que fazer.
+    let partes = ratear_desconto(desconto, &itens.iter().map(|i| i.v_total).collect::<Vec<_>>());
     let mut na_cota: Vec<(String, i64)> = Vec::new();
     for (i, item) in itens.iter_mut().enumerate() {
         let Some(o) = item.v_orcamento else { continue };
+        // Cada serviço digitado já corresponde a uma única posição. O valor
+        // líquido com a parte do desconto ainda é conferido em passa_do_maximo.
+        let avulso_orcado = item.produto_id.is_empty() && o.liquido_orcado.is_some();
+        if avulso_orcado && desconto <= o.fica_den - o.fica_num {
+            continue;
+        }
         let pela_venda = erro_desconto.is_empty()
-            && excede_com_a_venda(item, desconto, depois_itens)
-            && o.cobre_com_a_venda(item.v_total, item.v_quantidade, desconto, depois_itens);
+            && excede_com_a_venda(item, partes[i])
+            && o.cobre_com_a_venda(item.v_total, item.v_quantidade, partes[i], desconto, depois_itens);
         if !item.erro.is_empty() || !(depende_da_garantia[i] || pela_venda) {
             continue;
         }
-        let ja = match na_cota.iter_mut().find(|c| c.0 == item.produto_id) {
+        let chave =
+            if item.produto_id.is_empty() { format!("avulso:{}", item.descricao) } else { item.produto_id.clone() };
+        let ja = match na_cota.iter_mut().find(|c| c.0 == chave) {
             Some(c) => {
                 c.1 += item.v_quantidade;
                 c.1
             }
             None => {
-                na_cota.push((item.produto_id.clone(), item.v_quantidade));
+                na_cota.push((chave.clone(), item.v_quantidade));
                 item.v_quantidade
             }
         };
-        if ja > o.orcada {
+        let da_ordem = ordem.pecas.contains_key(&chave);
+        if avulso_orcado
+            || ja > ordem.pecas.get(&chave).unwrap_or(&o).orcada
+            || (da_ordem
+                && (entrega_os.por_item[i] < item.v_quantidade
+                    || !ordem.reservar_da_ordem(&chave, item, desconto, depois_itens)))
+        {
             item.v_orcamento = None;
-            if depende_da_garantia[i] {
+            // A própria linha pode estar dentro do limite e só ultrapassá-lo no desconto geral.
+            // Nesse caso o caixa também precisa saber que passou do valor combinado no orçamento.
+            if depende_da_garantia[i] || (avulso_orcado && pela_venda && regra == Desconto::Operador) {
+                if regra == Desconto::Previa {
+                    exige_gerente = true;
+                    continue;
+                }
+                if regra == Desconto::Operador {
+                    return Err(Erro::campo(
+                        "gerente",
+                        if avulso_orcado {
+                            "O desconto passa do combinado no orçamento. Peça a senha de um gerente para mantê-lo."
+                        } else if da_ordem {
+                            "Confira o preço e a quantidade combinados na ordem ou peça a senha de um gerente."
+                        } else {
+                            "A quantidade passa da orçada. Peça a senha de um gerente para manter o desconto."
+                        },
+                    ));
+                }
                 item.erro = format!(
                     "O orçamento tem {} {} pelo preço dele. Deixe essa quantidade nesta linha e ponha o resto em \
                      outra, pelo preço de hoje (R$ {}; desconto máximo {}%).",
@@ -735,15 +1253,26 @@ pub fn calcular(conn: &Connection, e: &VendaEntrada) -> Resultado<Calculo> {
     // R4 (D-AUD-4, decisão do proprietário de 25/11/2026): o desconto da venda inteira respeita o desconto máximo de
     // cada peça. A parte de cada item é proporcional ao total dele (como na comissão, no DRE e na devolução); somada
     // ao desconto do item e ao preço abaixo da tabela, não passa do máximo.
-    let erro_desconto =
-        match itens.iter().find(|i| erro_desconto.is_empty() && passa_do_maximo(i, desconto, depois_itens)) {
-            Some(i) => format!(
-                "O desconto da venda passa do máximo de {} ({}%). Diminua o desconto.",
-                i.descricao,
-                numeros::escrever_percentual(i.v_desconto_maximo.unwrap_or(0))
-            ),
-            None => erro_desconto,
-        };
+    let erro_desconto = match itens.iter().zip(partes).find_map(|(i, parte)| {
+        (erro_desconto.is_empty() && passa_do_maximo(i, parte, desconto, depois_itens)).then_some(i)
+    }) {
+        Some(_) if regra == Desconto::Previa => {
+            exige_gerente = true;
+            String::new()
+        }
+        Some(i) if regra == Desconto::Operador => {
+            return Err(Erro::campo(
+                "gerente",
+                format!("O desconto da venda passa do máximo de {}. Peça a senha de um gerente.", i.descricao),
+            ))
+        }
+        Some(i) => format!(
+            "O desconto da venda passa do máximo de {} ({}%). Diminua o desconto.",
+            i.descricao,
+            numeros::escrever_percentual(i.v_desconto_maximo.unwrap_or(0))
+        ),
+        None => erro_desconto,
+    };
     let total = depois_itens - desconto;
     let pago = numeros::somar(e.pagamentos.iter().map(valor_para_conta))
         .ok_or_else(|| Erro::validacao("Os pagamentos somam mais do que uma venda pode ter."))?;
@@ -751,20 +1280,41 @@ pub fn calcular(conn: &Connection, e: &VendaEntrada) -> Resultado<Calculo> {
     let quantidade_itens = numeros::soma(itens.iter().filter(|i| !i.servico).map(|i| i.v_quantidade))?;
     let em_cheque = numeros::soma(e.pagamentos.iter().filter(|p| p.forma == "cheque").map(valor_para_conta))?;
     let v_desconto = numeros::soma([desconto, desconto_itens])?;
-    let cliente = if !e.cliente_id.is_empty() {
-        conn.query_row("SELECT nome FROM pessoa WHERE id = ?1", [&e.cliente_id], |l| l.get(0))
-            .optional()?
-            .unwrap_or_default()
-    } else {
-        texto::limpar(&e.cliente_nome)
-    };
     let encomendas = itens.iter().filter(|i| i.encomendar).count() as i64;
     let erro_encomenda = if encomendas > 0 && e.cliente_id.is_empty() {
         "Para encomendar, escolha o cliente (cadastrado), para avisar quando a peça chegar.".to_string()
     } else {
         String::new()
     };
+    entrega_os.desconto = entrega_os.desconto.min(desconto);
+    if entrega_os.parcial {
+        if !aviso_entrega.is_empty() {
+            aviso_entrega.push(' ');
+        }
+        aviso_entrega.push_str("A ordem continuará aberta com os itens que faltarem.");
+    }
+    let confirmar_entrega = itens
+        .iter()
+        .enumerate()
+        .filter(|(n, i)| {
+            i.v_falta > 0
+                && !i.encomendar
+                && (entrega_os.por_item.get(*n).copied().unwrap_or_default() > 0
+                    || (entrega_encomenda > 0 && reservada.get(*n).copied().unwrap_or_default() > 0))
+        })
+        .map(|(_, i)| format!("{} · {} {}. Faltam {} no estoque.", i.descricao, i.quantidade, i.unidade, i.falta))
+        .collect::<Vec<_>>()
+        .join("\n");
     Ok(Calculo {
+        exige_gerente,
+        tabela_aplicada: tabela,
+        confirmar_entrega,
+        entrega_os,
+        escolha_entrega,
+        escolher_pedido,
+        outros_pedidos,
+        aviso_entrega,
+        entrega_encomenda,
         encomendas,
         erro_encomenda,
         itens,
@@ -797,6 +1347,25 @@ fn proximo_numero(conn: &Connection, dispositivo: &str, tipo: &str) -> Resultado
     Ok(n)
 }
 
+fn conferir_previa(e: &VendaEntrada, c: &Calculo) -> Resultado<()> {
+    if e.total_conferido.as_ref().is_some_and(|t| *t != c.total)
+        || e.desconto_conferido.as_ref().is_some_and(|t| *t != c.desconto)
+        || e.itens_conferidos.as_ref().is_some_and(|antes| {
+            antes.len() != c.itens.len()
+                || antes.iter().zip(&c.itens).any(|(a, b)| {
+                    a.produto_id != b.produto_id
+                        || a.quantidade != b.quantidade
+                        || a.preco != b.preco
+                        || a.desconto != b.desconto
+                        || a.total != b.total
+                })
+        })
+    {
+        return Err(Erro::campo("totalConferido", "O preço ou o desconto mudou. Confira os itens e o pagamento."));
+    }
+    Ok(())
+}
+
 fn conferir_itens(c: &Calculo) -> Resultado<()> {
     if c.itens.is_empty() {
         return Err(Erro::validacao("Passe ou busque pelo menos uma peça."));
@@ -812,12 +1381,39 @@ fn conferir_itens(c: &Calculo) -> Resultado<()> {
 
 /// Grava a venda (e o que foi pago) e tira as peças do estoque.
 pub fn concluir(conn: &Connection, dispositivo: &str, usuario_id: &str, e: &VendaEntrada) -> Resultado<String> {
+    concluir_com_desconto(conn, dispositivo, usuario_id, e, Desconto::Conferir)
+}
+
+fn concluir_com_desconto(
+    conn: &Connection,
+    dispositivo: &str,
+    usuario_id: &str,
+    e: &VendaEntrada,
+    regra: Desconto,
+) -> Resultado<String> {
     // 016 T076: com o caixa da loja toda, fora da gaveta, a venda entra no caixa aberto da gaveta (D-T076-P2: sem a
     // abertura dele aqui, não vende) e leva o nome do computador de quem vendeu (D-T076-P4).
     let sessao = caixa::exigir_sessao_para_receber(conn, dispositivo, "Abra o caixa antes de vender.")?;
     let caixa_nome = caixa::nome_de_quem_vende(conn, dispositivo, &sessao)?;
-    let c = calcular(conn, e)?;
+    let c = calcular_com_desconto(conn, e, regra)?;
     conferir_itens(&c)?;
+    conferir_previa(e, &c)?;
+    if !c.confirmar_entrega.is_empty() && c.confirmar_entrega != e.entrega_confirmada {
+        return Err(Erro::campo("entregaConfirmada", "Confira a quantidade entregue. O estoque indica falta."));
+    }
+    if c.escolher_pedido
+        && (!matches!(e.pedido_primeiro.as_str(), "os" | "encomenda")
+            || (e.pedido_primeiro == "os" && e.os_id.is_empty())
+            || (e.pedido_primeiro == "encomenda" && e.encomenda_id.is_empty()))
+    {
+        return Err(Erro::campo("pedidoPrimeiro", "Escolha qual pedido recebe a peça."));
+    }
+    if !c.escolha_entrega.is_empty() && e.linha_encomenda.is_none() {
+        return Err(Erro::campo(
+            "linhaEncomenda",
+            "Escolha o item do carrinho para esta encomenda ou toque em “Vender sem entregar”.",
+        ));
+    }
     // Pagamentos
     let mut pagamentos: Vec<(String, i64, Option<String>)> = Vec::new();
     for (i, p) in e.pagamentos.iter().enumerate() {
@@ -873,6 +1469,10 @@ pub fn concluir(conn: &Connection, dispositivo: &str, usuario_id: &str, e: &Vend
         let campo = if c.crediario.campo.is_empty() { "pagamentos" } else { &c.crediario.campo };
         return Err(Erro::campo(campo, c.crediario.erro.clone()));
     }
+    crediario::conferir_vencimentos(e.vencimentos_conferidos.as_deref(), &c.crediario.parcelas)?;
+    if c.crediario.acima_do_limite && regra != Desconto::PreviaOuAutorizado {
+        return Err(Erro::campo("gerente", "A venda passa do limite de crédito. Peça a senha de um gerente."));
+    }
     if !c.cheques.erro.is_empty() {
         let campo = if c.cheques.campo.is_empty() { "pagamentos" } else { &c.cheques.campo };
         return Err(Erro::campo(campo, c.cheques.erro.clone()));
@@ -895,8 +1495,8 @@ pub fn concluir(conn: &Connection, dispositivo: &str, usuario_id: &str, e: &Vend
     conn.execute(
         "INSERT INTO venda (id, tipo, numero, dispositivo, caixa_nome, situacao, sessao_id, cliente_id, cliente_nome,
                             cliente_documento, vendedor_id, tabela, subtotal, desconto, total, troco, observacoes,
-                            orcamento_id, criado_em)
-         VALUES (?1, 'venda', ?2, ?3, ?4, 'concluida', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+                            orcamento_id, criado_em,encomenda_id,encomenda_quantidade,ordem_id,ordem_entrega,ordem_desconto)
+         VALUES (?1, 'venda', ?2, ?3, ?4, 'concluida', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,?18,?19,?20,?21,?22)",
         params![
             id,
             numero,
@@ -907,18 +1507,25 @@ pub fn concluir(conn: &Connection, dispositivo: &str, usuario_id: &str, e: &Vend
             c.cliente,
             cliente_documento,
             usuario_id,
-            e.tabela.clamp(1, 5),
+            c.tabela_aplicada,
             c.v_subtotal,
             c.v_desconto,
             c.v_total,
             c.v_troco,
             e.observacoes.trim(),
             if e.orcamento_id.is_empty() { None } else { Some(e.orcamento_id.clone()) },
-            agora
+            agora,
+            (c.entrega_encomenda>0).then_some(&e.encomenda_id),c.entrega_encomenda,
+            (!c.entrega_os.linhas.is_empty()).then_some(&e.os_id),
+            if c.entrega_os.linhas.is_empty(){None}else{Some(serde_json::to_string(&c.entrega_os.linhas)?)},
+            c.entrega_os.desconto
         ],
     )?;
     let motivo = format!("Venda {numero} · {caixa_nome}");
-    gravar_itens(conn, &id, &c)?;
+    // DIN-16. Só as vendas antigas sem taxa gravada acompanham o cadastro.
+    let padrao =
+        conn.query_row("SELECT COALESCE(comissao, 0) FROM usuario WHERE id = ?1", [usuario_id], |l| l.get(0))?;
+    let ids_itens = gravar_itens(conn, &id, &c, Some(padrao))?;
     for it in c.itens.iter().filter(|i| !i.servico) {
         estoque::lancar(conn, dispositivo, Some(usuario_id), &it.produto_id, -it.v_quantidade, "venda", &motivo)?;
     }
@@ -929,16 +1536,16 @@ pub fn concluir(conn: &Connection, dispositivo: &str, usuario_id: &str, e: &Vend
         )?;
     }
     if c.crediario.v_valor > 0 {
-        crediario::criar_da_venda(
+        // Use as parcelas conferidas, mesmo se virar o dia durante a gravação.
+        crediario::gravar_parcelas(
             conn,
             dispositivo,
             usuario_id,
-            &id,
-            &format!("Venda {numero} · {caixa_nome}"),
             &e.cliente_id,
-            c.crediario.v_valor,
-            e.parcelas,
-            &e.primeiro_vencimento,
+            Some(&id),
+            &format!("Venda {numero} · {caixa_nome}"),
+            &c.crediario.parcelas,
+            None,
         )?;
     }
     if c.cheques.v_valor > 0 {
@@ -957,17 +1564,25 @@ pub fn concluir(conn: &Connection, dispositivo: &str, usuario_id: &str, e: &Vend
             ));
         }
     }
-    let pedir: Vec<(String, String, i64)> = c
+    let pedir: Vec<_> = c
         .itens
         .iter()
-        .filter(|i| i.encomendar)
-        .map(|i| {
+        .zip(ids_itens)
+        .enumerate()
+        .filter(|(_, (i, _))| i.encomendar)
+        .map(|(n, (i, item_id))| {
             let d = if i.marca.is_empty() { i.descricao.clone() } else { format!("{} · {}", i.descricao, i.marca) };
-            (i.produto_id.clone(), d, i.v_falta)
+            (
+                i.produto_id.clone(),
+                d,
+                i.v_falta,
+                item_id,
+                c.entrega_os.sob_encomenda.get(n).copied().unwrap_or_default(),
+            )
         })
         .collect();
     encomendas::criar_da_venda(conn, dispositivo, usuario_id, &id, &e.cliente_id, &pedir)?;
-    if !e.encomenda_id.is_empty() {
+    if c.entrega_encomenda > 0 {
         encomendas::entregue_na_venda(conn, dispositivo, usuario_id, &e.encomenda_id, &id)?;
     }
     if !e.os_id.is_empty() {
@@ -976,14 +1591,16 @@ pub fn concluir(conn: &Connection, dispositivo: &str, usuario_id: &str, e: &Vend
     Ok(id)
 }
 
-fn gravar_itens(conn: &Connection, venda_id: &str, c: &Calculo) -> Resultado<()> {
+fn gravar_itens(conn: &Connection, venda_id: &str, c: &Calculo, padrao: Option<i64>) -> Resultado<Vec<String>> {
+    let mut ids = Vec::with_capacity(c.itens.len());
     for (ordem, it) in c.itens.iter().enumerate() {
+        let item_id = tempo::novo_id();
         conn.execute(
             "INSERT INTO venda_item (id, venda_id, ordem, produto_id, codigo, descricao, unidade, quantidade, preco,
                                      desconto, total, custo, comissao)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
-                tempo::novo_id(),
+                item_id,
                 venda_id,
                 ordem as i64,
                 if it.produto_id.is_empty() { None } else { Some(&it.produto_id) },
@@ -995,11 +1612,12 @@ fn gravar_itens(conn: &Connection, venda_id: &str, c: &Calculo) -> Resultado<()>
                 it.v_desconto,
                 it.v_total,
                 it.v_custo,
-                it.v_comissao
+                it.v_comissao.or(padrao)
             ],
         )?;
+        ids.push(item_id);
     }
-    Ok(())
+    Ok(ids)
 }
 
 /// Grava um orçamento (não mexe no estoque).
@@ -1022,9 +1640,21 @@ pub fn salvar_orcamento(
     caixa_nome: &str,
     e: &VendaEntrada,
 ) -> Resultado<String> {
+    orcar_com_desconto(conn, dispositivo, usuario_id, caixa_nome, e, Desconto::Conferir)
+}
+
+fn orcar_com_desconto(
+    conn: &Connection,
+    dispositivo: &str,
+    usuario_id: &str,
+    caixa_nome: &str,
+    e: &VendaEntrada,
+    regra: Desconto,
+) -> Resultado<String> {
     // A1 da revisão do R18: um orçamento novo nunca parte do valor de outro (a garantia do orçamento só vale na venda
     // que sai dele); sem isso, orçamentos encadeados baixariam o preço sem limite.
-    let c = calcular(conn, &VendaEntrada { orcamento_id: String::new(), ..e.clone() })?;
+    let c = calcular_com_desconto(conn, &VendaEntrada { orcamento_id: String::new(), ..e.clone() }, regra)?;
+    conferir_previa(e, &c)?;
     conferir_itens(&c).map_err(|erro| match erro {
         // B2 da revisão R2: quem não deu desconto precisa saber por que o orçamento novo esbarra no máximo.
         // B4 da revisão R3: também o desconto da venda inteira ("O desconto da venda passa do máximo …").
@@ -1064,7 +1694,7 @@ pub fn salvar_orcamento(
             cliente_id,
             c.cliente,
             usuario_id,
-            e.tabela.clamp(1, 5),
+            c.tabela_aplicada,
             c.v_subtotal,
             c.v_desconto,
             c.v_total,
@@ -1073,7 +1703,7 @@ pub fn salvar_orcamento(
             tempo::agora()
         ],
     )?;
-    gravar_itens(conn, &id, &c)?;
+    gravar_itens(conn, &id, &c, None)?;
     Ok(id)
 }
 
@@ -1133,7 +1763,6 @@ pub fn cancelar(conn: &Connection, dispositivo: &str, usuario_id: &str, id: &str
         crate::sync::exigir_filhos_prontos(conn, "conta_receber", "venda_id", id)?;
         cheques::cancelar_de(conn, usuario_id, "venda_id", id)?;
         encomendas::cancelar_da_venda(conn, dispositivo, usuario_id, id)?;
-        crate::oficina::cancelar_da_venda(conn, dispositivo, usuario_id, id)?;
         crediario::cancelar_da_venda(conn, usuario_id, id, &motivo)?;
         let itens: Vec<(String, i64)> = conn
             .prepare("SELECT produto_id, quantidade FROM venda_item WHERE venda_id = ?1 AND produto_id IS NOT NULL")?
@@ -1159,7 +1788,35 @@ pub fn cancelar(conn: &Connection, dispositivo: &str, usuario_id: &str, id: &str
                               cancelado_apos_fechar = ?5 WHERE id = ?1",
             params![id, tempo::agora(), usuario_id, motivo, de_fora.is_some()],
         )?;
+        // Conferir a parte que falta já sem a venda que saiu.
+        crate::oficina::cancelar_da_venda(conn, dispositivo, usuario_id, id)?;
+        // O estorno já confirmado em outro caixa pode estar esperando o saldo
+        // deste vale. Recompô-lo antes que outra venda possa usar o crédito.
+        if conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM venda_pagamento p JOIN ordem_acerto a ON a.vale_id=p.vale_id
+              JOIN escolha_acerto e ON e.acerto_id=a.id WHERE p.venda_id=?1)",
+            [id],
+            |l| l.get::<_, bool>(0),
+        )? {
+            crate::troca::protocolo4::guardado::sem_registrar_mantendo(
+                conn,
+                crate::dados::vales::rever_escolhas_acerto,
+            )?;
+        }
         let mut detalhes = vec![format!("Motivo: {motivo}")];
+        // Duas vendas do mesmo orçamento podem chegar após trabalho sem rede.
+        // Só a última a ser cancelada libera a ficha original, mesmo vencida.
+        let reabriu = conn.execute(
+            "UPDATE venda AS o SET situacao='aberto'
+              WHERE o.id=(SELECT orcamento_id FROM venda WHERE id=?1)
+                AND o.tipo='orcamento' AND o.situacao='vendido'
+                AND NOT EXISTS (SELECT 1 FROM venda v WHERE v.orcamento_id=o.id
+                                 AND v.tipo='venda' AND v.situacao='concluida')",
+            [id],
+        )?;
+        if reabriu != 0 {
+            detalhes.push("Orçamento reaberto com os preços e a validade originais.".into());
+        }
         if let Some(fora) = &de_fora {
             let onde = caixa::compensar_caixa_fechado(
                 conn,
@@ -1414,13 +2071,22 @@ pub fn os_para_venda(conn: &Connection, id: &str) -> Resultado<OsParaVenda> {
         return Err(Erro::validacao("Esta OS foi cancelada."));
     }
     if f.calculo.itens.is_empty() {
+        if !f.encomendas_pagas.is_empty() {
+            return Err(Erro::campo("osId", "A peça já está paga. Faça a entrega em Estoque › Encomendas."));
+        }
         return Err(Erro::validacao("A OS não tem peças nem serviços."));
     }
+    let ids = conn
+        .prepare("SELECT id FROM ordem_item_saldo WHERE ordem_id=?1 AND falta>0 ORDER BY ordem")?
+        .query_map([id], |l| l.get(0))?
+        .collect::<Result<Vec<String>, _>>()?;
     let itens = f
         .calculo
         .itens
         .iter()
-        .map(|i| ItemEntrada {
+        .zip(ids)
+        .map(|(i, linha_os)| ItemEntrada {
+            linha_os,
             produto_id: i.produto_id.clone(),
             descricao: if i.tipo == "servico" { i.descricao.clone() } else { String::new() },
             quantidade: i.quantidade.clone(),
@@ -1472,6 +2138,7 @@ pub fn orcamento_para_venda(conn: &Connection, id: &str) -> Resultado<VendaEntra
             let desconto: i64 = l.get(3)?;
             let produto_id: String = l.get(0)?;
             Ok(ItemEntrada {
+                linha_os:String::new(),
                 descricao: if produto_id.is_empty() { l.get(4)? } else { String::new() },
                 produto_id,
                 quantidade: numeros::escrever_quantidade(l.get(1)?),
@@ -1509,11 +2176,22 @@ pub struct VendaResumo {
     pub criado_em: String,
     pub validade: String,
     pub vencido: bool,
+    pub vence_hoje: bool,
     pub formas: String,
 }
 
 /// Lista vendas ou orçamentos. `sessao` filtra um caixa.
 pub fn listar(conn: &Connection, tipo: &str, busca: &str, sessao: &str, limite: i64) -> Resultado<Vec<VendaResumo>> {
+    listar_com_limite(conn, tipo, busca, sessao, Some(limite.clamp(1, 1000)))
+}
+
+fn listar_com_limite(
+    conn: &Connection,
+    tipo: &str,
+    busca: &str,
+    sessao: &str,
+    limite: Option<i64>,
+) -> Resultado<Vec<VendaResumo>> {
     let hoje: String = conn.query_row("SELECT date('now', 'localtime')", [], |l| l.get(0))?;
     let mut sql = String::from(
         "SELECT v.id, v.tipo, v.numero, v.caixa_nome, v.situacao, v.cliente_nome, COALESCE(u.nome, ''), v.total,
@@ -1538,7 +2216,10 @@ pub fn listar(conn: &Connection, tipo: &str, busca: &str, sessao: &str, limite: 
         ));
         valores.push(Value::Text(busca.trim().to_string()));
     }
-    sql.push_str(&format!(" ORDER BY v.criado_em DESC LIMIT {}", limite.clamp(1, 1000)));
+    sql.push_str(" ORDER BY v.criado_em DESC");
+    if let Some(n) = limite {
+        sql.push_str(&format!(" LIMIT {n}"));
+    }
     let mut c = conn.prepare(&sql)?;
     let linhas = c.query_map(params_from_iter(valores), |l| {
         let validade: String = l.get(10)?;
@@ -1550,6 +2231,7 @@ pub fn listar(conn: &Connection, tipo: &str, busca: &str, sessao: &str, limite: 
             numero: l.get(2)?,
             caixa: l.get(3)?,
             vencido: !validade.is_empty() && validade < hoje && situacao == "aberto",
+            vence_hoje: validade == hoje && situacao == "aberto",
             situacao,
             cliente: l.get(5)?,
             vendedor: l.get(6)?,
@@ -1602,7 +2284,16 @@ mod comandos {
 
     fn venda_calcular(p: &mut Pedido, dados: Value) -> Resultado<Value> {
         let d: vendas::VendaEntrada = ler(dados)?;
-        Ok(json!(vendas::calcular(p.conn, &d)?))
+        let regra = if p.gerente { vendas::Desconto::PreviaOuAutorizado } else { vendas::Desconto::Previa };
+        Ok(json!(vendas::calcular_com_desconto(p.conn, &d, regra)?))
+    }
+
+    fn desconto(autorizado: bool) -> vendas::Desconto {
+        if autorizado {
+            vendas::Desconto::PreviaOuAutorizado
+        } else {
+            vendas::Desconto::Operador
+        }
     }
 
     fn venda_concluir(p: &mut Pedido, dados: Value) -> Resultado<Value> {
@@ -1611,13 +2302,15 @@ mod comandos {
         let conferido = dados["conferido"].as_bool() == Some(true);
         let d: vendas::VendaEntrada = ler(dados)?;
         let tx = p.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let regra = desconto(p.acesso.gerente_autorizou(&tx, p.gerente)?);
         if let Some(esperado) = resumo_esperado.as_deref() {
             recuperacao::conferir_resumo(&tx, &trabalho_id, esperado)?;
         }
         operacoes::exigir_conferencia(&tx, &trabalho_id, conferido)?;
-        operacoes::exigir_trabalho_livre(&tx, &trabalho_id, p.usuario_id, p.gerente, p.operacao.as_ref())?;
+        let gerente = p.gerente && p.acesso.gerente_atual(&tx)?;
+        operacoes::exigir_trabalho_livre(&tx, &trabalho_id, p.usuario_id, gerente, p.operacao.as_ref())?;
         let reservas = operacoes::reservar_conclusao(&tx, &trabalho_id, p.operacao.as_ref())?;
-        let id = vendas::concluir(&tx, p.disp, p.usuario_id, &d)?;
+        let id = vendas::concluir_com_desconto(&tx, p.disp, p.usuario_id, &d, regra)?;
         let resposta = json!(vendas::ficha(&tx, &id)?);
         marcar_feita(&tx, p.operacao.as_ref(), &resposta)?;
         operacoes::completar_conclusao(&tx, &reservas, &id, &resposta)?;
@@ -1632,13 +2325,15 @@ mod comandos {
         let d: vendas::VendaEntrada = ler(dados)?;
         let caixa_nome = config::nome_caixa(p.conn)?;
         let tx = p.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let regra = desconto(p.acesso.gerente_autorizou(&tx, p.gerente)?);
         if let Some(esperado) = resumo_esperado.as_deref() {
             recuperacao::conferir_resumo(&tx, &trabalho_id, esperado)?;
         }
         operacoes::exigir_conferencia(&tx, &trabalho_id, conferido)?;
-        operacoes::exigir_trabalho_livre(&tx, &trabalho_id, p.usuario_id, p.gerente, p.operacao.as_ref())?;
+        let gerente = p.gerente && p.acesso.gerente_atual(&tx)?;
+        operacoes::exigir_trabalho_livre(&tx, &trabalho_id, p.usuario_id, gerente, p.operacao.as_ref())?;
         let reservas = operacoes::reservar_conclusao(&tx, &trabalho_id, p.operacao.as_ref())?;
-        let id = vendas::salvar_orcamento(&tx, p.disp, p.usuario_id, &caixa_nome, &d)?;
+        let id = vendas::orcar_com_desconto(&tx, p.disp, p.usuario_id, &caixa_nome, &d, regra)?;
         let resposta = json!(vendas::ficha(&tx, &id)?);
         marcar_feita(&tx, p.operacao.as_ref(), &resposta)?;
         operacoes::completar_conclusao(&tx, &reservas, &id, &resposta)?;
@@ -1651,19 +2346,109 @@ mod comandos {
         Ok(json!(vendas::orcamento_para_venda(p.conn, &d.id)?))
     }
 
+    // Só na consulta da tela: a ficha gravada na resposta da operação e a impressão não mudam.
+    pub(super) fn ficha_da_tela(conn: &rusqlite::Connection, disp: &str, id: &str) -> Resultado<Value> {
+        use rusqlite::OptionalExtension;
+        let v = vendas::ficha(conn, id)?;
+        let mut dados = json!(v);
+        let mut peca = conn.prepare_cached("SELECT marca FROM produto WHERE id=?1")?;
+        for (i, item) in v.itens.iter().enumerate() {
+            if !item.produto_id.is_empty() {
+                let marca = peca.query_row([&item.produto_id], |l| l.get::<_, String>(0)).optional()?;
+                dados["itens"][i]["pecaDisponivel"] = json!(marca.is_some());
+                dados["itens"][i]["marca"] = json!(marca.unwrap_or_default());
+            }
+        }
+        if v.tipo == "orcamento" {
+            let (nome, hoje, venda): (Option<String>, bool, Option<String>) = conn.query_row(
+                "SELECT (SELECT nome FROM tabela_preco WHERE numero=v.tabela),
+                        COALESCE(v.validade=date('now','localtime'),0),
+                        (SELECT CASE WHEN COUNT(*)=1 THEN MIN(id) END FROM venda
+                          WHERE orcamento_id=v.id AND tipo='venda' AND situacao='concluida')
+                   FROM venda v WHERE v.id=?1",
+                [id],
+                |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?)),
+            )?;
+            dados["nomeTabela"] = json!(nome);
+            dados["venceHoje"] = json!(hoje && v.situacao == "aberto");
+            dados["vendaGerada"] = json!(venda);
+        } else if v.situacao == "concluida" {
+            let (sessao, dinheiro, paga, entrega): (Option<String>, i64, bool, bool) = conn.query_row(
+                "SELECT sessao_id,
+                        COALESCE((SELECT SUM(valor) FROM venda_pagamento WHERE venda_id=?1 AND forma='dinheiro'),0)-troco,
+                        EXISTS(SELECT 1 FROM encomenda WHERE venda_id=?1 AND situacao NOT IN ('entregue','cancelada')),
+                        EXISTS(SELECT 1 FROM encomenda WHERE (venda_entrega_id=?1 OR id=v.encomenda_id) AND situacao='entregue')
+                   FROM venda v WHERE v.id=?1",
+                [id],
+                |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?)),
+            )?;
+            dados["encomendaPaga"] = json!(paga);
+            dados["encomendaEntregue"] = json!(entrega);
+            dados["comRecebimento"] = json!(crate::crediario::venda_com_recebimento(conn, id)?);
+            dados["chequeFora"] = conn
+                .query_row(
+                    "SELECT numero,situacao FROM cheque WHERE venda_id=?1 AND situacao NOT IN ('carteira','cancelado') LIMIT 1",
+                    [id],
+                    |l| {
+                        let numero: String = l.get(0)?;
+                        let situacao: String = l.get(1)?;
+                        Ok(json!({"numero": numero, "situacao": crate::cheques::nome_situacao(&situacao).to_lowercase()}))
+                    },
+                )
+                .optional()?
+                .unwrap_or(Value::Null);
+            // Outra venda pode manter a entrega depois de uma duplicidade entre caixas.
+            dados["ordemEntregue"] = json!(conn
+                .query_row(
+                    "SELECT numero FROM ordem_servico o WHERE (venda_id=?1 OR id=(SELECT ordem_id FROM venda WHERE id=?1))
+                     AND situacao='entregue' AND NOT EXISTS
+                     (SELECT 1 FROM venda WHERE ordem_id=o.id AND id<>?1 AND situacao='concluida')",
+                    [id],
+                    |l| l.get::<_, i64>(0),
+                )
+                .optional()?);
+            let fora = crate::caixa::sessao_de_fora(conn, disp, sessao.as_deref())?;
+            dados["caixaFechado"] = json!(matches!(fora, Some(crate::caixa::DeFora::Fechada)));
+            if dinheiro > 0 {
+                dados["dinheiroLiquido"] = json!(crate::numeros::escrever_dinheiro(dinheiro));
+                dados["outraGaveta"] = json!(crate::config::outra_gaveta_obrigatoria(conn, disp)?);
+                dados["origemDinheiro"] = json!(if fora.is_none() {
+                    "aqui"
+                } else if crate::caixa::sessao_aberta(conn, disp)?.is_some() {
+                    "gaveta"
+                } else {
+                    "geral"
+                });
+            }
+            dados["devolucao"] = conn
+                .query_row(
+                    "SELECT id,numero FROM devolucao WHERE venda_id=?1 AND cancelado_em IS NULL ORDER BY criado_em,id LIMIT 1",
+                    [id],
+                    |l| Ok(json!({"id":l.get::<_,String>(0)?, "numero":l.get::<_,i64>(1)?})),
+                )
+                .optional()?
+                .unwrap_or(Value::Null);
+        }
+        Ok(dados)
+    }
+
     fn venda_abrir(p: &mut Pedido, dados: Value) -> Resultado<Value> {
         let d: Id = ler(dados)?;
-        Ok(json!(vendas::ficha(p.conn, &d.id)?))
+        ficha_da_tela(p.conn, p.disp, &d.id)
     }
 
     fn vendas_listar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
         let d: ListaVendas = ler(dados)?;
+        if d.todas && d.tipo == "venda" {
+            return Ok(json!(vendas::listar_com_limite(p.conn, &d.tipo, &d.texto, &d.sessao, None)?));
+        }
         Ok(json!(vendas::listar(p.conn, &d.tipo, &d.texto, &d.sessao, d.limite.unwrap_or(300))?))
     }
 
     fn venda_cancelar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
-        let d: Estorno = ler(dados)?;
         let tx = p.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        crate::recuperacao::confirmar_janelinha(&tx, p.disp, p.usuario_id, "venda_cancelar", &dados)?;
+        let d: Estorno = ler(dados)?;
         // (O orçamento não tem peças nem dinheiro a acertar: cancelado, ele viaja como sempre.)
         let venda = tx.prepare("SELECT 1 FROM venda WHERE id = ?1 AND tipo = 'venda'")?.exists([&d.id])?;
         if venda {
@@ -1687,6 +2472,7 @@ mod comandos {
     #[derive(Deserialize, Default)]
     #[serde(default)]
     struct ListaVendas {
+        todas: bool,
         tipo: String,
         texto: String,
         sessao: String,
@@ -1707,10 +2493,13 @@ mod testes {
         f.nome = "Pastilha".into();
         f.custo = "40".into();
         f.estoque_inicial = "5".into();
+        f.acompanha = Some(false);
         f.desconto_maximo = "10".into();
         let p1 = produtos::salvar(&b.conn, &b.dispositivo, &u.id, &f).unwrap(); // preço 80,00
         let mut f = produtos::ficha_nova(&b.conn).unwrap();
         f.nome = "Óleo 1 L".into();
+        f.acompanha = Some(false);
+        f.desconto_maximo = "100".into();
         f.custo = "21,50".into();
         f.estoque_inicial = "2".into();
         let p2 = produtos::salvar(&b.conn, &b.dispositivo, &u.id, &f).unwrap(); // preço 43,00
@@ -1721,8 +2510,106 @@ mod testes {
         ItemEntrada { produto_id: id.into(), quantidade: q.into(), ..Default::default() }
     }
 
+    #[test]
+    fn caixa_lista_todas_as_vendas_da_sessao() {
+        let (b, u, p, _) = base();
+        let (c, d) = (&b.conn, &b.dispositivo);
+        let sessao = caixa::abrir(c, d, &u, "Caixa 1", "0").unwrap();
+        for _ in 0..2 {
+            let e = VendaEntrada {
+                itens: vec![item(&p, "1")],
+                pagamentos: vec![PagamentoEntrada { forma: "pix".into(), valor: "80".into(), ..Default::default() }],
+                tabela: 1,
+                ..Default::default()
+            };
+            concluir(c, d, &u, &e).unwrap();
+        }
+        assert_eq!(listar(c, "venda", "", &sessao, 1).unwrap().len(), 1);
+        assert_eq!(listar_com_limite(c, "venda", "", &sessao, None).unwrap().len(), 2);
+        assert!(listar_com_limite(c, "venda", "", "outra", None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn balcao_dev4_ficha_localiza_a_venda_e_separa_o_troco() {
+        let (b, u, p, _) = base();
+        let c = &b.conn;
+        c.execute("UPDATE produto SET marca='Fras-le' WHERE id=?1", [&p]).unwrap();
+        let e = VendaEntrada { itens: vec![item(&p, "1")], tabela: 1, validade_dias: 7, ..Default::default() };
+        let o = salvar_orcamento(c, &b.dispositivo, &u, "Caixa 1", &e).unwrap();
+        let abrir = |id: &str| comandos::ficha_da_tela(c, &b.dispositivo, id).unwrap();
+        let f = abrir(&o);
+        assert_eq!(f["itens"][0]["marca"], "Fras-le");
+        assert_eq!(f["itens"][0]["pecaDisponivel"], true);
+        assert!(f["nomeTabela"].is_string() && f["vendaGerada"].is_null());
+        let mut venda = orcamento_para_venda(c, &o).unwrap();
+        caixa::abrir(c, &b.dispositivo, &u, "Caixa 1", "0").unwrap();
+        venda.pagamentos =
+            vec![PagamentoEntrada { forma: "dinheiro".into(), valor: "100".into(), ..Default::default() }];
+        let id = concluir(c, &b.dispositivo, &u, &venda).unwrap();
+        assert_eq!(abrir(&o)["vendaGerada"], id);
+        let f = abrir(&id);
+        assert_eq!(f["troco"], "20,00");
+        assert_eq!(f["dinheiroLiquido"], "80,00");
+        assert_eq!(f["origemDinheiro"], "aqui");
+        assert_eq!(f["comRecebimento"], false);
+        assert_eq!(f["caixaFechado"], false);
+        assert!(f["chequeFora"].is_null() && f["ordemEntregue"].is_null());
+        cancelar(c, &b.dispositivo, &u, &id, "Em dobro").unwrap();
+        assert!(abrir(&o)["vendaGerada"].is_null());
+    }
+
+    #[test]
+    fn balcao_dev4_lista_completa_e_validade_local() {
+        let (b, u, _, _) = base();
+        b.conn
+            .execute(
+                "WITH RECURSIVE numeros(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM numeros WHERE i<1001)
+                 INSERT INTO venda (id,tipo,numero,dispositivo,caixa_nome,situacao,cliente_nome,vendedor_id,
+                                    tabela,subtotal,desconto,total,validade,criado_em)
+                 SELECT 'o'||i,'orcamento',i,?1,'Caixa 1',CASE WHEN i=2 THEN 'vendido' ELSE 'aberto' END,
+                        'Marina',?2,1,1200,0,1200,date('now','localtime'),datetime('now') FROM numeros",
+                params![b.dispositivo, u],
+            )
+            .unwrap();
+        let todos = listar_com_limite(&b.conn, "orcamento", "", "", None).unwrap();
+        assert_eq!(todos.len(), 1001);
+        assert!(todos.iter().all(|o| !o.vencido && o.vence_hoje == (o.numero != 2)));
+        assert_eq!(listar(&b.conn, "orcamento", "Marina", "", 300).unwrap().len(), 300);
+        assert_eq!(listar_com_limite(&b.conn, "orcamento", "1001", "", None).unwrap()[0].id, "o1001");
+    }
+
+    #[test]
+    fn balcao_dev4_selo_de_credito_acompanha_a_conferencia() {
+        let (b, _, p, _) = base();
+        b.conn
+            .execute(
+                "INSERT INTO pessoa(id,codigo,nome,cliente,limite_credito,criado_em,atualizado_em,dispositivo)
+             VALUES ('c',1,'Marina',1,5000,'','',?1)",
+                [&b.dispositivo],
+            )
+            .unwrap();
+        let mut e = VendaEntrada {
+            cliente_id: "c".into(),
+            itens: vec![item(&p, "1")],
+            parcelas: 1,
+            pagamentos: vec![PagamentoEntrada { forma: "crediario".into(), valor: "80".into(), ..Default::default() }],
+            ..Default::default()
+        };
+        let c = calcular_crediario(&b.conn, &e).unwrap();
+        assert!(c.acima_do_limite && !c.avisos.is_empty());
+        assert_eq!(c.excesso, "30,00");
+        e.pagamentos[0].valor = "50".into();
+        let c = calcular_crediario(&b.conn, &e).unwrap();
+        assert!(!c.acima_do_limite && c.excesso.is_empty());
+        assert_eq!(c.disponivel.as_deref(), Some("50,00"));
+        b.conn.execute("UPDATE pessoa SET limite_credito=NULL WHERE id='c'", []).unwrap();
+        assert_eq!(calcular_crediario(&b.conn, &e).unwrap().disponivel.as_deref(), Some(""));
+        e.cliente_id.clear();
+        assert!(calcular_crediario(&b.conn, &e).unwrap().disponivel.is_none());
+    }
+
     /// R4 (D-AUD-4, decisão do proprietário de 25/11/2026): o desconto da venda inteira respeita o desconto máximo
-    /// de cada peça. A Pastilha (80,00, máximo 10%) e o Óleo (43,00, sem máximo): 123,00. Antes, qualquer desconto
+    /// de cada peça. A Pastilha (80,00, máximo 10%) e o Óleo (43,00, máximo 100%): 123,00. Antes, qualquer desconto
     /// da venda passava.
     #[test]
     fn r4_desconto_da_venda_respeita_o_maximo_de_cada_peca() {
@@ -1746,7 +2633,7 @@ mod testes {
         it.desconto = "5%".into();
         let c = calcular(&b.conn, &venda("6%", vec![it])).unwrap();
         assert!(c.erro_desconto.contains("máximo de Pastilha"), "{}", c.erro_desconto);
-        // A peça sem máximo aceita qualquer desconto da venda.
+        // O máximo de 100% permite qualquer desconto da venda.
         assert_eq!(calcular(&b.conn, &venda("50%", vec![item(&p2, "1")])).unwrap().erro_desconto, "");
         // E concluir recusa pelo campo do desconto.
         let mut e = venda("20%", vec![item(&p1, "1")]);
@@ -1966,6 +2853,32 @@ mod testes {
     }
 
     #[test]
+    fn din19_venda_e_orcamento_gravam_a_tabela_usada_no_calculo() {
+        let (b, u, p, _) = base();
+        let (c, d) = (&b.conn, &b.dispositivo);
+        caixa::abrir(c, d, &u, "Um", "0").unwrap();
+        for (pedida, esperada) in [(1, 1), (5, 5), (0, 1), (-1, 1), (9, 1)] {
+            let mut e = VendaEntrada {
+                itens: vec![item(&p, "1")],
+                tabela: pedida,
+                cliente_nome: "Cliente".into(),
+                ..Default::default()
+            };
+            let calculado = calcular(c, &e).unwrap();
+            let o = salvar_orcamento(c, d, &u, "Um", &e).unwrap();
+            e.pagamentos =
+                vec![PagamentoEntrada { forma: "pix".into(), valor: calculado.total.clone(), ..Default::default() }];
+            let v = concluir(c, d, &u, &e).unwrap();
+            let par = |id: &str| {
+                let f = ficha(c, id).unwrap();
+                assert_eq!(f.total, calculado.total);
+                f.tabela
+            };
+            assert_eq!((par(&o), par(&v)), (esperada, esperada), "tabela recebida {pedida}");
+        }
+    }
+
+    #[test]
     fn orcamento_vira_venda() {
         let (b, u, p1, _) = base();
         let c = &b.conn;
@@ -1977,6 +2890,7 @@ mod testes {
                 preco: "78".into(),
                 desconto: String::new(),
                 encomendar: false,
+                linha_os: String::new(),
             }],
             tabela: 1,
             cliente_nome: "Oficina do Zé".into(),

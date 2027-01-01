@@ -12,6 +12,7 @@ esquerda e da direita) passarem uma por cima da outra, o que parte a sombra num 
 Uso: RUSTINHO_QMLTESTRUNNER=<qmltestrunner> python3 -I app/testes/qml_024_cartao_telas.py [raiz] [caso...]
 """
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -61,6 +62,8 @@ TestCase {
         w = c.createObject(null)
         w.showNormal()
         Api.esperaTerminou()
+        // A medida é a da tela inteira: o aviso que o núcleo de mentira provoca sai no cartão, sem abrir o vão (023).
+        w.abismoLigado = false
         w.estado = {usuario: {id: "u1", nome: "Ana", papel: "gerente", gerente: true}, loja: "Loja", caixa: "Caixa 1"}
     }
     function cleanupTestCase() {
@@ -94,7 +97,9 @@ TestCase {
         w.width = largura
         w.height = altura
         const [nome, secao] = tela.split("#"), [nomeDaTela, venda] = nome.split("@")
-        w.trocarPara(nomeDaTela, secao ? {secao: secao} : venda ? {vendaId: venda} : {})
+        // O cartão Total da venda está na segunda aba.
+        w.trocarPara(nomeDaTela, secao ? {secao: secao} : nomeDaTela === "TelaVenda" ? {vendaId: venda, parte: "total"}
+                    : venda ? {vendaId: venda} : {})
         passar(350)
     }
     function naJanela() { return {x: 0, y: 0, fimX: w.width, fimY: w.height} }
@@ -105,14 +110,16 @@ TestCase {
         return f
     }
 
-    readonly property var telas: ["TelaInicio", "TelaReceber", "TelaFinanceiro#pagar", "TelaFinanceiro#cheques", "TelaFinanceiro#fluxo",
+    // O Início não tem mais cartão em destaque: os avisos dele são pílulas do abismo (023).
+    readonly property var telas: ["TelaReceber", "TelaFinanceiro#pagar", "TelaFinanceiro#cheques", "TelaFinanceiro#fluxo",
                                   "TelaEstoque#comprar", "TelaEstoque#encomendas", "TelaEstoque#parados", "TelaPainel",
                                   "TelaPainel#fornecedores", "TelaDevolucao@cancelada", "TelaVenda@cancelada", "TelaVenda@orcamento",
                                   "TelaVenda@vencido"]
     function test_quatro_lados_data() {
         const casos = []
         for (const m of ["dely", "dely_noite", "cerejeira", "cerejeira_noite"])
-            for (const t of telas)
+            // Receber, Financeiro e Estoque não têm mais cartão em destaque (PDF de 19/12): as listas moram no QuadroDaLoja.
+            for (const t of telas.filter(t => !/^Tela(Receber|Financeiro|Estoque)/.test(t)))
                 casos.push({tag: m + " " + t, modo: m, tela: t})
         return casos
     }
@@ -123,6 +130,8 @@ TestCase {
         w.contentItem.forceActiveFocus()
         passar(250)
         const f = foto(), ruins = []
+        const pasta = @PASTA@
+        if (pasta && d.tela === "TelaPainel") f.save(pasta + "/" + d.modo + "_painel.png")
         const cartoes = achar(w.contentItem, i => i.focoDoCartao !== undefined && Qt.colorEqual(i.color, Tema.cartaoDestaque), naJanela(), [])
         verify(cartoes.length > 0, "nenhum cartão em destaque")
         for (const c of cartoes) {
@@ -172,7 +181,12 @@ TestCase {
         }
         compare(ruins.join("; "), "", "a sombra do cartão se parte")
         // O aviso apareceu, baixo como nas telas de verdade: uma linha na janela larga, até duas no celular.
-        if (d.tela.indexOf("@") >= 0)
+        if (d.tela.startsWith("TelaVenda@")) {
+            // A situação da ficha passou a ser um selo, ao lado das abas ou abaixo delas.
+            const avisos = achar(w.contentItem, i => i.ehAviso === true, naJanela(), [])
+            verify(avisos.some(a => a.y >= a.area.y && a.fimY <= a.area.fimY && a.item.height < (d.l > 1000 ? 60 : 90)),
+                   "o aviso da venda não está inteiro à vista")
+        } else if (d.tela.indexOf("@") >= 0)
             verify(sombras.some(s => s.item.parent.height >= 36 && s.item.parent.height < (d.l > 1000 ? 60 : 90)),
                    "o aviso de uma linha não apareceu: " + sombras.map(s => Math.round(s.item.parent.height)))
     }
@@ -216,4 +230,8 @@ TestCase {
 
 if __name__ == "__main__":
     raiz = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parents[2]
-    raise SystemExit(bancada.rodar(raiz, CENA, casos=["CartaoTelas024::" + c for c in sys.argv[2:]], tempo=900))
+    cena = CENA.replace("@PASTA@", json.dumps(os.environ.get("RUSTINHO_CAPTURAS", "")))
+    api = bancada.API.replace("QtObject {", "QtObject {\n    signal conferirConsultas()", 1)
+    sistema = bancada.SISTEMA.replace("QtObject {", "QtObject {\n    signal salvou(int numero, string resposta)", 1)
+    raise SystemExit(bancada.rodar(raiz, cena, api=api, extras={"Sistema": sistema},
+                                  casos=["CartaoTelas024::" + c for c in sys.argv[2:]], tempo=900))

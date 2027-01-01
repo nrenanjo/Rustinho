@@ -6,7 +6,7 @@ import rustinho
 // uma trave só, que segue as setas e o mouse; o arrasto com freio; a folga do fim; o Tab que entra pela linha atual, passa
 // pelos botões dela e sai; e a linha atual sempre à vista quando se anda pelo teclado.
 // A linha atual é o `currentIndex`. As setas chegam aqui quando o cursor está na lista; a tela que fica com o cursor na
-// busca chama andarNaLista(1), andarNaLista(-1) e abrirLinhaAtual().
+// busca chama andarNaLista(1) e andarNaLista(-1). A própria linha recebe o Enter quando está com o foco.
 // Quem digita num campo da lista (de uma linha, do cabeçalho ou do rodapé) fica com o cursor. Mas a linha que se refaz, ou que
 // sai da vista sem ser a atual, leva o campo dela junto: a tela com campo na linha guarda cada letra.
 // A lista corta as linhas em reta: num quadro de cantos redondos, ela para antes da curva (bottomMargin: Tema.raioCartao; em
@@ -19,6 +19,8 @@ ListView {
     property int linhasPorPagina: 8
     // Falso onde o cursor mora numa caixa ou num campo da linha: o ponteiro que passa por outra não o tira de lá.
     property bool seguirMouse: true
+    // A altura do que flutua por cima do pé da lista ("Limpar filtros"): as setas não param uma linha embaixo dele.
+    property real cobertoEmbaixo: 0
 
     clip: true
     currentIndex: -1
@@ -78,6 +80,10 @@ ListView {
             return
         const antes = currentIndex, sentido = passo < 0 ? -1 : 1
         const alvo = antes < 0 ? _primeiraAVista() : Math.max(0, Math.min(count - 1, antes + passo))
+        // Na ponta não há para onde ir. A procura de volta é só para o alvo que não abre nada, ou para sair de um desses (a
+        // lista que nasce no título de um grupo).
+        if (alvo === antes && (!currentItem || currentItem.recebeTrave !== false))
+            return _mostrar()
         for (const [de, vai] of [[alvo, sentido], [alvo - sentido, -sentido]]) {
             for (let i = de; i >= 0 && i < count && i !== antes; i += vai) {
                 _por(i, true)
@@ -125,10 +131,6 @@ ListView {
         const r = i < 0 || i >= count || !model ? undefined : typeof model.get === "function" ? model.get(i) : model[i]
         return r && typeof r === "object" ? r.id ?? r.chave ?? r.numero : undefined
     }
-    function abrirLinhaAtual() {
-        if (currentItem && currentItem.recebeTrave !== false && typeof currentItem.abriuLinha === "function")
-            currentItem.abriuLinha()
-    }
     function _mostrar() {
         if (currentIndex < 0 || !currentItem)
             return
@@ -139,7 +141,9 @@ ListView {
     }
     // O Tab chegou à linha atual, que pode ter ficado longe. O clique num botão dela não rola nada.
     function _mostrarOCursor() {
-        if (!_acabou && currentItem && currentItem.cursorNaLinha)
+        // O foco chegou antes da tecla de página. Não desfaça a rolagem para criar folga na linha já inteira.
+        if (!_acabou && currentItem && currentItem.cursorNaLinha
+                && (currentItem.y < contentY || currentItem.y + currentItem.height > contentY + height - (lista.cobertoEmbaixo || 0)))
             _mostrar()
     }
     onCurrentIndexChanged: {
@@ -219,7 +223,7 @@ ListView {
             _campo.forceActiveFocus()
     }
     // A janelinha ou o menu que está com o cursor (também a janelinha em que esta lista mora).
-    readonly property Item _comOCursor: Overlay.overlay ? Array.from(Overlay.overlay.visibleChildren).find(i => i.activeFocus) || null : null
+    readonly property Item _comOCursor: Overlay.overlay ? Array.from(Overlay.overlay.visibleChildren).find(i => i && i.activeFocus) || null : null
     property Item _minhaJanelinha: null
     property bool _tinhaCursor: false
     property bool _saindo: false

@@ -5,9 +5,10 @@ núcleo de mentira.
 - busca (Enter e F11 abrem Peças com o texto), Colar e Copiar nas pontas da barra, "F11" dentro dela;
 - pílulas: abrir, "em breve", estrelinha (fixar e soltar, até 4), toque longo, Rascunhos com a contagem;
 - teclado do `05` §13.2: Tab, setas, Início, Fim e Esc;
-- avisos e "Continuar de onde parou?" continuam como estão, até a tela dos avisos chegar;
+- os avisos, a queda e a senha nova que não valeu são pílulas do abismo (as regras delas estão em qml_023_inicio.py): aqui, o
+  que elas fazem com o resto do Início;
 - saudação, nome comprido (o ramo da Cerejeira cede primeiro), data, loja e computador; a grade inteira em 1366 × 768;
-- as dicas do mouse, "a senha nova não valeu", a rolagem que segue o foco e o Tab com a grade rolada.
+- as dicas do mouse, a rolagem que segue o foco e o Tab com a grade rolada.
 
 Cada prova reprova se a função dela for desligada.
 
@@ -20,6 +21,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "bancada024"))
 import bancada  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import qml_024_configuracoes as loja  # noqa: E402
 
 CENA = """
 import QtQuick
@@ -39,6 +42,7 @@ TestCase {
     property var trabalhos: ({ok: true, dados: {meus: [], deOutroCaixa: [], deUsuariosDesativados: [], deixadosNaQueda: [],
                                                 outrosAtivos: {usuariosComTrabalho: 0, totalTrabalhos: 0}}})
     readonly property var funcoes: @FUNCOES@
+""" + loja.NUCLEO_CONFIG + """
 
     // ---- o núcleo de mentira: a mesma conta do menu.rs (as fixadas primeiro, até quatro) ----
     function menu() {
@@ -58,13 +62,17 @@ TestCase {
         trabalhos = {ok: true, dados: {meus: [], deOutroCaixa: [], deUsuariosDesativados: [], deixadosNaQueda: [],
                                        outrosAtivos: {usuariosComTrabalho: 0, totalTrabalhos: 0}}}
         Tema.tema = "dely"
+        const dados = novoNucleo()
         Api.respostas = {
+            config_ler: {ok:true, dados:dados.config}, gerente_ler: {ok:true, dados:dados.permissoes},
+            sync_ler: {ok:true, dados:dados.sync}, backup_ler: {ok:true, dados:dados.backup},
             menu: () => menu(), menu_fixar: d => fixar(d), menu_usar: {ok: true, dados: null},
             avisos_do_dia: () => copia({ok: true, dados: avisos}), trabalho_listar: () => copia(trabalhos),
             permissao: {ok: true, dados: {pode: true}},
             trabalho_queda_vista: {ok: true, dados: null},
-            aviso_esconder: {ok: true, dados: null}, aviso_minimizar: {ok: true, dados: null}, aviso_resolver: {ok: true, dados: null},
-            lembranca_ler: {ok: true, dados: {de: "u1", estado: null}}, lembranca_guardar: {ok: true, dados: {guardado: true}},
+            aviso_dispensar: {ok: true, dados: {dispensado: true}}, aviso_resolver: {ok: true, dados: null},
+            lembranca_ler: {ok: true, dados: {de: "u1", estado: null}},
+            lembranca_guardar: d => ({ok:true,dados:{guardado:d.estado!==null,apagado:d.estado===null}}),
             produtos_buscar: {ok: true, dados: {itens: [], total: 0, temMais: false}},
             caixa_estado: {ok: true, dados: {aberto: false, resumo: null, caixa: "Caixa 1", historico: [], lojaToda: false, gaveta: null,
                                           souGaveta: false, caixaDaLoja: null, computadores: []}}
@@ -119,7 +127,7 @@ TestCase {
     function pilha() { return todos(w.contentItem, i => typeof i.pop === "function" && i.depth !== undefined)[0] }
     function atual() { return pilha().currentItem }
     function naTela(nome) { return String(atual()).indexOf(nome) === 0 }
-    function aviso() { return findChild(w.contentItem, "cartaoDoAviso") }
+    function aviso() { return w.avisosDoAbismo }
     function lugar(i) { return i.mapToItem(w.contentItem, 0, 0) }
     function dentro(i, de) {
         const a = lugar(i), b = lugar(de)
@@ -186,7 +194,8 @@ TestCase {
         verify(b.entrada.activeFocus)
     }
     function test_lembranca() {
-        Api.respostas.lembranca_ler = d => ({ok: true, dados: {de: "u1", estado: d.tela === "TelaInicio" ? {busca: "filtro de óleo"} : null}})
+        const nome = "busca/TelaInicio"
+        Api.respostas.lembranca_ler = d => ({ok: true, dados: {de: "u1", estado: d.tela === nome ? {textos:{"inicio/":"filtro de óleo"}} : null}})
         inicio()
         const b = campo()
         compare(b.entrada.text, "filtro de óleo", "a busca não voltou")
@@ -194,11 +203,20 @@ TestCase {
         Api.chamados = []
         keyClick(Qt.Key_X)
         compare(b.entrada.text, "x")
-        tryVerify(() => pedidos("lembranca_guardar").some(x => x.tela === "TelaInicio" && x.estado.busca === "x"), 1500, "LEMBRANCA")
+        verify(pedidos("lembranca_guardar").some(x => x.tela === nome && x.estado?.textos["inicio/"] === "x"), "LEMBRANCA imediata")
         // Quem já buscou não reencontra a busca velha.
         keyClick(Qt.Key_Return)
-        const ultima = () => pedidos("lembranca_guardar").filter(x => x.tela === "TelaInicio").pop()
-        tryVerify(() => naTela("TelaPecas") && ultima().estado.busca === "", 1500, "LEMBRANCA de uma busca já feita")
+        const ultima = () => pedidos("lembranca_guardar").filter(x => x.tela === nome).pop()
+        tryVerify(() => naTela("TelaPecas") && ultima().estado.textos["inicio/"] === "", 1500, "LEMBRANCA de uma busca já feita")
+    }
+
+    function test_limpar_ao_sair_do_inicio() {
+        inicio()
+        const b=campo()
+        keyClick(Qt.Key_X)
+        compare(b.entrada.text,"x")
+        w.trocarPara("TelaPecas",{})
+        tryVerify(()=>pedidos("lembranca_guardar").some(x=>x.tela==="busca/TelaInicio" && x.estado===null && x.de==="u1"))
     }
 
     // ---- pílulas ----
@@ -427,29 +445,47 @@ TestCase {
         verify(pilula("caixa").activeFocus && naTela("TelaInicio") && pilha().depth === 1, "ESC")
     }
 
-    // ---- avisos, queda e releitura: continuam aqui até a tela dos avisos chegar ----
+    // ---- os avisos, a queda e a releitura, nas pílulas do abismo ----
     function umAviso(id, mais) {
-        return Object.assign({id: id, titulo: "Aviso " + id, tituloLongo: "Aviso " + id, texto: "", atraso: "", funcao: "pecas", categoria: "atencao",
-                              minimizado: false, acao: "Ver " + id, resolver: "", descricao: "O que houve.", resumo: "", detalhes: [], alvo: "", secao: ""}, mais)
+        const a = Object.assign({id: id, titulo: "Aviso " + id, tituloLongo: "Aviso " + id, texto: "", atraso: "", funcao: "pecas", categoria: "atencao",
+                                 minimizado: false, acao: "Ver " + id, resolver: "", descricao: "O que houve.", resumo: "", detalhes: [], alvo: "", secao: "",
+                                 classe: "acao", frase: "Aviso " + id + ".", marca: "", grave: false, parado: false, guardado: false, assunto: id,
+                                 juntos: null}, mais)
+        return Object.assign({botoes: [umBotao("Ver " + id, "abrir", {funcao: a.funcao, secao: a.secao, alvo: a.alvo})]}, a)
     }
+    function umBotao(nome, acao, mais) {
+        return Object.assign({nome: nome, acao: acao, funcao: "", secao: "", vista: "", alvo: ""}, mais)
+    }
+    function pilulas() { return todos(raizDaJanelinha(), i => i.objectName === "pilulaDoAviso" && !i.saindo) }
     function notificacao(id) {
-        const n = todos(t, i => i.aviso !== undefined && i.minimizado !== undefined && i.aviso.id === id && aVista(i))[0]
-        verify(n, "o aviso " + id + " não está no Início")
+        const n = pilulas().find(i => i.texto === "Aviso " + id + ".")
+        verify(n, "o aviso " + id + " não está no Início: " + pilulas().map(i => i.texto))
         return n
     }
+    function botoes(em) { return todos(em, i => i.text !== undefined && i.clicked !== undefined && i.visible) }
     function clicar(em, rotulo) {
-        const b = todos(em, i => i.text === rotulo && i.clicked !== undefined && aVista(i))[0]
+        const b = botoes(em).find(i => i.text === rotulo)
         verify(b, "não achei o botão " + rotulo)
+        assentado()
         mouseClick(b)
         assentar(w.contentItem, 60)
     }
+    // Enquanto o vão abre, o clique é de quem mirava a tela de antes.
+    function assentado() { passar(700) }
+    // A releitura de 20 s.
+    function reler() {
+        const relogio = Array.from(t.data).find(x => x && x.interval === 20000 && x.repeat === true)
+        verify(relogio && relogio.running, "RELEITURA parada com o Início à vista")
+        relogio.triggered()
+        return relogio
+    }
     function test_avisos_destinos_data() {
-        return [{tag: "receber", mais: {funcao: "vender"}, tela: "TelaReceber"},
+        return [{tag: "receber", mais: {funcao: "receber"}, tela: "TelaReceber"},
                 {tag: "cheques", mais: {funcao: "financeiro"}, tela: "TelaFinanceiro"},
                 {tag: "oficina_prontas", mais: {funcao: "oficina"}, tela: "TelaOrdens"},
                 {tag: "encomendas", mais: {funcao: "estoque"}, tela: "TelaEstoque"},
-                {tag: "xml_pendencias", mais: {}, tela: "TelaPendenciasXml"},
-                {tag: "senha.u1", mais: {funcao: "configuracoes"}, tela: "TelaConfiguracoes"},
+                {tag: "xml_pendencias", mais: {secao: "pendencias_xml"}, tela: "TelaPendenciasXml"},
+                {tag: "senha.u1", mais: {funcao: "usuarios"}, tela: "TelaUsuarios"},
                 {tag: "backup", mais: {funcao: "configuracoes", secao: "backup"}, tela: "TelaConfiguracoes"}]
     }
     function test_avisos_destinos(d) {
@@ -459,27 +495,27 @@ TestCase {
         tryVerify(() => naTela(d.tela), 1500, "AVISO_ABRE " + d.tag + ": " + atual())
     }
     function test_avisos_acoes() {
-        avisos = [umAviso("conta", {resolver: "Conferi", categoria: "critica", alvo: "c1"}), umAviso("nota", {}),
-                  umAviso("quieto", {minimizado: true}), umAviso("depois", {funcao: "nao_existe"})]
+        avisos = [umAviso("conta", {resolver: "Conferi", categoria: "critica", alvo: "c1", botoes: [umBotao("Conferi", "resolver")]}),
+                  umAviso("nota", {}), umAviso("depois", {funcao: "nao_existe"})]
         inicio()
-        compare(todos(t, i => i.aviso !== undefined && i.minimizado !== undefined && i.aviso.id === "depois").length, 0,
-                "AVISO_SEM_FUNCAO apareceu")
-        verify(notificacao("quieto").minimizado && !notificacao("nota").minimizado)
+        // O aviso de uma função que este Rustinho não conhece aparece, sem um botão que não leva a nada.
+        compare(botoes(notificacao("depois")).length, 0, "AVISO_SEM_FUNCAO com botão")
         clicar(notificacao("conta"), "Conferi")
         compare(JSON.stringify(pedidos("aviso_resolver")), JSON.stringify([{id: "conta", alvo: "c1"}]), "CONFERI")
-        notificacao("nota").minimizar(true)
-        compare(JSON.stringify(pedidos("aviso_minimizar")), JSON.stringify([{id: "nota", minimizado: true}]), "MINIMIZAR")
-        verify(notificacao("nota").minimizado)
-        notificacao("nota").esconder()
-        compare(pedidos("aviso_esconder").map(x => x.id).join(), "nota", "ESCONDER")
+        compare(pedidos("aviso_dispensar").length, 0, "o botão dispensou")
+        assentado()
+        mouseClick(notificacao("nota"), 30, notificacao("nota").height / 2)
+        compare(JSON.stringify(pedidos("aviso_dispensar")), JSON.stringify([{id: "nota", marca: ""}]), "DISPENSAR")
     }
     function test_desfazer_lote() {
-        avisos = [umAviso("xml_certezas", {acao: "Desfazer", resolver: "Ver a lista", alvo: "lote:L7"})]
-        Api.respostas.xml_lote_itens = {ok: true, dados: [{acao: "criar"}, {acao: "ligar"}]}
+        avisos = [umAviso("xml_certezas", {classe: "noticia", resolver: "Ver a lista", alvo: "lote:L7",
+                                           botoes: [umBotao("Desfazer", "desfazer_lote", {alvo: "lote:L7"})]})]
+        Api.respostas.xml_lote_itens = {ok: true, dados: {itens:[{acao: "criar"}, {acao: "ligar"}],desativarCriadas:true}}
         Api.respostas.xml_lote_desfazer = {ok: true, dados: null}
         inicio()
         clicar(notificacao("xml_certezas"), "Desfazer")
         compare(pedidos("xml_lote_itens").map(x => x.lote).join(), "L7")
+        compare(pedidos("xml_lote_itens")[0].preverDesfazer,true)
         tryVerify(() => texto(w.Overlay ? w.Overlay.overlay : w.contentItem, "Desfazer este lote?") || texto(raizDaJanelinha(), "Desfazer este lote?"), 1500, "DESFAZER não perguntou")
         compare(pedidos("xml_lote_desfazer").length, 0, "desfez sem perguntar")
         // Com a pergunta na tela, o F11 não abre Peças por trás dela.
@@ -495,77 +531,76 @@ TestCase {
         verify(w.trocarPara("TelaInicio"))
         passar(300)
         t = findChild(w.contentItem, "telaInicio")
-        const faixa = findChild(t, "faixaContinuarTrabalho")
-        verify(faixa && aVista(faixa) && texto(faixa, "Continuar de onde parou?"), "QUEDA")
+        const faixa = pilulas()[0]
+        verify(faixa && faixa.texto.indexOf("Você tinha 1 rascunho em andamento quando o Rustinho fechou.") === 0, "QUEDA")
+        compare(botoes(faixa).map(b => b.text).join(), "Continuar,Agora não")
         compare(pedidos("trabalho_queda_vista").length, 1)
         Api.chamados = []
         clicar(faixa, d.tag)
         compare(pedidos("trabalho_abrir").map(x => x.id).join(), d.tag === "Continuar" ? "r2" : "", "QUEDA " + d.tag)
-        verify(!aVista(faixa), "a faixa ficou")
+        tryVerify(() => pilulas().every(p => p.texto.indexOf("Você tinha") < 0), 1500, "a pílula ficou")
         verify(texto(pilula("rascunhos"), "2 guardados"), "os rascunhos sumiram")
     }
     function test_releitura() {
         inicio()
-        const relogio = Array.from(t.data).find(x => x && x.interval === 20000 && x.repeat === true)
-        verify(relogio && relogio.running, "RELEITURA parada com o Início à vista")
         t.agora = new Date(2020, 0, 1, 9)
         avisos = [umAviso("chegou", {})]
-        relogio.triggered()
+        const relogio = reler()
         verify(notificacao("chegou"), "RELEITURA")
         compare(t.agora.getFullYear() > 2020, true, "a hora da saudação não andou")
         verify(w.abrir("TelaRascunhos", {}) !== null)
         tryVerify(() => naTela("TelaRascunhos") && !relogio.running, 1500, "RELEITURA escondido")
     }
-    // Um aviso no alto empurra a tela para baixo: as pílulas continuam respondendo, no lugar novo.
+    // O aviso que chega abre o abismo embaixo e não empurra nada: as pílulas que sobram à vista continuam respondendo.
     function test_aviso_empurra() {
-        avisos = [umAviso("critico", {categoria: "critica"})]
         tamanho(1366, 560)
         inicio()
         const p = pilula("orcamentos"), y = lugar(p).y
-        w.avisar("Guardado.", "info")
+        avisos = [umAviso("critico", {categoria: "critica", grave: true})]
+        reler()
         passar(900)
-        verify(lugar(p).y > y, "o aviso não empurrou a tela")
+        compare(lugar(p).y, y, "o aviso empurrou a tela")
+        compare(w.contentItem.height, 560 - 96, "o abismo não abriu")
         for (const id of ordemFixa)
             compare(pilula(id).pode, dentroEmParte(pilula(id)), "EMPURRADA " + id)
         verify(!pilula("rascunhos").pode, "nada saiu da vista: a prova não vale")
         mouseClick(p, 90, p.height / 2)
         tryVerify(() => naTela("TelaOrcamentos"), 1500, "EMPURRADA")
     }
-    // O aviso empurra a tela aos poucos, e a grade refaz a conta de onde está a área dela. Com o computador engasgado, a
+    // O vão encolhe a tela aos poucos, e a grade refaz a conta de onde está a área dela. Com o computador engasgado, a
     // conta parava no caminho: as pílulas de baixo ficavam à vista e não recebiam o clique.
     function test_area_de_clicar_acompanha_a_descida() {
-        avisos = [umAviso("critico", {categoria: "critica"})]
         tamanho(1366, 560)
         inicio()
         const p = pilula("orcamentos"), y = lugar(p).y, f = findChild(t, "gradeDoInicio").rolagem
         const confere = quando => fuzzyCompare(p.areaVisivel.y, lugar(f).y + f.contentY, 0.5, "AREA_VELHA " + quando)
         confere("sem o aviso")
         w.avisar("Guardado.", "info")
-        tryVerify(() => lugar(p).y > y + 50, 5000, "o aviso não empurrou a tela")
+        tryVerify(() => w.contentItem.height === 560 - 96, 5000, "o abismo não abriu")
+        compare(lugar(p).y, y, "o aviso empurrou a tela")
         passar(400)
         confere("com o aviso")
-        aviso().ativo = false
-        tryVerify(() => lugar(p).y === y, 5000, "a tela não voltou")
+        aviso().esvaziar()
+        tryVerify(() => w.contentItem.height === 560, 5000, "a tela não voltou")
         confere("depois do aviso")
     }
     function dentroEmParte(p) {
         const f = findChild(t, "gradeDoInicio").rolagem, a = lugar(p).y, b = lugar(f).y
         return a + p.height > b && a < b + f.height
     }
-    // Muitos avisos em cima: a grade fica toda fora da vista, e o Tab chega nela do mesmo jeito.
-    function test_grade_escondida() {
-        const l = []
-        for (let i = 0; i < 6; ++i)
-            l.push(umAviso("critico" + i, {categoria: "critica"}))
-        avisos = l
+    // Muitos avisos: os do vão (dois na janela baixa) não escondem a grade inteira, e o Tab chega nela do mesmo jeito.
+    function test_muitos_avisos() {
+        avisos = [0, 1, 2, 3, 4, 5].map(i => umAviso("critico" + i, {categoria: "critica", grave: true}))
         tamanho(1280, 560)
         inicio()
         const f = findChild(t, "gradeDoInicio").rolagem
-        verify(lugar(pilula("vender")).y > lugar(f).y + f.height, "a grade está à vista: a prova não vale")
+        passar(600)
+        compare(w.contentItem.height, 560 - 166, "o vão não é o de dois avisos: a prova não vale")
+        verify(dentroEmParte(pilula("vender")), "GRADE_ESCONDIDA pelos avisos")
         campo().entrada.forceActiveFocus()
         for (let i = 0; i < 40 && !pilula("vender").activeFocus; ++i)
             keyClick(Qt.Key_Tab)
-        verify(pilula("vender").activeFocus && dentro(pilula("vender"), f), "GRADE_ESCONDIDA")
+        verify(pilula("vender").activeFocus && dentro(pilula("vender"), f), "TAB_COM_AVISOS")
     }
 
     // Com a grade rolada, a primeira pílula está fora da vista: o Tab para nela do mesmo jeito e segue a ordem da grade.
@@ -601,27 +636,21 @@ TestCase {
         keyClick(Qt.Key_Backtab)
         verify(foco() === copiar, "o Shift+Tab da primeira pílula não voltou para Copiar: " + foco())
     }
-    // Os botões dos avisos ficam na mesma área que rola: o Tab que chega num deles o traz para a vista.
-    function test_foco_nos_botoes_dos_avisos() {
-        avisos = [0, 1, 2, 3, 4, 5].map(i => umAviso("critico" + i, {categoria: "critica"}))
+    // O que a pessoa dispensou e ainda vale fica na luzinha: o Tab chega nela, à vista, e a tecla de espaço mostra os avisos.
+    function test_tab_na_luzinha() {
+        avisos = [umAviso("critico", {categoria: "critica", grave: true, guardado: true})]
         tamanho(1280, 560)
         inicio()
-        const f = findChild(t, "gradeDoInicio").rolagem
+        const luz = findChild(t, "luzDosAvisos")
+        verify(luz && aVista(luz), "a luzinha não acendeu")
+        compare(pilulas().length, 0, "o dispensado apareceu sozinho")
         campo().entrada.forceActiveFocus()
-        let fora = 0, vistos = 0
-        for (let i = 0; i < 40 && vistos < 6; ++i) {
-            const antes = f.contentY
+        for (let i = 0; i < 40 && !luz.activeFocus; ++i)
             keyClick(Qt.Key_Tab)
-            const b = foco()
-            if (!b || String(b.text).indexOf("Ver critico") !== 0)
-                continue
-            ++vistos
-            if (lugar(b).y + b.height + (f.contentY - antes) > lugar(f).y + f.height)
-                ++fora
-            verify(dentro(b, f), "SEGUIR_FOCO: " + b.text + " fora da vista")
-        }
-        compare(vistos, 6, "o Tab não passou pelos seis avisos")
-        verify(fora > 0, "todos já estavam à vista: a prova não vale")
+        verify(luz.activeFocus && dentro(luz, w.contentItem), "TAB_NA_LUZINHA")
+        keyClick(Qt.Key_Space)
+        assentar(w.contentItem, 60)
+        verify(notificacao("critico"))
     }
 
     // Rolar com o foco numa pílula que sai da vista e volta: a tela anda só o que a pessoa rolou, sem tranco.
@@ -746,16 +775,17 @@ TestCase {
     }
     // 010 (T017, B-5): só quem entrou lê que a senha nova não valeu, e só quando não valeu.
     function test_senha_nova_nao_valeu() {
+        const frase = "A senha nova que você criou aqui não valeu: vale a que foi trocada no outro computador."
         inicio()
-        const n = findChild(t, "senhaNovaNaoValeu"), frase = "A senha nova que você criou aqui não valeu: vale a que foi trocada no outro computador."
-        verify(n && !aVista(n), "a frase aparece sem motivo")
+        compare(pilulas().length, 0, "a frase aparece sem motivo")
         w.estado = {usuario: {id: "u1", nome: "Ana Souza"}, loja: "Loja", caixa: "Caixa 1", senhaNovaNaoValeu: frase}
         assentar(w.contentItem, 40)
-        verify(aVista(n) && n.height > 0, "SENHA_NOVA_NAO_VALEU")
-        compare(n.text, frase)
+        compare(pilulas().map(p => p.texto).join("|"), frase, "SENHA_NOVA_NAO_VALEU")
         for (const [l, a] of [[1366, 768], [400, 800]]) {
             tamanho(l, a)
-            verify(!n.truncated && lugar(n).x + n.contentWidth <= l && lugar(n).y + n.height <= lugar(campo()).y, "a frase não cabe em " + l)
+            passar(300)
+            const n = todos(pilulas()[0], i => i.text === frase && i.truncated !== undefined)[0]
+            verify(n && !n.truncated && n.contentWidth <= n.width + 1 && n.contentHeight <= pilulas()[0].height, "a frase não cabe em " + l)
         }
     }
     function todosOsObjetos(i) { return Array.from(i.data).concat(Array.from(i.resources)) }
@@ -884,4 +914,5 @@ if __name__ == "__main__":
     if faltam:
         raise SystemExit(f"REPROVADO: ícones do menu sem desenho: {faltam}")
     cena = CENA.replace("@FUNCOES@", json.dumps(menu, ensure_ascii=False))
-    raise SystemExit(bancada.rodar(raiz, cena, casos=["InicioNovo024::" + c for c in sys.argv[2:]], tempo=400))
+    raise SystemExit(bancada.rodar(raiz, cena, api=loja.API, extras={"Sistema": loja.SISTEMA},
+                                   casos=["InicioNovo024::" + c for c in sys.argv[2:]], tempo=400))

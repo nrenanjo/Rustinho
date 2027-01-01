@@ -12,7 +12,7 @@ só no `-wal`), copiada para uma pasta de dados de teste.
   pasta "lojas-guardadas" não existe.
 - L4a (parecer 95, M-1): durante a guarda (demorada por um acompanhante grande), a espera "Guardando a loja antiga…"
   aparece e a tela de erro não fica por cima dela.
-- L4: confirmar leva à boas-vindas da Beta ("Bem-vindo. Vamos preparar…"), com o aviso de onde a loja antiga ficou.
+- L4: confirmar leva às boas-vindas da Beta, com o aviso de onde a loja antiga ficou.
 - L5: a loja antiga está em "lojas-guardadas/<data e hora>/", com os nomes originais e os mesmos bytes da amostra (o
   `.db` e o `-wal`); o `.db` da pasta de dados (se já existir) é uma loja da Beta, sem usuários.
 - L6: nenhum TypeError nem ReferenceError no registro do programa.
@@ -34,7 +34,7 @@ import time
 
 os.environ.setdefault("RUSTINHO_TELA", ":92")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from telas_d09 import RAIZ, TELA, Rustinho, conferir, simples  # noqa: E402
+from telas_d09 import RAIZ, TELA, Rustinho, conferir, pilula_no_vao, simples  # noqa: E402
 import tela_virtual  # noqa: E402
 
 AMOSTRAS = os.path.join(RAIZ, "nucleo", "tests", "amostras_beta")
@@ -42,7 +42,7 @@ TEXTO_BETA = "Esta loja é de uma versão anterior do Rustinho"
 BOTAO = "Começar uma loja nova neste computador"
 PERGUNTA = "Começar uma loja nova?"
 CONFIRMAR = "Começar a loja nova"
-BOAS_VINDAS = "Bem-vindo. Vamos preparar este"
+BOAS_VINDAS = "Vamos preparar este computador para a loja."
 AVISO = "Os dados da loja antiga ficaram guardados em"
 ESPERA = "Guardando a loja antiga"
 
@@ -128,9 +128,10 @@ def roteiro(fotos):
         tx = esperar(r, ESPERA, 8.0)
         tudo_certo &= conferir("L4a: durante a guarda, a espera aparece sem a tela de erro", r.foto("-L4a"), tx,
                                tem=[ESPERA], nao_tem=[TEXTO_BETA, BOTAO])
-        tx = esperar(r, BOAS_VINDAS, 180.0)
+        esperar(r, BOAS_VINDAS, 180.0)
+        tx = r.esperar_vao(lambda t: pilula_no_vao(t, AVISO) == "")
         tudo_certo &= conferir("L4: a loja nova começa na boas-vindas, com o aviso", r.foto("-L4"), tx,
-                               tem=[BOAS_VINDAS, AVISO, "lojas-guardadas/"], nao_tem=[TEXTO_BETA, BOTAO])
+                               tem=[BOAS_VINDAS, AVISO, "lojas-guardadas/"], nao_tem=[TEXTO_BETA, BOTAO]) and not pilula_no_vao(tx, AVISO)
     finally:
         r.fechar()
     subpastas = sorted(os.listdir(guardadas)) if os.path.isdir(guardadas) else []

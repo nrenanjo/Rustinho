@@ -383,9 +383,13 @@ def amostra(res, nome, foto, x, y, alvo, r=2):
 
 def amostra_da_acao(res, nome, foto, x, y, cores):
     """024 (T064 e T066): o botão principal e a pílula escolhida têm o degradê deitado de `acaoInicio` a `acaoFim`."""
-    m = media(foto, x, y)
-    return res.conferir(f"{nome}: {hx(m)} no degradê de {cores['acaoInicio']} a {cores['acaoFim']}",
-                        no_degrade(m, cores["acaoInicio"], cores["acaoFim"]), f"em ({x}, {y}), ±{TOLERANCIA}")
+    a, b = cores["acaoInicio"], cores["acaoFim"]
+    pontos = [media(foto, x + dx, y) for dx in (-24, 0, 24)]
+    direcao = [q - p for p, q in zip(rgb(a), rgb(b))]
+    posicoes = [sum(c * d for c, d in zip(m, direcao)) for m in pontos]
+    return res.conferir(f"{nome}: {' → '.join(map(hx, pontos))} no degradê de {a} a {b}",
+                        all(no_degrade(m, a, b) for m in pontos) and posicoes[0] < posicoes[1] < posicoes[2],
+                        f"em ({x} ±24, {y}), ±{TOLERANCIA}")
 
 
 def papel(cores, x, y, largura=1280, altura=760):
@@ -419,6 +423,9 @@ def onde(r, texto):
     return p
 
 
+ABAS_DA_LOJA = ("Loja", "Vendas", "Crediário", "Simultaneidade", "Fiscal", "Gerente")
+
+
 def a1_trocar_e_persistir(res, fotos, modelo, cores):
     pasta = nova_loja(modelo)
     try:
@@ -431,7 +438,16 @@ def a1_trocar_e_persistir(res, fotos, modelo, cores):
                          all(r.posicao(nome) is None for nome in OPCOES.values()))
             x, y = onde(r, "Configurações")
             xdo("mousemove", str(x), str(y), "click", "1")
-            time.sleep(0.8)
+            # Dono, 29/12/2026: o que é de cada pessoa abre sem senha (a Aparência também). O que é da loja nem aparece, e
+            # o botão "Senha do gerente" o abre (conferido no fim, com a volta).
+            limite = time.monotonic() + 8
+            while not r.posicao("Aparência") and time.monotonic() < limite:
+                time.sleep(.1)
+            livre = (r.posicao("Aparência") and r.posicao("Senha do gerente") and not r.posicao("Liberar")
+                     and not any(r.posicao(aba) for aba in ABAS_DA_LOJA))
+            res.conferir("A1 Configurações abre sem senha, só com as abas de cada pessoa", bool(livre))
+            if not livre:
+                return
             x, y = onde(r, "Aparência")
             xdo("mousemove", str(x), str(y), "click", "1")
             time.sleep(0.8)
@@ -449,7 +465,7 @@ def a1_trocar_e_persistir(res, fotos, modelo, cores):
                              any(t == f"TESTE_ARTE:0|1|tema019-{fonte}-2x.png" for _, _, t in r.textos()))
                 fundo = papel(cores_do_tema(modo), 640, 740)
                 amostra(res, f"A1 {nome}: fundo aplicado", r.foto_janela("-" + modo), 640, 740, fundo)
-                res.conferir(f"A1 {nome}: gravado sem senha", config(pasta, "tela_tema") == modo)
+                res.conferir(f"A1 {nome}: gravado sem nova senha", config(pasta, "tela_tema") == modo)
                 res.conferir(f"A1 {nome}: tela_escura coerente",
                              config(pasta, "tela_escura") == ("1" if modo.endswith("_noite") else "0"))
             r.redimensionar(340, 480)
@@ -464,6 +480,23 @@ def a1_trocar_e_persistir(res, fotos, modelo, cores):
             res.conferir("T019_SEM_GRAVAR", config(pasta, "tela_tema") == "cerejeira_noite"
                          and any(t.endswith("|cerejeira_noite") and t.startswith("TESTE_FUNDO:")
                                  for _, _, t in r.textos()))
+            # A senha permite ver o que é da loja sem trocar a operadora.
+            pediu = r.clicar("Senha do gerente") and base.no_cartao_do_vao(
+                r.esperar_vao(lambda t: base.no_cartao_do_vao(t, "Liberar")), "Liberar")
+            res.conferir("A1 o botão \"Senha do gerente\" pede a senha no vão", bool(pediu))
+            if pediu:
+                xdo("type", "--delay", "60", base.SENHA["Ana"])
+                xdo("key", "Return")
+            limite = time.monotonic() + 8
+            while not r.posicao("Loja") and time.monotonic() < limite:
+                time.sleep(.1)
+            res.conferir("A1 com a senha, as abas da loja aparecem", all(r.posicao(aba) for aba in ABAS_DA_LOJA))
+            voltou = r.clicar_seta_de_cima()
+            limite = time.monotonic() + 8
+            while voltou and not base.inicio_cumprimenta(r.textos(), "Bia") and time.monotonic() < limite:
+                time.sleep(.1)
+            res.conferir("A1 a senha da Ana manteve a Bia na sessão",
+                         voltou and base.inicio_cumprimenta(r.textos(), "Bia"))
         finally:
             r.fechar()
         r = abrir(res, pasta, "Nenhuma", {}, fotos, "a1-reaberto")
@@ -520,9 +553,11 @@ def a3_cores_do_roxo(res, fotos, modelo, cores):
             r.fechar()
         r = abrir(res, pasta, "TelaConfiguracoes", {"secao": "aparencia"}, fotos, "a3-aparencia")
         try:
-            x, y = onde(r, "Cerejeira")
-            amostra(res, "A3 Aparência: tema escolhido", r.foto_janela(), x, y + 12,
-                    cores["seletorAtivo"], r=0)
+            foto = r.foto_janela()
+            x, y, w, h = base.geos_de(r.textos(), "tema_cerejeira")[0]
+            amostra(res, "A3 Aparência: fundo da opção escolhida", foto, x + w // 2, y + 8, cores["selecao"])
+            amostra(res, "A3 Aparência: ação da prévia", foto, x + w // 4, y + 28, cores["acao"])
+            amostra(res, "A3 Aparência: cartão da prévia", foto, x + 3 * w // 4, y + 28, cores["cartao"])
         finally:
             r.fechar()
         # Peças
@@ -533,9 +568,11 @@ def a3_cores_do_roxo(res, fotos, modelo, cores):
             precos = sorted((y, x) for x, y, t in r.textos() if t.startswith("R$ ") and x > 1000)
             if len(precos) < 3:
                 raise RuntimeError(f"Peças: menos de 3 linhas (veja {r.saida})")
-            amostra(res, "A3 Peças: linha escolhida (1ª)", foto, 40, precos[0][0], cores["atual"])
-            amostra(res, "A3 Peças: faixa escura (2ª)", foto, 40, precos[1][0], cores["roxoFaixaEscura"])
-            amostra(res, "A3 Peças: faixa clara (3ª)", foto, 40, precos[2][0], cores["roxoFaixaClara"])
+            esquerda = base.geos_de(r.textos(), "listaDePecas")[0][0]
+            amostra(res, "A3 Peças: marca da linha escolhida", foto, esquerda + 2, precos[0][0], cores["atual"], r=1)
+            amostra(res, "A3 Peças: fundo da linha escolhida", foto, esquerda + 10, precos[0][0], cores["selecao"])
+            amostra(res, "A3 Peças: faixa escura (2ª)", foto, esquerda + 10, precos[1][0], cores["roxoFaixaEscura"])
+            amostra(res, "A3 Peças: faixa clara (3ª)", foto, esquerda + 10, precos[2][0], cores["roxoFaixaClara"])
             x, y = onde(r, "Nova peça")
             amostra_da_acao(res, "A3 Peças: botão principal (Nova peça)", foto, x, y + 14, cores)
             x, y = onde(r, "Importar XML")
@@ -548,14 +585,15 @@ def a3_cores_do_roxo(res, fotos, modelo, cores):
         r = abrir(res, pasta, "TelaConfiguracoes", {"secao": "caixas"}, fotos, "a3-roxo-configuracoes-caixas")
         try:
             foto = r.foto_janela()
-            amostra(res, "A3 Config.: fundo", foto, 1150, 450, papel(cores, 1150, 450))
+            amostra(res, "A3 Config.: fundo", foto, 1150, 710, papel(cores, 1150, 710))
             x, y = onde(r, "Simultaneidade")
             amostra_da_acao(res, "A3 Config.: pílula ativa (Simultaneidade)", foto, x, y + 13, cores)
             x, y = onde(r, "Caixas")
-            amostra_da_acao(res, "A3 Config.: subpílula ativa (Caixas)", foto, x, y + 11, cores)
-            x, y = onde(r, "Duplicatas")
-            amostra(res, "A3 Config.: subpílula parada (Duplicatas)", foto, x, y + 13, cores["secundario"])
-            x, y = onde(r, "Caixas da loja")
+            amostra(res, "A3 Config.: subpílula ativa (Caixas)", foto, x, y + 11, cores["circulo"])
+            res.conferir("A3 Duplicatas saiu de Simultaneidade", r.posicao("Duplicatas") is None)
+            x, y = onde(r, "Histórico")
+            amostra(res, "A3 Config.: subpílula parada (Histórico)", foto, x, y + 13, cores["secundario"])
+            x, y = onde(r, "Sincronização pela rede da loja")
             amostra(res, "A3 Config.: painel Caixas", foto, x, y - 16, cores["cartao"])
             x, y = onde(r, "Segurança dos caixas")
             amostra(res, "A3 Config.: painel Segurança", foto, x, y - 16, cores["cartao"])
@@ -564,7 +602,7 @@ def a3_cores_do_roxo(res, fotos, modelo, cores):
             x, y = onde(r, "Endereço dos outros caixas")
             amostra(res, "A3 Config.: campo", foto, x + 200, y + 32, cores["papel"])
             x, y = onde(r, "Salvar sincronização")
-            amostra(res, "A3 Config.: botão Salvar (secundário)", foto, x, y + 14, cores["secundario"])
+            amostra_da_acao(res, "A3 Config.: botão Salvar (principal)", foto, x, y + 14, cores)
         finally:
             r.fechar()
     finally:
@@ -600,8 +638,12 @@ def a10_pilulas(res, fotos, modelo, cores):
             for colunas, (w, h) in [(4, (1280, 760)), (3, (900, 760)), (2, (900, 520)), (1, (600, 900))]:
                 r.redimensionar(w, h)
                 time.sleep(1)
+                # Com avisos, o vão esconde uma parte dos cartões. Fechados os avisos, a tela volta inteira.
+                r.fechar_avisos()
+                textos = r.esperar_vao()
+                fechado = base.vao_da_tela(textos)["altura"] == 0
                 foto = r.foto_janela(f"-{colunas}-colunas")
-                pos = [(x, y, t) for x, y, t in r.textos() if t in CARTOES]
+                pos = [(x, y, t) for x, y, t in textos if t in CARTOES]
                 # Colunas da grade: agrupa as posições próximas.
                 xs = agrupar([x for x, _, _ in pos], 60)
                 res.conferir(f"A10 {colunas} coluna(s) na largura {w}", len(xs) == colunas, f"achei {len(xs)}")
@@ -624,7 +666,8 @@ def a10_pilulas(res, fotos, modelo, cores):
                     else:
                         errados.append(f"{t}: {hx(medida)} × {esperado}")
                 res.conferir(f"A10 {colunas} coluna(s): a cor das {vistos} pílulas visíveis",
-                             vistos > 0 and certos == vistos, f"{certos} de {vistos} certos" + (f"; {errados}" if errados else ""))
+                             fechado and vistos > 0 and certos == vistos,
+                             f"{certos} de {vistos} certos" + (f"; {errados}" if errados else "") + ("" if fechado else "; vão aberto"))
         finally:
             r.fechar()
     finally:
@@ -687,7 +730,7 @@ def testar(fotos, modelo):
     cores = tokens_do_roxo()
     faltam = [n for n in ("fundo", "roxoFaixaClara", "roxoFaixaEscura", "atual", "acaoInicio", "acaoFim", "secundario", "buscaFundo",
                           "buscaBorda", "seletorAtivo",
-                          "pergaminho", "papel") if n not in cores]
+                          "pergaminho", "papel", "selecao", "circulo", "cartao", "acao") if n not in cores]
     if faltam:
         sys.exit(f"não achei no Tema.qml as cores do roxo: {faltam}")
     print("cores do roxo (Tema.qml):", ", ".join(f"{k} {v}" for k, v in sorted(cores.items())))

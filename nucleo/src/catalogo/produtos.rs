@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::erro::{Erro, Resultado};
 use crate::precos::{self, Digitado, Edicao, LinhaDaFicha, Preco};
-use crate::{auditoria, config, estoque, faixas, fiscal, gtin, numeros, tempo, texto, unidades};
+use crate::{auditoria, config, documento, estoque, faixas, fiscal, gtin, numeros, tempo, texto, unidades};
 
 /// O GTIN da peça mora em `catalogo::codigos` (dev.3.3, passo 3.3), no caminho de antes.
 pub use crate::catalogo::codigos::GtinFicha;
@@ -133,6 +133,11 @@ pub struct ProdutoFicha {
     /// Todos os códigos GTIN / barras associados à peça (comercial e tributável, com origem).
     #[serde(default)]
     pub gtins: Vec<GtinFicha>,
+    /// Só a correção explícita retira um código. A lista de uma ficha aberta pode estar desatualizada.
+    #[serde(skip_serializing)]
+    pub codigo_barras_antes: Option<String>,
+    #[serde(skip_serializing)]
+    pub retirar_barras: Vec<String>,
     /// Peça nova: o código que ela deve receber ao salvar (só para mostrar;
     /// o código é dado na hora de salvar, da faixa deste caixa).
     #[serde(skip_deserializing)]
@@ -165,6 +170,7 @@ pub struct CodigoFornecedor {
     pub fornecedor: String,
     pub codigo: String,
     pub fator: String,
+    pub versao: String,
 }
 
 /// Preço de uma tabela.
@@ -276,10 +282,6 @@ fn texto_curto(valor: &str, campo: &str, rotulo: &str, maximo: usize) -> Resulta
     Ok(v)
 }
 
-fn so_digitos(valor: &str) -> String {
-    valor.chars().filter(|c| c.is_ascii_digit()).collect()
-}
-
 /// Os preços da ficha, conferidos contra os gravados (`antes` = a peça como está; vazio = peça nova).
 fn conferir_precos(
     conn: &Connection,
@@ -379,18 +381,18 @@ fn validar(conn: &Connection, f: &ProdutoFicha, antes: Option<&Dados>) -> Result
         return Err(Erro::campo("estoqueMinimo", "O estoque mínimo não pode ser negativo."));
     }
 
-    let ncm = so_digitos(&f.ncm);
+    let ncm = documento::digitos(&f.ncm);
     if !ncm.is_empty() && ncm.len() != 8 {
         return Err(Erro::campo("ncm", "O NCM tem 8 números (ex.: 8482.20.10)."));
     }
-    let cest = so_digitos(&f.cest);
+    let cest = documento::digitos(&f.cest);
     if !cest.is_empty() && cest.len() != 7 {
         return Err(Erro::campo("cest", "O CEST tem 7 números (ex.: 01.999.00)."));
     }
     if !(0..ORIGENS.len() as i64).contains(&f.origem) {
         return Err(Erro::campo("origem", "Escolha a origem da mercadoria."));
     }
-    let anp_codigo = so_digitos(&f.anp_codigo);
+    let anp_codigo = documento::digitos(&f.anp_codigo);
     if !anp_codigo.is_empty() && anp_codigo.len() != 9 {
         return Err(Erro::campo("anpCodigo", "O código ANP tem 9 números."));
     }
@@ -491,7 +493,7 @@ fn validar(conn: &Connection, f: &ProdutoFicha, antes: Option<&Dados>) -> Result
     }
 
     let mut gtins: Vec<GtinFicha> = Vec::new();
-    for g in &f.gtins {
+    for g in antes.map_or(&f.gtins, |a| &a.gtins) {
         // T087 (revisão): a mesma limpeza do código de barras; antes o traço saía sempre, e o "ABC-12345" virava um
         // segundo código "ABC12345" no salvar seguinte.
         let codigo = gtin::limpar_codigo_barras(&g.gtin);
@@ -612,14 +614,7 @@ pub fn definir_codigo(conn: &Connection, dispositivo: &str, id: &str, codigo: &s
         return Ok(false);
     }
     dados.codigo = codigo.to_string();
-    let deu = crate::catalogo::codigos::definir_codigo_interno(
-        conn,
-        id,
-        codigo,
-        &texto_busca(&dados),
-        &tempo::agora(),
-        dispositivo,
-    )?;
+    let deu = crate::catalogo::codigos::definir_codigo_interno(conn, id, codigo, &texto_busca(&dados), dispositivo)?;
     if deu {
         auditoria::registrar(conn, dispositivo, None, "produto.codigo", "produto", id, &[format!("Código: {codigo}")])?;
     }
@@ -628,7 +623,7 @@ pub fn definir_codigo(conn: &Connection, dispositivo: &str, id: &str, codigo: &s
 
 /// Salva a peça (nova ou alterada). Devolve o id.
 pub fn salvar(conn: &Connection, dispositivo: &str, usuario_id: &str, ficha: &ProdutoFicha) -> Resultado<String> {
-    salvar_com_mudanca(conn, dispositivo, usuario_id, ficha).map(|(id, _)| id)
+    salvar_com_mudanca(conn, dispositivo, usuario_id, ficha, &[]).map(|(id, _)| id)
 }
 
 fn salvar_com_mudanca(
@@ -636,10 +631,12 @@ fn salvar_com_mudanca(
     dispositivo: &str,
     usuario_id: &str,
     ficha: &ProdutoFicha,
+    fornecedores_retirados: &[(usize, String)],
 ) -> Resultado<(String, bool)> {
     let novo = ficha.id.trim().is_empty();
     let antes = if novo { None } else { Some(carregar(conn, &ficha.id)?) };
     let (mut dados, estoque_inicial) = validar(conn, ficha, antes.as_ref())?;
+    let mut retiradas = crate::catalogo::codigos::Retiradas::default();
     let id = if novo { tempo::novo_id() } else { ficha.id.clone() };
     if !novo {
         exigir_nao_apagada(conn, &id)?;
@@ -666,11 +663,25 @@ fn salvar_com_mudanca(
             }
         }
         dados.grade = a.grade.clone();
-        for g in &a.gtins {
-            if !dados.gtins.iter().any(|x| x.gtin == g.gtin && x.tipo == g.tipo && x.origem == g.origem) {
-                dados.gtins.push(g.clone());
-            }
+        if ficha.codigo_barras_antes.as_ref().is_some_and(|c| c != &a.codigo_barras) {
+            return Err(Erro::campo("codigoBarras", "O código de barras mudou em outro caixa. Abra a ficha de novo."));
         }
+        if !a.codigo_barras.is_empty() && gtin::chave(&a.codigo_barras) != gtin::chave(&dados.codigo_barras) {
+            retiradas.incluir(&a.codigo_barras, gtin::gtin_valido(&a.codigo_barras));
+        }
+        for codigo in &ficha.retirar_barras {
+            if !a.gtins.iter().any(|g| &g.gtin == codigo) {
+                return Err(Erro::campo("codigoBarras", "Esse código já saiu da peça. Abra a ficha de novo."));
+            }
+            retiradas.incluir(codigo, a.gtins.iter().any(|g| &g.gtin == codigo && g.valido()));
+        }
+        if retiradas.contem(&dados.codigo_barras, "manual") {
+            return Err(Erro::campo(
+                "codigoBarras",
+                "Você marcou este código para retirar. Desmarque ou mude o código.",
+            ));
+        }
+        dados.gtins.retain(|g| !retiradas.contem(&g.gtin, &g.origem));
         if !a.grade.is_empty() && dados.variacao.is_empty() {
             return Err(Erro::campo("variacao", "Diga o tamanho ou a cor deste produto."));
         }
@@ -688,13 +699,27 @@ fn salvar_com_mudanca(
         if dados.estoque_minimo % 1000 != 0 {
             return Err(Erro::campo("estoqueMinimo", estoque::inteira(&dados.unidade)));
         }
+        // A peça que já tem estoque quebrado não passa para uma unidade inteira: o resto não se venderia mais.
+        if dados.tipo != "servico" && antes.as_ref().is_some_and(|a| a.unidade != dados.unidade) {
+            let tem = estoque::saldo(conn, &id)?;
+            if tem % 1000 != 0 {
+                return Err(Erro::campo(
+                    "unidade",
+                    format!(
+                        "Esta peça tem {} em estoque. Acerte o estoque para um número inteiro antes de mudar para {}.",
+                        numeros::escrever_quantidade(tem),
+                        dados.unidade
+                    ),
+                ));
+            }
+        }
     }
 
     // Código interno. Vazio numa peça nova (ou que está com código a
-    // definir): o Rustinho dá o da faixa deste caixa no fim (veja `faixas`).
-    // Escrito à mão: não pode ser de outra peça (atual ou antigo) nem da
-    // faixa de outro caixa. Uma peça que já está com código repetido (de
-    // antes das faixas) continua podendo ser alterada sem trocar o código.
+    // definir): o Rustinho dá o próximo deste caixa no fim (veja `faixas`).
+    // Escrito à mão: não pode ser de outra peça (atual ou antigo). Uma peça
+    // que já está com código repetido continua podendo ser alterada sem
+    // trocar o código.
     let codigo_antes = antes.as_ref().map(|a| a.codigo.clone());
     let codigo_mudou = codigo_antes.as_deref() != Some(dados.codigo.as_str());
     if dados.codigo.is_empty() {
@@ -727,17 +752,50 @@ fn salvar_com_mudanca(
     }
 
     // Código nos fornecedores (16/11/2026): conferido aqui, antes de gravar qualquer coisa da peça.
-    let trocas_fornecedor =
-        crate::catalogo::codigos::conferir_codigos_fornecedor(conn, &id, &ficha.codigos_fornecedor)?;
+    let trocas_fornecedor = crate::catalogo::codigos::conferir_codigos_fornecedor(
+        conn,
+        &id,
+        &ficha.codigos_fornecedor,
+        fornecedores_retirados,
+    )?;
+
+    if let Some(t) = trocas_fornecedor.first() {
+        if dados.tipo == "servico" {
+            return Err(Erro::campo(&format!("codigosFornecedor.{}.nome", t.linha), "Serviço não tem fornecedor."));
+        }
+        // O código de antes identifica a ligação. Confira também acréscimos e mudanças só de grafia
+        // feitas desde a abertura, sem bloquear quem está mudando apenas outro campo da peça.
+        if !novo {
+            let atuais = fornecedores_da_ficha(conn, &id)?;
+            for (i, versao) in fornecedores_retirados {
+                let l = &ficha.codigos_fornecedor[*i];
+                if !atuais
+                    .iter()
+                    .any(|a| a.fornecedor_id == l.fornecedor_id && a.codigo == l.antes && a.versao == *versao)
+                {
+                    return Err(Erro::campo(
+                        &format!("codigosFornecedor.{i}"),
+                        "Outro caixa mudou ou usou este código. Abra a peça de novo para conferir.",
+                    ));
+                }
+            }
+            let mut anteriores = ficha.codigos_fornecedor.iter().filter(|l| !l.antes.is_empty());
+            if atuais.len() != anteriores.clone().count()
+                || anteriores.any(|l| !atuais.iter().any(|a| a.fornecedor_id == l.fornecedor_id && a.codigo == l.antes))
+            {
+                return Err(Erro::campo(
+                    &format!("codigosFornecedor.{}", t.linha),
+                    "Os códigos mudaram em outro caixa. Anote o rascunho e abra de novo para conferir.",
+                ));
+            }
+        }
+    }
 
     if dados.codigo.is_empty() {
         dados.codigo = faixas::gerar_para_peca(conn)?.unwrap_or_default();
     }
 
-    // O código vale já (de números, ou confirmado aqui pelo caixa que
-    // distribui as faixas) ou fica esperando a confirmação dele (veja
-    // `faixas`). Com o código igual ao de antes, continua como estava, e o
-    // distribuidor confirma se já pode.
+    // A validação é local. Um código ainda pendente é conferido ao salvar.
     let confirmado: i64 = match &antes {
         Some(a) if a.codigo == dados.codigo => {
             let atual: i64 =
@@ -756,13 +814,16 @@ fn salvar_com_mudanca(
         Some(a) => {
             let mut d = diferencas(&tabelas, a, &dados);
             d.extend(trocas_fornecedor.iter().map(|t| t.detalhe()));
+            if !ficha.retirar_barras.is_empty() {
+                d.push("Códigos de barras extras alterados".into());
+            }
             if d.is_empty() {
                 return Ok((id, false)); // nada mudou
             }
             d
         }
         None => {
-            let mut d = Vec::new();
+            let mut d: Vec<_> = trocas_fornecedor.iter().map(|t| t.detalhe()).collect();
             if let Some(preco) = dados.precos.iter().find(|p| p.tabela == 1).and_then(|p| p.preco) {
                 d.push(format!("{}: {}", nome_tabela(&tabelas, 1), numeros::escrever_dinheiro(preco)));
             }
@@ -903,9 +964,33 @@ fn salvar_com_mudanca(
             params![tempo::novo_id(), id, ordem as i64, q.marca, q.codigo, texto::compactar(&q.codigo)],
         )?;
     }
+    retiradas.registrar(conn, &id, dispositivo, usuario_id)?;
     crate::catalogo::codigos::registrar_gtins_da_ficha(conn, &id, &dados.gtins, &agora)?;
     for t in &trocas_fornecedor {
-        crate::catalogo::codigos::trocar_codigo_fornecedor(conn, t)?;
+        use crate::catalogo::codigos::{trocar_codigo_fornecedor, vincular_fornecedor, JaLigado};
+        if t.retirar {
+            if !crate::catalogo::codigos::desvincular_fornecedor_se_produto(conn, &t.fornecedor_id, &t.antes, &id)? {
+                return Err(Erro::campo(
+                    &format!("codigosFornecedor.{}", t.linha),
+                    "A ligação mudou. Abra a peça de novo para conferir.",
+                ));
+            }
+            // O código pode ter mudado desde a compra. A retirada pertence ao
+            // par peça e fornecedor, mesmo após a limpeza das versões antigas.
+            auditoria::registrar(
+                conn,
+                dispositivo,
+                Some(usuario_id),
+                "produto.retirar_fornecedor",
+                "produto_fornecedor",
+                &serde_json::json!([id, t.fornecedor_id]).to_string(),
+                &[t.detalhe()],
+            )?;
+        } else if !t.antes.is_empty() {
+            trocar_codigo_fornecedor(conn, t)?;
+        } else if !vincular_fornecedor(conn, &t.fornecedor_id, &t.codigo, &id, 1000, JaLigado::Manter)? {
+            return Err(Erro::campo(&format!("codigosFornecedor.{}", t.linha), "Confira o código no fornecedor."));
+        }
     }
 
     if novo && estoque_inicial != 0 {
@@ -920,6 +1005,9 @@ fn salvar_com_mudanca(
         &id,
         &detalhes,
     )?;
+    if !retiradas.vazias() || !fornecedores_retirados.is_empty() {
+        crate::dados::operacao_inteira::separar_inteira(conn)?;
+    }
     Ok((id, true))
 }
 
@@ -1276,6 +1364,34 @@ pub fn esconder_custos(f: &mut ProdutoFicha) {
     f.ver_custos = false;
 }
 
+/// O recibo e o rascunho podem ter sido gravados com outra permissão.
+/// Filtra a cópia de saída sem alterar o que ficou guardado.
+pub(crate) fn restringir_ficha_guardada(v: &mut serde_json::Value) {
+    use serde_json::Value;
+    let Some(obj) = v.as_object_mut() else { return };
+    if obj.contains_key("verCustos") {
+        obj.insert("verCustos".into(), Value::Bool(false));
+    }
+    for chave in ["custo", "lucro", "lucroSugerido", "lucroSugeridoServico"] {
+        if let Some(valor) = obj.get_mut(chave) {
+            *valor = Value::String(String::new());
+        }
+    }
+    if obj.get("digitado").and_then(Value::as_str) == Some("lucro") {
+        obj.insert("digitado".into(), Value::String(String::new()));
+    }
+    if let Some(itens) = obj.get_mut("precos").and_then(Value::as_array_mut) {
+        itens.iter_mut().for_each(restringir_ficha_guardada);
+    }
+    if let Some(lista) = obj.get_mut("historico").and_then(Value::as_array_mut) {
+        for registro in lista {
+            if let Some(linhas) = registro.get_mut("detalhes").and_then(Value::as_array_mut) {
+                linhas.retain(|d| !d.as_str().is_some_and(|s| s.starts_with("Custo") || s.starts_with("Lucro")));
+            }
+        }
+    }
+}
+
 /// D-09: o que chega de quem não vê custos não mexe neles. O custo fica o
 /// gravado (peça nova: sem custo) e o % de lucro sai do preço, como sempre.
 pub fn tirar_custos_da_entrada(conn: &Connection, f: &mut ProdutoFicha) -> Resultado<()> {
@@ -1300,13 +1416,13 @@ pub fn tirar_custos_da_entrada(conn: &Connection, f: &mut ProdutoFicha) -> Resul
 
 /// Salvar esta ficha muda o preço de venda da peça (o preço de alguma
 /// tabela, a oferta, o "preço na hora da venda") ou a regra de preço (o %
-/// de lucro, ou se a peça acompanha as tabelas)? Isso é do gerente, com custo ou sem (D-09). Peça nova não
-/// conta (o caixa cadastra com o preço). Desconto na venda é outra coisa
+/// de lucro, ou se a peça acompanha as tabelas)? Isso é do gerente, com custo ou sem (D-09).
+/// Peça nova também exige gerente se deixar de acompanhar. Desconto na venda é outra coisa
 /// (tem as permissões dele). Ficha com erro: não (o `salvar` recusa com a
 /// mensagem certa).
 pub fn muda_preco(conn: &Connection, f: &ProdutoFicha) -> Resultado<bool> {
     if f.id.trim().is_empty() {
-        return Ok(false);
+        return Ok(validar(conn, f, None).is_ok_and(|(dados, _)| precos::protegida(&dados.precos)));
     }
     let antes = carregar(conn, &f.id)?;
     let Ok((dados, _)) = validar(conn, f, Some(&antes)) else { return Ok(false) };
@@ -1320,11 +1436,16 @@ pub fn muda_preco(conn: &Connection, f: &ProdutoFicha) -> Resultado<bool> {
 /// desconto máximo ou a comissão da peça? Na peça nova, conta como mudança
 /// preencher qualquer um dos dois (de fábrica, ficam vazios). Com dados
 /// inválidos responde "não": a gravação recusa pelo campo, como sempre.
-pub fn muda_desconto_ou_comissao(conn: &Connection, f: &ProdutoFicha) -> Resultado<bool> {
+fn mudancas_de_desconto_e_comissao(conn: &Connection, f: &ProdutoFicha) -> Resultado<(bool, bool)> {
     let antes = if f.id.trim().is_empty() { None } else { Some(carregar(conn, &f.id)?) };
-    let Ok((dados, _)) = validar(conn, f, antes.as_ref()) else { return Ok(false) };
+    let Ok((dados, _)) = validar(conn, f, antes.as_ref()) else { return Ok((false, false)) };
     let (desconto, comissao) = antes.map_or((None, None), |a| (a.desconto_maximo, a.comissao));
-    Ok(desconto != dados.desconto_maximo || comissao != dados.comissao)
+    Ok((desconto != dados.desconto_maximo, comissao != dados.comissao))
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static ANTES_DE_GRAVAR_FICHA: std::cell::Cell<Option<fn(&Connection)>> = const { std::cell::Cell::new(None) };
 }
 
 /// R24 (DP-23, decisão do proprietário de 25/11/2026): esta gravação muda o
@@ -1421,6 +1542,41 @@ fn carregar(conn: &Connection, id: &str) -> Resultado<Dados> {
     Ok(d)
 }
 
+fn fornecedores_da_ficha(conn: &Connection, id: &str) -> Resultado<Vec<CodigoFornecedor>> {
+    // A mais recente primeiro. No empate (o mesmo segundo), um desempate fixo pela chave da ligação, igual em todos
+    // os caixas (F-2, decisão do proprietário, 16/11/2026): a ordem não depende da ordem das linhas no banco.
+    // Uma compra pode usar a ligação sem mudar o código nem o fator. Confira os usos juntos, uma vez por ficha.
+    // A versão da troca segue a mesma ordem dos gatilhos. O resumo continua válido ao recuperar em outro caixa.
+    let mut consulta = conn.prepare_cached(
+        "WITH usos AS MATERIALIZED (
+             SELECT c.fornecedor_id, rustinho_compactar(i.codigo_fornecedor) AS compacto,
+                    group_concat(i.id || ':' || c.situacao ORDER BY i.id) AS compras
+               FROM compra_item i JOIN compra c ON c.id = i.compra_id
+              WHERE i.produto_id = ?1 GROUP BY c.fornecedor_id, compacto
+         )
+         SELECT p.nome, f.codigo, f.fator, f.fornecedor_id,
+                json_array(f.produto_id, f.fornecedor_id, f.codigo, f.fator, u.compras,
+                     (SELECT id FROM alteracao WHERE tabela = 'produto_fornecedor' AND compactada = 0
+                        AND chave = json_array(f.fornecedor_id, f.codigo_compacto) ORDER BY ordem DESC, id DESC LIMIT 1))
+           FROM produto_fornecedor f JOIN pessoa p ON p.id = f.fornecedor_id
+           LEFT JOIN usos u ON u.fornecedor_id = f.fornecedor_id AND u.compacto = f.codigo_compacto
+          WHERE f.produto_id = ?1 AND p.documento IS NOT ?2
+          ORDER BY f.atualizado_em DESC, f.fornecedor_id, f.codigo_compacto",
+    )?;
+    let fornecedores = consulta
+        .query_map(params![id, crate::config::cnpj_configurado(conn)?], |l| {
+            Ok(CodigoFornecedor {
+                fornecedor_id: l.get(3)?,
+                fornecedor: l.get(0)?,
+                codigo: l.get(1)?,
+                fator: numeros::escrever_quantidade(l.get(2)?),
+                versao: crate::dados::resumo::sha256_hex(&l.get::<_, String>(4)?),
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok(fornecedores)
+}
+
 /// Ficha completa de uma peça para a tela.
 pub fn ficha(conn: &Connection, id: &str) -> Resultado<ProdutoFicha> {
     let d = carregar(conn, id)?;
@@ -1439,22 +1595,7 @@ pub fn ficha(conn: &Connection, id: &str) -> Resultado<ProdutoFicha> {
     let grade_itens = if d.grade.is_empty() { Vec::new() } else { itens_grade(conn, &d.grade)? };
     let fracionada = unidades::fracionada(conn, &d.unidade)?;
     let tributacao = fiscal::tributacao(conn, &fiscal::uf_loja(conn)?, &d.cest, &d.csosn, &fiscal::hoje(conn)?)?;
-    // A mais recente primeiro. No empate (o mesmo segundo), um desempate fixo pela chave da ligação, igual em todos
-    // os caixas (F-2, decisão do proprietário, 16/11/2026): a ordem não depende da ordem das linhas no banco.
-    let mut consulta = conn.prepare_cached(
-        "SELECT p.nome, f.codigo, f.fator, f.fornecedor_id FROM produto_fornecedor f JOIN pessoa p ON p.id = f.fornecedor_id
-          WHERE f.produto_id = ?1 ORDER BY f.atualizado_em DESC, f.fornecedor_id, f.codigo_compacto",
-    )?;
-    let fornecedores = consulta
-        .query_map([id], |l| {
-            Ok(CodigoFornecedor {
-                fornecedor_id: l.get(3)?,
-                fornecedor: l.get(0)?,
-                codigo: l.get(1)?,
-                fator: numeros::escrever_quantidade(l.get(2)?),
-            })
-        })?
-        .collect::<Result<_, _>>()?;
+    let fornecedores = fornecedores_da_ficha(conn, id)?;
 
     let estado = |com_custos: bool| precos::estado(d.custo, &d.tipo, d.preco_aberto, &d.precos, com_custos);
     let (estado_precos, estado_sem_custos) = (estado(true), estado(false));
@@ -1516,6 +1657,8 @@ pub fn ficha(conn: &Connection, id: &str) -> Resultado<ProdutoFicha> {
         nome: d.nome,
         marca: d.marca,
         unidade: d.unidade,
+        codigo_barras_antes: Some(d.codigo_barras.clone()),
+        retirar_barras: Vec::new(),
         codigo_barras: d.codigo_barras,
         codigo_original: d.codigo_original,
         categoria: d.categoria,
@@ -1597,6 +1740,10 @@ pub const SQL_PRECO_1: &str =
                                     THEN p.oferta_preco END,
                                (SELECT preco FROM produto_preco WHERE produto_id = p.id AND tabela = 1))";
 
+/// O mesmo sinal de `precos::protegida`: basta uma tabela, mesmo quando há oferta.
+pub(crate) const SQL_PRECO_MANUAL: &str =
+    "EXISTS (SELECT 1 FROM produto_preco WHERE produto_id = p.id AND protegido = 1)";
+
 /// A oferta vale hoje (SQL, para a peça `p`).
 pub const SQL_EM_OFERTA: &str =
     "(p.oferta_preco IS NOT NULL AND (p.oferta_ate = '' OR p.oferta_ate >= date('now', 'localtime')))";
@@ -1624,6 +1771,18 @@ pub fn criar_variacao(
     id: &str,
     atual: &str,
     nova: &str,
+) -> Resultado<String> {
+    criar_variacao_com_taxa(conn, dispositivo, usuario_id, id, atual, nova, "")
+}
+
+fn criar_variacao_com_taxa(
+    conn: &Connection,
+    dispositivo: &str,
+    usuario_id: &str,
+    id: &str,
+    atual: &str,
+    nova: &str,
+    taxa: &str,
 ) -> Resultado<String> {
     exigir_nao_apagada(conn, id)?;
     let mut base = ficha(conn, id)?;
@@ -1658,9 +1817,12 @@ pub fn criar_variacao(
     let sufixo = format!(" {}", base.variacao);
     let raiz = base.nome.strip_suffix(&sufixo).unwrap_or(&base.nome).to_string();
     let mut novo = base;
+    novo.comissao = taxa.to_owned();
     novo.id = String::new();
     novo.codigo = String::new();
     novo.codigo_barras = String::new();
+    // Cada tamanho ou cor tem seus próprios identificadores, inclusive os vindos de notas.
+    novo.gtins.clear();
     novo.estoque_inicial = String::new();
     novo.nome = format!("{raiz} {nova}").chars().take(120).collect();
     novo.variacao = nova;
@@ -1686,10 +1848,8 @@ pub fn ficha_nova(conn: &Connection) -> Resultado<ProdutoFicha> {
     let codigo_previsto = faixas::previsto(conn)?.unwrap_or_default();
     let codigo_aviso = if let Some(m) = faixas::bloqueio(conn)? {
         faixas::texto_do_bloqueio(&m).to_string()
-    } else if codigo_previsto.is_empty() && !faixas::sou_distribuidor(conn)? {
-        "Este caixa ainda não recebeu a faixa de códigos: a peça fica com código a definir até a troca de dados \
-         com o caixa que distribui as faixas."
-            .to_string()
+    } else if codigo_previsto.is_empty() {
+        "Confira os códigos em Duplicatas no assistente de XML.".to_string()
     } else {
         String::new()
     };
@@ -1892,9 +2052,10 @@ pub(crate) fn barras_parecido_de_outra_peca(conn: &Connection, codigo: &str, id:
 }
 
 pub(crate) const SQL_BARRAS_DE_OUTRA_PECA: &str =
-    "SELECT nome FROM produto WHERE id <> ?2 AND codigo_barras = ?1 AND codigo_barras <> ''
+    "WITH formas AS (SELECT value FROM json_each(rustinho_formas_gtin(?1)))
+     SELECT nome FROM produto WHERE id <> ?2 AND codigo_barras IN formas AND codigo_barras <> ''
      UNION ALL SELECT p.nome FROM produto_gtin g JOIN produto p ON p.id = g.produto_id
-      WHERE g.produto_id <> ?2 AND g.gtin = ?1
+      WHERE g.produto_id <> ?2 AND g.gtin IN formas AND (g.gtin=?1 OR g.origem NOT IN ('cBarra','cBarraTrib'))
      LIMIT 1";
 
 /// R13 (DP-42): o que diverge entre a peça juntada (D) e a que fica (K), para a pergunta do juntar. `fiscal` diz se
@@ -2018,8 +2179,7 @@ pub fn conferir_juncao(conn: &Connection, d: &str, k: &str) -> Resultado<(String
 ///
 /// M-2 da R7: as linhas que viajam ficam iguais em qualquer caixa que junte o mesmo par (sem data nem autor: quem e
 /// quando estão no histórico), para dois gerentes sem rede não criarem conflito falso.
-pub fn juntar_cadastro(conn: &Connection, dispositivo: &str, usuario_id: &str, d: &str, k: &str) -> Resultado<()> {
-    let _ = (dispositivo, usuario_id);
+pub fn juntar_cadastro(conn: &Connection, d: &str, k: &str) -> Resultado<()> {
     if d == k {
         return Err(Erro::validacao("Uma peça não se junta nela mesma."));
     }
@@ -2052,8 +2212,7 @@ pub fn juntar_cadastro(conn: &Connection, dispositivo: &str, usuario_id: &str, d
 ///
 /// R8-N9: a linha fica igual em qualquer caixa que escolha a mesma peça (sem data nem autor, como em
 /// `juntar_cadastro`: quem e quando estão no histórico), para dois gerentes sem rede não recriarem a disputa.
-pub fn escolher_juncao(conn: &Connection, usuario_id: &str, d: &str, para: &str) -> Resultado<bool> {
-    let _ = usuario_id;
+pub fn escolher_juncao(conn: &Connection, d: &str, para: &str) -> Resultado<bool> {
     if estoque::raiz(conn, para)? == d {
         return Err(Erro::validacao("Essa escolha faria a peça voltar para ela mesma. Escolha a outra."));
     }
@@ -2193,6 +2352,21 @@ fn diferencas(tabelas: &[config::TabelaPreco], a: &Dados, b: &Dados) -> Vec<Stri
 
 pub use comandos::COMANDOS;
 
+pub(crate) fn definir_comissao(
+    conn: &Connection,
+    id: &str,
+    pct: Option<i64>,
+    usuario: &str,
+    dispositivo: &str,
+) -> Resultado<()> {
+    exigir_nao_apagada(conn, id)?;
+    conn.execute(
+        "UPDATE produto SET comissao=?2, atualizado_em=?3, atualizado_por=?4, dispositivo=?5 WHERE id=?1",
+        params![id, pct, crate::tempo::agora(), usuario, dispositivo],
+    )?;
+    Ok(())
+}
+
 /// Os comandos do cadastro de peças (etapa 3 da modularização: vieram do `match` do
 /// `api.rs` sem mudar nome, entrada, resposta nem permissão).
 mod comandos {
@@ -2245,8 +2419,25 @@ mod comandos {
     /// 016 T075 (pedido do proprietário de 09/12/2026, decisão "Some de tudo"): apaga a peça, sempre com a senha do
     /// gerente, numa só gravação com o registro. `deVez`: a peça nunca usada saiu do banco; senão, ficou com a marca.
     fn produto_apagar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
-        let d: Id = ler(dados)?;
-        let tx = p.conn.transaction()?;
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Exclusao {
+            id: String,
+            estoque_conferido: Option<String>,
+            unidade_conferida: Option<String>,
+        }
+        let d: Exclusao = ler(dados)?;
+        let tx = p.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if d.estoque_conferido.is_some() || d.unidade_conferida.is_some() {
+            let saldo = crate::numeros::escrever_quantidade(estoque::saldo(&tx, &d.id)?);
+            let unidade = produtos::carregar(&tx, &d.id)?.unidade;
+            if d.estoque_conferido.as_ref() != Some(&saldo) || d.unidade_conferida.as_ref() != Some(&unidade) {
+                return Err(Erro::campo(
+                    "estoqueConferido",
+                    "O estoque ou a unidade mudou. Confira a peça antes de apagar.",
+                ));
+            }
+        }
         let (nome, de_vez) = produtos::apagar(&tx, p.disp, p.usuario_id, &d.id)?;
         let detalhes = [
             format!("Peça \"{nome}\" apagada"),
@@ -2268,16 +2459,47 @@ mod comandos {
     }
 
     fn produto_abrir(p: &mut Pedido, dados: Value) -> Resultado<Value> {
+        let contagem = dados["contagem"].as_bool() == Some(true);
+        let movimentos = dados["movimentos"].as_bool() == Some(true);
         let d: Id = ler(dados)?;
         let f = produtos::ficha(p.conn, &d.id)?;
-        peca_para_tela(p, f)
+        let mut resposta = peca_para_tela(p, f)?;
+        if contagem {
+            resposta["recontagem"] = json!(estoque::precisa_recontar(p.conn, &d.id)?);
+        }
+        if movimentos {
+            resposta["movimentos"] = json!(estoque::movimentos_da_ficha(p.conn, &d.id)?);
+        }
+        Ok(resposta)
     }
 
-    fn produto_salvar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
+    // O nome só serve para resolver as linhas novas. Os demais caminhos já conhecem o id.
+    #[derive(Deserialize)]
+    struct CodigoNaTela {
+        #[serde(default)]
+        fornecedor: String,
+        #[serde(default)]
+        retirar: bool,
+        #[serde(default)]
+        versao: String,
+        #[serde(flatten)]
+        linha: crate::catalogo::codigos::LinhaCodigoFornecedor,
+    }
+
+    fn produto_salvar(p: &mut Pedido, mut dados: Value) -> Resultado<Value> {
+        let custos_na_tela = dados["custosNaTela"].as_bool();
+        let codigos: Vec<CodigoNaTela> = match dados.as_object_mut().and_then(|d| d.remove("codigosFornecedor")) {
+            Some(v) => ler(v)?,
+            None => Vec::new(),
+        };
         let mut ficha: produtos::ProdutoFicha = ler(dados)?;
         // D-09: quem não vê custo e lucro não mexe neles (o custo
         // gravado fica; o % segue o preço).
-        if !p.ve_custos()? {
+        let ve = p.pode_sem_senha("custos_ficha")?;
+        if custos_na_tela.is_some_and(|anterior| anterior != ve) {
+            return Err(Erro::validacao("A permissão da ficha mudou. Confira os preços antes de salvar."));
+        }
+        if !ve {
             produtos::tirar_custos_da_entrada(p.conn, &mut ficha)?;
         }
         // Mudar o preço de venda (com custo ou sem) ou o % de lucro
@@ -2289,19 +2511,73 @@ mod comandos {
         }
         // R4 e R24 (decisões do proprietário de 25/11/2026): o desconto
         // máximo, a comissão e o CSOSN da peça também são do gerente.
-        if produtos::muda_desconto_ou_comissao(p.conn, &ficha)? {
+        let (muda_desconto, muda_comissao) = produtos::mudancas_de_desconto_e_comissao(p.conn, &ficha)?;
+        if muda_desconto {
             p.exigir("desconto_e_comissao")?;
+        }
+        if muda_comissao {
+            p.exigir_senha("comissao_alterar")?;
         }
         if produtos::muda_csosn(p.conn, &ficha)? {
             p.exigir("csosn")?;
         }
-        let ve = p.ve_custos()?;
+        #[cfg(test)]
+        super::ANTES_DE_GRAVAR_FICHA.with(|f| {
+            if let Some(mudar) = f.take() {
+                mudar(p.conn);
+            }
+        });
         let tx = p.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // A sincronização pode ter retirado o cargo ou trocado a senha entre a
+        // conferência inicial e a reserva de escrita. Confira no mesmo banco da gravação.
+        p.acesso.conferir_sessao_ativa(&tx)?;
+        if (p.gerente && !p.acesso.gerente_atual(&tx)?) || ve != p.acesso.pode_sem_senha(&tx, "custos_ficha")? {
+            return Err(Erro::validacao("A permissão da ficha mudou. Confira os preços antes de salvar."));
+        }
+        if !ve {
+            // A tela não conhece o custo. Preserve inclusive o que veio de outro caixa durante a conferência.
+            produtos::tirar_custos_da_entrada(&tx, &mut ficha)?;
+        }
+        if muda_preco {
+            p.acesso.exigir(&tx, "precos")?;
+        }
         // Os preços gravados podem ter mudado depois da pergunta acima (a troca de dados grava por outra conexão).
         if !muda_preco && produtos::muda_preco(&tx, &ficha)? {
             return Err(Erro::campo(precos::CAMPO_ESTADO, precos::TEXTO_PRECOS_MUDARAM));
         }
-        let (id, mudou) = super::salvar_com_mudanca(&tx, p.disp, p.usuario_id, &ficha)?;
+        let (desconto, comissao) = produtos::mudancas_de_desconto_e_comissao(&tx, &ficha)?;
+        if (desconto && !muda_desconto) || (comissao && !muda_comissao) {
+            return Err(Erro::campo(
+                "comissao",
+                "O desconto ou a comissão mudou em outro caixa. Abra a ficha de novo antes de salvar.",
+            ));
+        }
+        if desconto {
+            p.acesso.exigir(&tx, "desconto_e_comissao")?;
+        }
+        if comissao {
+            p.acesso.exigir_senha(&tx, "comissao_alterar")?;
+        }
+        let mut retiradas = Vec::new();
+        for (i, CodigoNaTela { fornecedor, retirar, versao, mut linha }) in codigos.into_iter().enumerate() {
+            if retirar {
+                retiradas.push((i, versao));
+            } else if linha.antes.is_empty()
+                && !(fornecedor.trim().is_empty() && linha.codigo.trim().is_empty() && linha.fornecedor_id.is_empty())
+            {
+                linha.fornecedor_id = crate::pessoas::fornecedor_da_peca(
+                    &tx,
+                    p.disp,
+                    p.usuario_id,
+                    &fornecedor,
+                    &linha.fornecedor_id,
+                    &format!("codigosFornecedor.{i}.nome"),
+                )?;
+            }
+            // Até a linha vazia mantém a posição das seguintes para os avisos.
+            ficha.codigos_fornecedor.push(linha);
+        }
+        let (id, mudou) = super::salvar_com_mudanca(&tx, p.disp, p.usuario_id, &ficha, &retiradas)?;
         if let Some(op) = p.operacao.as_mut() {
             op.sem_mudanca = !mudou;
         }
@@ -2314,6 +2590,11 @@ mod comandos {
 
     fn produto_sugestoes(p: &mut Pedido, _dados: Value) -> Resultado<Value> {
         let mut v = json!(produtos::sugestoes(p.conn)?);
+        for (campo, servico) in [("descontoPeca", false), ("descontoServico", true)] {
+            v[campo] = json!(crate::config::limite_desconto(p.conn, servico)?
+                .map(crate::numeros::escrever_percentual)
+                .unwrap_or_default());
+        }
         let lista =
             |l: &[(&str, &str)]| json!(l.iter().map(|(c, t)| json!({ "valor": c, "texto": t })).collect::<Vec<_>>());
         v["csosns"] = lista(fiscal::CSOSNS);
@@ -2326,9 +2607,20 @@ mod comandos {
 
     fn produto_variacao_criar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
         let d: VariacaoEntrada = ler(dados)?;
-        let ve = p.ve_custos()?;
-        let tx = p.conn.transaction()?;
-        let id = produtos::criar_variacao(&tx, p.disp, p.usuario_id, &d.id, &d.atual, &d.nova)?;
+        let tx = p.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let ve = p.acesso.pode_sem_senha(&tx, "custos_ficha")?;
+        let origem = produtos::ficha(&tx, &d.id)?.comissao;
+        if !origem.is_empty() && d.comissao.is_none() {
+            return Err(crate::erro::Erro::campo("comissao", "Confira a comissão do novo tamanho ou cor."));
+        }
+        if d.comissao_origem.as_deref().unwrap_or_default() != origem {
+            return Err(crate::erro::Erro::campo("comissaoOrigem", "A comissão mudou. Abra a ficha de novo."));
+        }
+        let taxa = d.comissao.as_deref().unwrap_or_default().trim();
+        if !origem.is_empty() || !taxa.is_empty() {
+            p.acesso.exigir_senha(&tx, "comissao_alterar")?;
+        }
+        let id = produtos::criar_variacao_com_taxa(&tx, p.disp, p.usuario_id, &d.id, &d.atual, &d.nova, taxa)?;
         let resposta = peca_com_custos(produtos::ficha(&tx, &id)?, ve);
         marcar_feita(&tx, p.operacao.as_ref(), &resposta)?;
         crate::dados::operacao_inteira::numerar(&tx)?;
@@ -2338,8 +2630,8 @@ mod comandos {
 
     fn estoque_ajustar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
         let d: AjusteEstoque = ler(dados)?;
-        let ve = p.ve_custos()?;
         let tx = p.conn.transaction()?;
+        let ve = p.acesso.pode_sem_senha(&tx, "custos_ficha")?;
         produtos::ficha(&tx, &d.produto_id)?; // confere se a peça existe
         produtos::exigir_nao_apagada(&tx, &d.produto_id)?;
         estoque::ajustar(&tx, p.disp, p.usuario_id, &d.produto_id, &d.quantidade, &d.motivo)?;
@@ -2349,15 +2641,13 @@ mod comandos {
         Ok(resposta)
     }
 
-    /// Ficha da peça para a tela: sem custo, % de lucro e histórico do
-    /// custo para quem não vê os resultados (D-09).
+    /// A ficha de peças e serviços tem permissão própria, independente dos relatórios.
     fn peca_para_tela(p: &mut Pedido, f: produtos::ProdutoFicha) -> Resultado<Value> {
-        let ve = p.ve_custos()?;
+        let ve = p.pode_sem_senha("custos_ficha")?;
         Ok(peca_com_custos(f, ve))
     }
 
-    /// A peça como vai para a tela, sabendo se quem pediu vê custo e lucro (D-09). R0: a permissão é lida
-    /// ANTES da transação, para a resposta completa ser montada dentro dela.
+    /// Nas gravações a permissão é conferida na mesma transação que monta a resposta.
     fn peca_com_custos(mut f: produtos::ProdutoFicha, ve: bool) -> Value {
         f.ver_custos = ve;
         if !f.ver_custos {
@@ -2369,6 +2659,8 @@ mod comandos {
     #[derive(Deserialize, Default)]
     #[serde(default, rename_all = "camelCase")]
     struct VariacaoEntrada {
+        comissao: Option<String>,
+        comissao_origem: Option<String>,
         id: String,
         atual: String,
         nova: String,
@@ -2400,3 +2692,7 @@ mod testes {
         assert_eq!(calcular_preco("58", "abc", "85,00", "lucro"), ("abc".into(), "85,00".into()));
     }
 }
+
+#[cfg(test)]
+#[path = "../testes_codigo_fornecedor_manual.rs"]
+mod testes_codigo_fornecedor_manual;

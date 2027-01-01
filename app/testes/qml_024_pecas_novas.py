@@ -63,7 +63,7 @@ CENA = COMUM + """
     }
     function clicar(b) {
         assentar(b)
-        tryVerify(() => !ServicosDaTela.descartandoCliqueNaLista && !ServicosDaTela.conferindoLinhaDoToque && !ServicosDaTela.descartandoCliqueNoMovimento, 3000)
+        prontoParaClique(b)
         // O ponteiro chega antes do clique, como na mão de quem usa.
         mouseMove(b, b.width / 2, b.height / 2)
         mouseClick(b)
@@ -369,9 +369,11 @@ CENA = COMUM + """
         tela.irALinha("n480", "nome")
         chegou("nomeLinha480")
         const l = tela.listaNovas
-        l.positionViewAtEnd()
+        // Só depois de a lista parar na linha pedida: antes disso, ela volta para ela.
+        wait(300)
         verify(tela.inicioJanela > 0)
-        wait(50)
+        // A altura das linhas que nunca apareceram é um palpite: a lista só chega ao fim depois de as medir.
+        tryVerify(() => { l.positionViewAtEnd(); l.forceLayout(); return tela.vistas["n499"] === true }, 3000, "não chegou ao fim")
         const passo = Math.floor(l.height / 2)
         for (let k = 0; k < 400 && !(l.atYBeginning && tela.inicioJanela === 0); ++k) {
             l.contentY = Math.max(l.originY, l.contentY - passo)
@@ -498,7 +500,10 @@ CENA = COMUM + """
         recusa = {lote: {ok: false, erro: cheio}}
         apertar("botaoCadastrar")
         assentou()
-        tryVerify(() => todos(w.contentItem, i => i.text === cheio && aVista(i)).length > 0, 3000, "a tela não disse que o disco está cheio")
+        // 023: quem diz é o abismo, em vermelho.
+        const fila = w.avisosDoAbismo, dito = () => fila.vivas().map(k => fila.dizer(k)).filter(a => a.texto === cheio)
+        tryVerify(() => dito().length > 0, 3000, "a tela não disse que o disco está cheio")
+        compare(dito().map(a => a.tipo), ["erro"])
         compare(tela.estado, "pronto")
         compare(marcadas(), 2)
         compare(item("nomeLinha0").text, nome)
@@ -608,6 +613,13 @@ CENA = COMUM + """
         entrar()
         for (const n of [200, 300, 400, 500, 600, 700, 750]) {
             rolarAteOFim()
+            // O primeiro "Mostrar mais" já é trabalho guardado: o vão abre, a lista encolhe, e o botão sai da vista até se rolar.
+            if (n === 300) {
+                tryVerify(() => w.avisosDoAbismo.total === 1, 3000, "não disse que guardou")
+                wait(400)
+                oVaoParou()
+                rolarAteOFim()
+            }
             const b = item("botaoMostrarMais")
             verify(b, "O_MOSTRAR_MAIS_SUMIU com " + tela.mostradas)
             compare(b.text, "Mostrar mais (faltam " + (750 - tela.mostradas) + ")")
@@ -681,12 +693,15 @@ CENA = COMUM + """
         for (const i of [433, 120, 7]) {
             tela.irALinha("n" + i, "nome")
             chegou("nomeLinha" + i)
-            const alturas = todos(l.contentItem, x => x.ordemDaLinha >= 0).map(x => [x, x.height]), lugar = item("nomeLinha" + i).mapToItem(l, 0, 0).y
+            // Pela posição: a lista reaproveita a linha que saiu da vista para outra peça (T040), e o mesmo objeto muda de altura.
+            const alturas = linhasCriadas(false).map(x => [x.posicao, x.height]), lugar = item("nomeLinha" + i).mapToItem(l, 0, 0).y
             wait(300)
             const c = item("nomeLinha" + i), y = c.mapToItem(l, 0, 0).y
             verify(y >= 0 && y + c.height <= l.height, "A_LINHA_PEDIDA_SUMIU " + i + ": " + y + " de " + l.height)
             fuzzyCompare(y, lugar, 1, "A_LINHA_PEDIDA_ANDOU " + i)
-            for (const [x, h] of alturas) if (x.height !== undefined && x.posicao !== i) fuzzyCompare(x.height, h, 0.5, "CRESCEU_DEPOIS " + x.posicao)
+            const ficaram = alturas.filter(([p, h]) => p !== i && linha(p))
+            verify(ficaram.length > 0, "INSTRUMENTAÇÃO: nenhuma linha para comparar em volta da " + i)
+            for (const [p, h] of ficaram) fuzzyCompare(linha(p).height, h, 0.5, "CRESCEU_DEPOIS " + p)
         }
     }
     function test_duplo_clique_no_mostrar_mais() {
@@ -793,7 +808,10 @@ CENA = COMUM + """
         abrir()
         compare(tela.pagina, "novas")
         chegou("nomeLinha3")
-        verify(aTela().some(t => t.startsWith("Você tinha um trabalho em andamento aqui")))
+        // 023: quem diz é o abismo, e não a tela.
+        const f = w.avisosDoAbismo
+        verify(f.vivas().some(k => f.dizer(k).texto.startsWith("Você tinha um trabalho em andamento aqui")))
+        verify(!aTela().some(t => t.startsWith("Você tinha um trabalho em andamento aqui")))
     }
     // O filtro guardado já não tem o que mostrar: a página mostra todas.
     function test_o_olhar_que_acabou() {
@@ -1150,7 +1168,7 @@ CENA = COMUM + """
         entrar()
         tela.ligar("n0", "nao-existe")
         compare(tela.contagemNovas().ligadas, 0, "ligou a uma peça que não existe")
-        compare(todos(w.contentItem, i => i.objectName === "cartaoDoAviso")[0].texto, "Essa peça não existe mais. Escolha outra.")
+        compare(w.avisosDoAbismo.texto, "Essa peça não existe mais. Escolha outra.")
     }
     function test_descartar() {
         w.estado = {usuario: {id: "u2", nome: "Bia", papel: "caixa", gerente: false}, loja: "Loja", caixa: "Caixa 1", validadeOrcamento: 7}
@@ -1256,25 +1274,33 @@ CENA = COMUM + """
 
     // ================================================================== A lista enorme
 
-    function vivas() { return tela.listaNovas.contentItem.children.length }
+    // As linhas que existem: as em uso ou, com `guardadas`, as que saíram da vista e esperam outra peça (`reuseItems`, T040).
+    function linhasCriadas(guardadas) {
+        return Array.from(tela.listaNovas.contentItem.children).filter(x => x.ordemDaLinha >= 0 && x.emEspera === guardadas)
+    }
     function test_so_as_linhas_a_vista() {
         comNovas(2000)
         entrar()
         const l = tela.listaNovas, folga = l.cacheBuffer
-        const poucas = vivas()
+        // A conta é com a lista inteira: quando o "Guardado às" abre o vão, ela encolhe, e as linhas que saem ficam guardadas.
+        const inteira = l.height
+        const poucas = linhasCriadas(false).length
         tela.quantas = {"|": 2000}
         tela.montarJanela(0)
         compare(tela.mostradas, 2000)
         verify(l.count <= 400, "o modelo tem " + l.count)
-        const limite = Math.ceil((l.height + 2 * folga) / 72) + 8
-        let mais = 0
+        // As que cabem na vista e na folga dela, com a cortada de cada ponta. As guardadas nunca passam de uma vista e a folga.
+        const limite = Math.ceil((inteira + 2 * folga) / 72) + 1
+        let mais = 0, espera = 0
         for (let y = 0; y < 400 * 72; y += 311) {
             l.contentY = l.originY + Math.min(y, l.contentHeight - l.height)
             wait(0)
-            mais = Math.max(mais, vivas())
+            mais = Math.max(mais, linhasCriadas(false).length)
+            espera = Math.max(espera, linhasCriadas(true).length)
         }
-        console.info("LINHAS: total=2000 no_modelo=" + l.count + " vivas=" + mais + " com_100=" + poucas + " limite=" + limite + " folga=" + folga)
-        verify(mais <= limite, "linhas demais: " + mais + " de " + limite)
+        console.info("LINHAS: total=2000 no_modelo=" + l.count + " em_uso=" + mais + " guardadas=" + espera + " com_100=" + poucas + " limite=" + limite + " folga=" + folga)
+        verify(poucas > 0 && mais <= limite, "linhas demais: " + mais + " de " + limite)
+        verify(espera <= limite, "linhas guardadas demais: " + espera + " de " + limite)
         compare(l.cacheBuffer, folga, "a folga cresceu com o total")
     }
     // A janela de 400 anda sem o que a pessoa vê sair do lugar, e o cursor não troca de linha.
@@ -1460,6 +1486,15 @@ CENA = COMUM + """
         linha(0).receberCursor("nome")
         wait(300)
         const l = tela.listaNovas, q = l.parent, barra = item("barraNovasCartao")
+        // Com o "Guardado às" no vão, o nome em que a pessoa escreve continua inteiro à vista. O resto se mede sem aviso nenhum.
+        tryVerify(() => w.avisosDoAbismo.total === 1, 3000, "não disse que guardou")
+        wait(400)
+        oVaoParou()
+        verify(w.telaPartida.aberto)
+        const escrito = item("nomeLinha0"), noAlto = escrito.mapToItem(l, 0, 0).y
+        verify(noAlto >= 0 && noAlto + escrito.height <= l.height, "com o vão aberto, o nome saiu da vista: " + noAlto + " + " + escrito.height + " de " + l.height)
+        w.avisosDoAbismo.esvaziar()
+        tryVerify(() => !w.telaPartida.aberto && !w.telaPartida.movendo, 3000)
         verify(l.height >= (d.y === 480 ? 100 : 300), "a lista ficou sem lugar: " + l.height)
         // O 400 × 800 devolve à lista o que a barra tinha tomado (de 358 para 309).
         if (d.x === 400) verify(l.height >= 358, "A_BARRA_TOMOU_A_LISTA " + l.height)

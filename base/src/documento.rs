@@ -15,6 +15,21 @@ pub fn digitos(texto: &str) -> String {
     texto.chars().filter(|c| c.is_ascii_digit()).collect()
 }
 
+/// Número para o WhatsApp: com 55 na frente quando vier só com o DDD.
+pub fn numero_whatsapp(telefone: &str) -> Option<String> {
+    let n = digitos(telefone);
+    // O zero do 0800 faz parte do número, não é o prefixo de discagem de um DDD.
+    if n.starts_with("0800") || n.trim_start_matches('0').starts_with("550800") {
+        return None;
+    }
+    let n = n.trim_start_matches('0').to_string();
+    match n.len() {
+        10 | 11 => Some(format!("55{n}")),
+        12 | 13 if n.starts_with("55") => Some(n),
+        _ => None,
+    }
+}
+
 fn todos_iguais(s: &str) -> bool {
     let mut c = s.chars();
     match c.next() {
@@ -136,6 +151,10 @@ pub fn escrever_placa(placa: &str) -> String {
 /// Outros formatos ficam como vieram.
 pub fn escrever_telefone(texto: &str) -> String {
     let d = digitos(texto);
+    // O prefixo de serviço não é um DDD. Conservar a apresentação informada.
+    if d.starts_with("0800") {
+        return texto.trim().to_string();
+    }
     match d.len() {
         10 => format!("({}) {}-{}", &d[..2], &d[2..6], &d[6..]),
         11 => format!("({}) {}-{}", &d[..2], &d[2..7], &d[7..]),
@@ -170,6 +189,14 @@ mod testes {
         // exemplo publicado pela Receita para o CNPJ alfanumérico
         assert!(cnpj_valido("12ABC34501DE35"));
         assert!(!cnpj_valido("12ABC34501DE36"));
+    }
+
+    #[test]
+    fn mor09_0800_preserva_o_prefixo_sem_inventar_ddd() {
+        for t in ["0800 000 0000", "08000000000", "0800-000-0000", "0800 000 000"] {
+            assert_eq!(escrever_telefone(t), t);
+        }
+        assert_eq!(escrever_telefone("1108000000"), "(11) 0800-0000");
     }
 
     #[test]

@@ -16,7 +16,6 @@ Item {
     width: 0
     height: 0
 
-    readonly property var janela: ApplicationWindow.window
     readonly property bool ativo: estado !== ""
 
     property string estado: ""     // "" | "normal" | "fadeOut" | "fadeIn" | "listaFadeOut" | "listaFadeIn"
@@ -60,8 +59,15 @@ Item {
     function _limitar(v, minY, maxY) {
         return Math.max(minY, Math.min(v, maxY))
     }
+    // A 93 ou 94 ms a curva já está a menos de um nível em 16 bits do fim.
+    // O Qt por software pode conservar esse quadro quase opaco ao receber 1.
+    // Entregar 1 de uma vez para a linha não terminar com a tinta mais clara.
+    function _opacidadeDaVolta(t) {
+        const falta = 0.85 * Math.pow(1 - t, 3)
+        return falta < 1 / 65535 ? 1 : 1 - falta
+    }
     function _log(fase, y, extra) {
-        if (!janela || !janela.medirMovimento)
+        if (!ServicosDaTela.medirMovimento)
             return
         const dados = {
             t: Math.round(decorridoMs),
@@ -122,6 +128,14 @@ Item {
         _concluir(true)
     }
 
+    // Mesmo sem destino a resposta vai ao próximo turno. Cancelar ou
+    // substituir a chamada nesse intervalo invalida a resposta anterior.
+    function _terminarSemAlvo(cbFim) {
+        const gen = ++_geracao
+        if (typeof cbFim === "function")
+            Qt.callLater(() => { if (mov && mov._geracao === gen) cbFim(false) })
+    }
+
     function rolarSuave(alvoArea, novoDestinoY, opcoes) {
         const opts = opcoes || {}
         const cbFim = typeof opts.aoTerminar === "function" ? opts.aoTerminar : null
@@ -129,8 +143,7 @@ Item {
         const mesmaArea = ativo && area === alvoArea
         cancelar(true)
         if (!alvoArea || alvoArea.height <= 0) {
-            if (cbFim)
-                Qt.callLater(() => cbFim(false))
+            _terminarSemAlvo(cbFim)
             return
         }
         const [minY, maxY] = _limites(alvoArea)
@@ -183,14 +196,13 @@ Item {
 
     function rolarAteItem(alvoArea, item, folga, cbFim, cbPasso) {
         if (!alvoArea || !item || !alvoArea.contentItem) {
-            if (typeof cbFim === "function")
-                Qt.callLater(() => cbFim(false))
+            _terminarSemAlvo(cbFim)
             return
         }
         const p = item.mapToItem(alvoArea.contentItem, 0, 0)
         const margem = folga !== undefined && folga !== null ? folga : 24
         const topoVisivel = alvoArea.contentY
-        const baseVisivel = topoVisivel + alvoArea.height
+        const baseVisivel = topoVisivel + alvoArea.height - (alvoArea.cobertoEmbaixo || 0)
         const folgaVisivel = Math.min(16, margem)
         if (p.y >= topoVisivel + folgaVisivel && p.y + item.height <= baseVisivel - folgaVisivel) {
             const gen = ++_geracao
@@ -210,8 +222,7 @@ Item {
     function rolarAteIndice(lista, indice, modo, cbFim) {
         const m = modo !== undefined ? modo : ListView.Contain
         if (!lista || indice < 0 || indice >= lista.count) {
-            if (typeof cbFim === "function")
-                Qt.callLater(() => cbFim(false))
+            _terminarSemAlvo(cbFim)
             return
         }
         const item = typeof lista.itemAtIndex === "function" ? lista.itemAtIndex(indice) : null
@@ -310,7 +321,7 @@ Item {
             }
         } else if (mov.estado === "fadeIn") {
             const tOp = Math.min(1, mov.faseDecorridoMs / 95)
-            a.opacity = 0.15 + 0.85 * (1 - Math.pow(1 - tOp, 3))
+            a.opacity = mov._opacidadeDaVolta(tOp)
             const tY = Math.min(1, mov.faseDecorridoMs / Math.max(1, mov.duracaoMs))
             const e = 1 - Math.pow(1 - tY, 3)
             const y = mov._limitar(mov.inicioY + (mov.destinoY - mov.inicioY) * e, minY, maxY)
@@ -338,7 +349,7 @@ Item {
             }
         } else if (mov.estado === "listaFadeIn") {
             const tOp = Math.min(1, mov.faseDecorridoMs / 95)
-            a.opacity = 0.15 + 0.85 * (1 - Math.pow(1 - tOp, 3))
+            a.opacity = mov._opacidadeDaVolta(tOp)
             mov._log("listaFadeIn", a.contentY)
             if (tOp >= 1) {
                 a.opacity = 1

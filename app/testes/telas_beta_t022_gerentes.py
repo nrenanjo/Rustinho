@@ -4,7 +4,7 @@ deixou sem prova de tela.
 
 - G0: na loja criada pela tela, a Ana cria pela ficha um caixa (o Caio) e 8 gerentes: a loja fica com 9 gerentes
   ativos (`GERENTES_SEM_ESCOLHER = 8`, `nucleo/src/troca/protocolo4/acao.rs`).
-- G1a (P5): o Caio (caixa) pede "Mexer nos usuários (senha do gerente)". A janelinha abre sem a lista; a senha certa
+- G1a (P5): o Caio (caixa) pede "Mexer nos usuários". A janelinha abre sem a lista; a senha certa
   de um gerente, sem o nome, volta com o `TEXTO_ESCOLHA_O_GERENTE` e a lista "Seu nome" (`gerenteEscolhido`,
   `app/qml/PedirGerente.qml`) aparece com os 9 nomes.
 - G1b: escolher a Elisa na lista e digitar a senha dela abre a tela (o "Mexer nos usuários" some e a ficha aparece).
@@ -68,7 +68,7 @@ RAIZ = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 CAIXA, SENHA_CAIXA = "Caio", "caio-caixa-26"
 GERENTES = ["Davi", "Elisa", "Fabio", "Gina", "Hugo", "Iara", "Joana", "Lia"]
 ESCOLHIDO = "Elisa"
-BOTAO_MEXER = "Mexer nos usuários (senha do gerente)"
+BOTAO_MEXER = "Mexer nos usuários"
 
 
 def digitar_exato(texto):
@@ -127,7 +127,7 @@ SEM_MUDANCAS_CONFIG = ("Esta conta de gerente já usou todas as mudanças: a sen
 PODE_UM = "Você ainda pode criar 1 gerente."
 CHAVE_COMPRA = "35261011222333000181550010000123451000000014"
 PROTOCOLO_COMPRA = "135260000000001"
-EXEMPLO_XML = os.path.join(RAIZ, "nucleo", "tests", "nfe_exemplo.xml")
+EXEMPLO_XML = os.path.join(RAIZ, "nucleo", "tests", "pki", "xml", "r13_venda.xml")
 
 
 def senha_de(nome):
@@ -185,36 +185,40 @@ def gerentes_ativos(loja):
 def criar_pela_ficha(loja, fotos, logs, nome, senha, gerente):
     """A Ana cria `nome` pela ficha de Usuários (gerente ou caixa), como no T2/T6 do roteiro da T021. Devolve (certo,
     detalhe); o certo vem do banco (a pessoa gravada, com o papel pedido)."""
-    rr = u.Rustinho(loja, "TelaUsuarios", {}, fotos, f"t022_criar_{nome}")
+    rr = u.Rustinho(loja, "TelaUsuarios", {"comecarNovo": True}, fotos, f"t022_criar_{nome}")
     logs.append(rr.saida)
     try:
         rr.entrar("Ana")
-        d.esperar(rr, lambda x: d.tem_texto(x, "Como aparece na tela de entrada"), 30)
-        passos = [rr.clicar("Como aparece na tela de entrada")]
-        d.digitar(nome)
-        if gerente:
+        dica = "Como aparece na tela de entrada"
+        t = d.esperar(rr, lambda x: d.tem_texto(x, dica) or d.tem_texto(x, "Anotação retomada."), 30)
+        passos = [d.tem_texto(t, dica) and not d.tem_texto(t, "Anotação retomada.") and rr.clicar(dica)]
+        if passos[-1]:
+            d.digitar(nome)
+        if gerente and all(passos):
             passos.append(rr.clicar("Tornar gerente"))
             d.esperar(rr, lambda x: d.tem_texto(x, "Senha de um gerente (para confirmar)"), 10)
-            passos.append(d.trazer_a_vista(rr, "Senha de gerente (pelo menos 4 caracteres)")
-                          and rr.clicar("Senha de gerente (pelo menos 4 caracteres)"))
+        primeira = "Senha de gerente (pelo menos 4 caracteres)" if gerente else "Pelo menos 4 caracteres"
+        passos.append(all(passos) and d.trazer_a_vista(rr, primeira if gerente else "Repita a senha")
+                      and rr.clicar(primeira))
+        if passos[-1]:
             d.digitar(senha)
-            passos.append(rr.clicar("Repita a senha"))
+        passos.append(all(passos) and rr.clicar("Repita a senha"))
+        if passos[-1]:
             d.digitar(senha)
+        if gerente and all(passos):
             passos.append(t21.clicar_no_meio(rr, "senhaDoGerenteQuePromoveCaixa"))
-            d.digitar(d.base.SENHA["Ana"])
-            passos.append(rr.clicar("Salvar"))
-        else:
-            passos.append(d.trazer_a_vista(rr, "Repita a senha") and rr.clicar("Pelo menos 4 caracteres"))
-            d.digitar(senha)
-            passos.append(rr.clicar("Repita a senha"))
-            d.digitar(senha)
+            if passos[-1]:
+                d.digitar(d.base.SENHA["Ana"])
+                passos.append(rr.clicar("Salvar"))
+        elif all(passos):
             d.base.xdo("key", "Return")
+        # O banco muda antes de a tela retirar a anotação. Encerrar ali a deixaria para a ficha seguinte.
+        if all(passos):
+            t = d.esperar(rr, lambda x: d.tem_texto(x, "Usuário criado."), 40)
+            passos.append(d.tem_texto(t, "Usuário criado."))
         sql = "SELECT COUNT(*) FROM usuario WHERE nome = ? AND ativo = 1 AND gerente = ?"
-        fim = time.time() + 40
-        while time.time() < fim and contar(loja, sql, nome, 1 if gerente else 0) == 0:
-            time.sleep(0.5)
         gravado = contar(loja, sql, nome, 1 if gerente else 0) == 1
-        if not gravado:
+        if not all(passos) or not gravado:
             rr.foto("-falhou")
         return all(passos) and gravado, f"{nome}: passos {passos}, gravado {gravado}"
     finally:
@@ -255,19 +259,16 @@ def nove_gerentes(fotos, logs, conferir):
         lista_antes = tem_geo(t, "gerenteEscolhido")
         # A senha certa de um gerente, sem o nome: com 9 gerentes, o núcleo pede o nome.
         passos.append(d.clicar_abaixo(rr, "Senha do gerente", 40))
-        d.digitar(senha_de(ESCOLHIDO))
-        d.base.xdo("key", "Return")
+        if passos[-1]:
+            d.digitar(senha_de(ESCOLHIDO))
+            d.base.xdo("key", "Return")
         t = d.esperar(rr, lambda x: tem_geo(x, "gerenteEscolhido") and d.tem_texto(x, TEXTO_ESCOLHA), 30)
         rr.foto("-2-escolha")
         lista = tem_geo(t, "gerenteEscolhido")
         pediu = d.tem_texto(t, TEXTO_ESCOLHA)
         rotulo = tem_exato(t, "Seu nome")
-        # Abre a lista (o ComboBox fica na parte de baixo da seleção) e lê os nomes.
-        g = t21.geo(rr, "gerenteEscolhido")
         nomes = []
-        if g:
-            px, py = rr.ponto(g[0] + g[2] / 2, g[1] + g[3] - 20)
-            d.base.xdo("mousemove", str(px), str(py), "click", "1")
+        if abrir_lista_de_gerentes(rr):
             t = d.esperar(rr, lambda x: tem_exato(x, ESCOLHIDO), 10)
             rr.foto("-3-lista")
             nomes = sorted({tx for tx in d.textos_limpos(t) if tx in ["Ana"] + GERENTES})
@@ -286,10 +287,11 @@ def nove_gerentes(fotos, logs, conferir):
         # B5a (116 B-5): com o nome escolhido e a senha certa, o Esc durante "Conferindo a senha…" (o Rustinho
         # disputado) fecha o pedido sem abrir a tela; pedir de novo abre o pedido, e o G1b segue dali.
         clicou = d.clicar_abaixo(rr, "Senha do gerente", 40)
-        with t19.Disputado(rr.p.pid, lacos=15):
-            t19.enviar(senha_de(ESCOLHIDO), "Escape")
-            time.sleep(1.5)
-        t19.esperar_conferencia()
+        if clicou:
+            with t19.Disputado(rr.p.pid, lacos=15):
+                t19.enviar(senha_de(ESCOLHIDO), "Escape")
+                time.sleep(1.5)
+            t19.esperar_conferencia()
         t = rr.textos()
         rr.foto("-3b-desistiu")
         fechou = (not tem_exato(t, "Liberar") and not d.tem_texto(t, t19.ESPERA) and tem_exato(t, BOTAO_MEXER)
@@ -304,13 +306,18 @@ def nove_gerentes(fotos, logs, conferir):
                  "e pedir de novo funciona", clicou and fechou and reabriu and de_novo,
                  f"digitou {clicou}; fechou sem abrir a tela {fechou}; reabriu {reabriu}; escolheu de novo {de_novo}")
         passos.append(d.clicar_abaixo(rr, "Senha do gerente", 40))
-        d.digitar(senha_de(ESCOLHIDO))
-        d.base.xdo("key", "Return")
+        if passos[-1]:
+            d.digitar(senha_de(ESCOLHIDO))
+            d.base.xdo("key", "Return")
+        # Usuários abre na leitura. A ficha vazia fica em Novo usuário.
         t = d.esperar(rr, lambda x: not tem_exato(x, "Liberar") and not tem_exato(x, BOTAO_MEXER)
-                      and d.tem_texto(x, "Como aparece na tela de entrada"), 30)
+                      and tem_exato(x, "Novo usuário"), 30)
         rr.foto("-4-aberta")
         aberta = (not tem_exato(t, "Liberar") and not tem_exato(t, BOTAO_MEXER)
-                  and d.tem_texto(t, "Como aparece na tela de entrada"))
+                  and tem_exato(t, "Novo usuário") and rr.clicar("Novo usuário"))
+        if aberta:
+            t = d.esperar(rr, lambda x: d.tem_texto(x, "Como aparece na tela de entrada"), 10)
+            aberta = d.tem_texto(t, "Como aparece na tela de entrada")
         conferir("G1b", f"escolher '{ESCOLHIDO}' na lista e digitar a senha dela abre a tela",
                  all(passos) and escolheu and mostrado and aberta,
                  f"passos {passos}; escolheu {escolheu}; o nome na seleção {mostrado}; a tela aberta {aberta}")
@@ -320,13 +327,26 @@ def nove_gerentes(fotos, logs, conferir):
     operador_salva_o_gerente(loja, fotos, logs, conferir)
 
 
+def abrir_lista_de_gerentes(rr):
+    # O seletor já existe no primeiro quadro, antes de o vão crescer. Durante a mudança o clique é descartado.
+    def pronta(t):
+        fundo = d.base.geos_de(t, "fundoDaJanelinha")
+        return (fundo and d.base.dentro_do_vao(fundo[-1], d.base.vao_da_tela(t))
+                and tem_geo(t, "gerenteEscolhidoCombo") and not any(s == "TESTE_CLIQUE_DESCARTADO:1" for _, _, s in t))
+
+    t = rr.esperar_vao(pronta)
+    if not pronta(t) or not d.base.vao_da_tela(t)["parado"]:
+        return False
+    x, y, w, h = d.base.geos_de(t, "gerenteEscolhidoCombo")[-1]
+    px, py = rr.ponto(x + w / 2, y + h / 2)
+    d.base.xdo("mousemove", str(px), str(py), "click", "1")
+    return True
+
+
 def escolher_na_lista(rr, nome):
     """Abre a lista 'Seu nome' (gerenteEscolhido) e clica em `nome`; devolve se o nome ficou na seleção."""
-    g = t21.geo(rr, "gerenteEscolhido")
-    if not g:
+    if not abrir_lista_de_gerentes(rr):
         return False
-    px, py = rr.ponto(g[0] + g[2] / 2, g[1] + g[3] - 20)
-    d.base.xdo("mousemove", str(px), str(py), "click", "1")
     t = d.esperar(rr, lambda x: tem_exato(x, "Joana"), 10)
     if not tem_exato(t, "Joana") or not d.clicar_ultimo(rr, nome):
         return False
@@ -340,19 +360,23 @@ def senha_pede_o_nome(rr, rotulo_senha, dy=40):
     """Digita a senha certa da Elisa sem escolher o nome; devolve (lista antes, lista e pedido do nome depois)."""
     antes = tem_geo(rr.textos(), "gerenteEscolhido")
     clicou = d.clicar_abaixo(rr, rotulo_senha, dy)
+    if not clicou:
+        return False, False
     d.digitar(senha_de(ESCOLHIDO))
     d.base.xdo("key", "Return")
     t = d.esperar(rr, lambda x: tem_geo(x, "gerenteEscolhido") and d.tem_texto(x, TEXTO_ESCOLHA), 30)
-    return clicou and not antes, tem_geo(t, "gerenteEscolhido") and d.tem_texto(t, TEXTO_ESCOLHA)
+    return not antes, tem_geo(t, "gerenteEscolhido") and d.tem_texto(t, TEXTO_ESCOLHA)
 
 
 def com_o_nome(rr, rotulo_senha, dy=40):
     """Escolhe a Elisa na lista e digita a senha dela (Enter)."""
     escolheu = escolher_na_lista(rr, ESCOLHIDO)
     clicou = d.clicar_abaixo(rr, rotulo_senha, dy)
+    if not (escolheu and clicou):
+        return False
     d.digitar(senha_de(ESCOLHIDO))
     d.base.xdo("key", "Return")
-    return escolheu and clicou
+    return True
 
 
 def desistir_com_o_nome(rr, rotulo_senha, dy, titulo):
@@ -361,12 +385,14 @@ def desistir_com_o_nome(rr, rotulo_senha, dy, titulo):
     certo, a janelinha fechou, o programa continua aberto)."""
     escolheu = escolher_na_lista(rr, ESCOLHIDO)
     clicou = d.clicar_abaixo(rr, rotulo_senha, dy)
+    if not (escolheu and clicou):
+        return False, False, rr.p.poll() is None
     with t19.Disputado(rr.p.pid, lacos=15):
         t19.enviar(senha_de(ESCOLHIDO), "Escape")
         time.sleep(1.5)
     t19.esperar_conferencia()
     t = rr.textos()
-    return escolheu and clicou, not d.tem_texto(t, titulo) and not d.tem_texto(t, t19.ESPERA), rr.p.poll() is None
+    return True, not d.tem_texto(t, titulo) and not d.tem_texto(t, t19.ESPERA), rr.p.poll() is None
 
 
 def passar_o_pedido(rr):
@@ -526,10 +552,10 @@ def outras_janelinhas(loja, fotos, logs, conferir):
     try:
         rr.entrar("Ana")
         t = d.esperar(rr, lambda x: d.tem_texto(x, "Conferência no portal da NF-e")
-                      or tem_exato(x, "Conferir autorização…"), 30)
+                      or tem_exato(x, "Registrar conferência"), 30)
         if not d.tem_texto(t, "Conferência no portal da NF-e"):
             # A tela abriu sem a janelinha (a abertura pelo --abrir): o botão da própria compra a abre.
-            t19.clicar_visivel(rr, "Conferir autorização…")
+            t19.clicar_visivel(rr, "Registrar conferência")
             t = d.esperar(rr, lambda x: d.tem_texto(x, "Conferência no portal da NF-e"), 15)
         abriu = d.tem_texto(t, "Conferência no portal da NF-e")
         protocolo = d.clicar_abaixo(rr, "Protocolo de autorização", 30)
@@ -541,7 +567,7 @@ def outras_janelinhas(loja, fotos, logs, conferir):
             passos_d, fechou, vivo = desistir_com_o_nome(rr, "Senha do gerente", 30, "Conferência no portal da NF-e")
             rr.foto("-1b-desistiu")
             nada = contar(loja, "SELECT COUNT(*) FROM compra WHERE id = 'cp-t023' AND autorizacao = 'aguardando'") == 1
-            reabriu = t19.clicar_visivel(rr, "Conferir autorização…")
+            reabriu = t19.clicar_visivel(rr, "Registrar conferência")
             t = d.esperar(rr, lambda x: d.tem_texto(x, "Conferência no portal da NF-e"), 15)
             reabriu = reabriu and d.tem_texto(t, "Conferência no portal da NF-e") and not tem_geo(t, "gerenteEscolhido")
             d.clicar_abaixo(rr, "Protocolo de autorização", 30)
@@ -579,7 +605,7 @@ def ultima_mudanca(fotos, logs, conferir):
     """G2a e G2b: a conta da Ana com 1 mudança."""
     loja = tempfile.mkdtemp(prefix="rustinho-t022-g2-")
     montar(loja, 1)
-    rr = u.Rustinho(loja, "TelaUsuarios", {}, fotos, "t022_g2_ficha")
+    rr = u.Rustinho(loja, "TelaUsuarios", {"comecarNovo": True}, fotos, "t022_g2_ficha")
     logs.append(rr.saida)
     try:
         rr.entrar("Ana")
@@ -617,7 +643,7 @@ def sem_mudancas(fotos, logs, conferir):
     """G3: a conta da Ana sem mudanças."""
     loja = tempfile.mkdtemp(prefix="rustinho-t022-g3-")
     montar(loja, 0)
-    rr = u.Rustinho(loja, "TelaUsuarios", {}, fotos, "t022_g3_ficha")
+    rr = u.Rustinho(loja, "TelaUsuarios", {"comecarNovo": True}, fotos, "t022_g3_ficha")
     logs.append(rr.saida)
     try:
         rr.entrar("Ana")
@@ -654,7 +680,8 @@ def main():
     fotos = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="rustinho-fotos-t022-")
     os.makedirs(fotos, exist_ok=True)
     d.base.exigir_isolamento(TELA)  # T023 (parecer 115, B-1)
-    xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, "1920x1080x24"), stderr=subprocess.DEVNULL)
+    # Entre dois cadastros, a última janela fecha. Evita que a próxima encontre o Xvfb reiniciando.
+    xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, "1920x1080x24") + ["-noreset"], stderr=subprocess.DEVNULL)
     time.sleep(1)
     resultados, logs = {}, []
 

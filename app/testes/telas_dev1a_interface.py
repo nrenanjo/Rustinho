@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Pacote 1 (0.9.19-dev.1 / dev.1-A): provas de interface, janelinhas confortáveis,
-bloqueio de toque sob janelinha, DP-27, P-ICO, P-NOTIF (8 combinações) e D-IMG.
+bloqueio de toque sob janelinha, DP-27, P-ICO, P-NOTIF (nos 4 temas) e D-IMG.
 
 Cobre no binário real:
   EFIP    Metas em 400 x 700: cabe na largura, campos >= 40 px e Salvar meta acessível;
@@ -10,8 +10,10 @@ Cobre no binário real:
   TJ8X    Janelinha modal sobre lista com TapHandler (Compras): toque na janelinha não abre a compra de trás;
   DP27    Usuários: chip "Gerente" visível no gerente e ausente no caixa;
   PICO    Sem lupa nas buscas; Colar/Copiar em campos editáveis largos; só Colar na senha da rede; nada em senha comum;
-  PNOTIF  Notificações nos 4 temas × expandida e minimizada: o cartão de destaque do tema (Tema.cartaoDestaque), liso;
-  DIMG    "Não importadas" com orientação, ordem fornecedor+nota, aviso Mostrar valores em ConflitoCnpj e cartões alinhados.
+  PNOTIF  Os avisos do Início nos 4 temas (0.9.20: pílulas no vão): o fundo é o cartão do tema, da frase ao fim da pílula, e
+          não há mais cartão no alto nem quadrado minimizado;
+  DIMG    As notas de outro CNPJ, na lista do vão: orientação, fornecedor e nota acima do arquivo; na janelinha da nota, o
+          aviso do Mostrar valores e os cartões alinhados.
 
     python3 app/testes/telas_dev1a_interface.py [pasta para as fotos]
 """
@@ -28,6 +30,7 @@ from PIL import Image
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import telas_d09 as base  # noqa: E402
 import telas_navegacao_casos as nav  # noqa: E402
+from telas_navegacao_guiada import nota_em_espera  # noqa: E402
 from telas_d09 import PROGRAMA, RAIZ, simples  # noqa: E402
 import tela_virtual  # noqa: E402
 
@@ -181,7 +184,7 @@ def main():
     try:
         montar_loja_avisos(modelo)
 
-        # ---- 1. P-NOTIF: 8 combinações (os 4 temas × expandida e minimizada) ----
+        # ---- 1. P-NOTIF: as pílulas nos 4 temas ----
         pasta = tempfile.mkdtemp(prefix="rustinho-dev1a-notif-")
         shutil.rmtree(pasta)
         shutil.copytree(modelo, pasta)
@@ -191,11 +194,11 @@ def main():
             time.sleep(1.2)
             r.redim(1280, 760)
             time.sleep(1.2)
-            cores_exp = {}
-            cores_min = {}
-            destaque = {}
+            medidas = {}
+            antigas = {}
             for tema_nome in ("dely", "dely_noite", "cerejeira", "cerejeira_noite"):
-                destaque[tema_nome] = tema_teste.rgb(tema_teste.cores_do_tema(tema_nome)["cartaoDestaque"])
+                cores = tema_teste.cores_do_tema(tema_nome)
+                esperadas = [tema_teste.rgb(cores[c]) for c in ("cartao", "janelinhaFim")]
                 tema_teste.por_fora(pasta, "INSERT INTO config(chave, valor) "
                     f"VALUES ('tela_tema', '{tema_nome}') ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor")
                 r.fechar()
@@ -203,28 +206,23 @@ def main():
                 r.entrar("Ana")
                 r.redim(1280, 760)
                 time.sleep(1.2)
-                t = r.textos()
+                t = r.esperar_vao(lambda x: base.vao_da_tela(x)["altura"] > 0)
                 f = r.foto(f"-{tema_nome}")
-                cartoes = geos_de(t).get("cartaoNotificacao", [])
-                exps = [c for c in cartoes if c[2] > 300]
-                mins = [c for c in cartoes if 60 <= c[2] <= 120]
-                if exps:
-                    cx, cy, cw, ch = exps[0]
-                    # Amostra o fundo livre (canto inferior esquerdo dentro do cartão expandido)
-                    cores_exp[tema_nome] = (
-                        cor_media(f, cx + 10, cy + ch - 12, 16, 6),
-                        cor_media(f, cx + cw * 0.72, cy + ch - 12, 16, 6),
-                    )
-                if mins:
-                    mx, my, mw, mh = mins[0]
-                    cores_min[tema_nome] = cor_media(f, mx + 8, my + mh - 12, 14, 6)
-            ok("P-NOTIF: expandida presente e com o cartão de destaque do tema, liso, nos 4 temas",
-               len(cores_exp) == 4
-               and all(dist_rgb(c, destaque[t]) <= 3 for t, pontos in cores_exp.items() for c in pontos),
-               f"cores_exp={cores_exp} destaque={destaque}")
-            ok("P-NOTIF: minimizada presente e com o cartão de destaque do tema nos 4 temas",
-               len(cores_min) == 4 and all(dist_rgb(c, destaque[t]) <= 3 for t, c in cores_min.items()),
-               f"cores_min={cores_min} destaque={destaque}")
+                vao = base.vao_da_tela(t)
+                antigas[tema_nome] = geos_de(t).get("cartaoNotificacao", [])
+                # O fundo livre das duas pontas da pílula (embaixo da frase e do botão): começa no cartão do tema e acaba no fim
+                # do degradê dele. O passo entre as duas pontas é o do tema, sem outra cor no meio.
+                medidas[tema_nome] = []
+                for p in base.pilulas_do_vao(t):
+                    if base.dentro_do_vao(p["ret"], vao):
+                        px, py, pw, ph = p["ret"]
+                        pontas = [cor_media(f, px + x, py + ph - 8, 8, 3) for x in (pw * 0.06, pw * 0.94 - 8)]
+                        medidas[tema_nome].append((max(dist_rgb(c, e) for c, e in zip(pontas, esperadas)), pontas, esperadas))
+            ok("P-NOTIF: três pílulas à vista, com o cartão do tema de ponta a ponta, nos 4 temas",
+               len(medidas) == 4 and all(len(m) == 3 and all(d <= 4 for d, _, _ in m) for m in medidas.values()),
+               f"(distância, pontas, esperadas)={medidas}")
+            ok("P-NOTIF: nem cartão no alto, nem quadrado minimizado, nos 4 temas",
+               len(antigas) == 4 and not any(antigas.values()), f"cartões antigos={antigas}")
         finally:
             r.fechar()
             shutil.rmtree(pasta, ignore_errors=True)
@@ -243,6 +241,9 @@ def main():
             f = r.foto("-0")
             gerentes = achar_ret(t, "Gerente", exato=True)
             ok("DP-27: marca clara 'Gerente' aparece na lista de Usuários", len(gerentes) >= 1, f"{f} {gerentes}")
+            r.clicar_txt("Novo usuário", exato=True)
+            t = r.esperar_vao(lambda tx: any(txt == "Como aparece na tela de entrada" for _, _, txt in tx))
+            f = r.foto("-novo")
             # P-ICO: campo Nome (largo, não-senha) tem botões Colar e Copiar; campos Senha não têm.
             colares = [x for x in t if x[2] == "Colar"]
             copiares = [x for x in t if x[2] == "Copiar"]
@@ -253,6 +254,7 @@ def main():
             # em seguida tenta Ctrl+V no campo Senha e confirma que continua vazio (sem colar).
             rot_nome = achar_ret(t, "Nome", exato=True)
             rot_senha = achar_ret(t, "Senha", exato=True)
+            ok("P-ICO: o formulário de cadastro tem Nome e Senha", bool(rot_nome and rot_senha), f)
             if rot_nome and colares and copiares and rot_senha:
                 nx, ny = int(rot_nome[0][0] + 120), int(rot_nome[0][1] + 42)
                 xdo("mousemove", str(nx), str(ny), "click", "1")
@@ -262,32 +264,23 @@ def main():
                 # T023 (parecer 122 M-5): com nada copiado (tela virtual nova), o Colar não apaga o que foi digitado.
                 xdo("mousemove", str(int(colares[0][0])), str(int(colares[0][1])), "click", "1")
                 time.sleep(0.6)
-                t_vazio = r.textos()
-                ok("P-ICO: Colar sem nada copiado mantém o campo e avisa",
-                   any("CARLOS PICO" in tx for _, _, tx in t_vazio)
-                   and any("Não há nada copiado" in tx for _, _, tx in t_vazio),
-                   f"textos: {[tx for _, _, tx in t_vazio if 'CARLOS' in tx or 'copiado' in tx]}")
-                # O aviso no alto reserva espaço e desce a tela enquanto aparece (Aviso.qml): as posições medidas
-                # antes só valem de novo quando ele some (some sozinho em 3 s).
-                fim_aviso = time.monotonic() + 8
-                while time.monotonic() < fim_aviso and any("Não há nada copiado" in tx for _, _, tx in r.textos()):
-                    time.sleep(0.3)
-                time.sleep(0.4)
+                t_vazio = r.esperar_vao(lambda x: base.pilula_no_vao(x, "Não há nada copiado") == "")
+                errado = base.pilula_no_vao(t_vazio, "Não há nada copiado")
+                ok("P-ICO: Colar sem nada copiado mantém o campo e avisa, no vão",
+                   any("CARLOS PICO" in tx for _, _, tx in t_vazio) and errado == "",
+                   f"{r.foto('-vazio')} {errado} textos: {[tx for _, _, tx in t_vazio if 'CARLOS' in tx or 'copiado' in tx]}")
+                # A recomendação de outro gerente tem botão e não passa sozinha. Fechar antes de medir de novo.
+                r.fechar_avisos()
+                t1 = r.textos_para_clicar()
+                copiares = [x for x in t1 if x[2] == "Copiar"]
                 # Clica no botão Copiar do campo Nome
                 xdo("mousemove", str(int(copiares[0][0])), str(int(copiares[0][1])), "click", "1")
                 # Revisão 26 (achado 4): até a T051 o aviso dizia "Copiado: CARLOS PICO" e esta prova achava o nome
-                # no próprio aviso (passava mesmo sem colar nada). Agora o aviso diz só "Copiado." e desce a tela:
-                # espera ele aparecer e sumir, mede de novo e confere o nome no campo, sem aviso nenhum na tela.
-                viu_copiado = False
-                fim_aviso = time.monotonic() + 12
-                while time.monotonic() < fim_aviso:
-                    tem_copiado = any(tx == "Copiado." for _, _, tx in r.textos())
-                    viu_copiado = viu_copiado or tem_copiado
-                    if viu_copiado and not tem_copiado:
-                        break
-                    time.sleep(0.2)
-                time.sleep(0.8)
-                t2 = r.textos()
+                # no próprio aviso (passava mesmo sem colar nada). Agora o aviso diz só "Copiado.": espera ele
+                # aparecer, fecha, mede de novo e confere o nome no campo, sem aviso nenhum na tela.
+                viu_copiado = base.pilula_no_vao(r.esperar_vao(lambda x: base.pilula_no_vao(x, "Copiado.") == ""), "Copiado.") == ""
+                r.fechar_avisos()
+                t2 = r.textos_para_clicar()
                 rot_nome2 = achar_ret(t2, "Nome", exato=True) or rot_nome
                 colares2 = [x for x in t2 if x[2] == "Colar"] or colares
                 nx2, ny2 = int(rot_nome2[0][0] + 120), int(rot_nome2[0][1] + 42)
@@ -301,13 +294,14 @@ def main():
                 time.sleep(0.6)
                 t_col = r.textos()
                 f_col = r.foto("-colar")
-                colou_nome = (any("CARLOS PICO" in tx for _, _, tx in t_col)
+                colou_nome = (any(tx == "CARLOS PICO" for _, _, tx in t_col)
                               and not any(tx.startswith("Copiado") for _, _, tx in t_col))
                 ok("P-ICO: Copiar e Colar executam função real no campo editável (Nome)",
                    viu_copiado and limpou and colou_nome,
                    f"{f_col} avisou Copiado={viu_copiado} limpou={limpou} "
                    f"textos após colar: {[tx for _, _, tx in t_col if 'CARLOS' in tx]}")
                 # Tenta Ctrl+V no campo Senha (não deve colar, então Salvar recusa por falta de senha)
+                rot_senha = achar_ret(t_col, "Senha", exato=True)
                 sx, sy = int(rot_senha[0][0] + 120), int(rot_senha[0][1] + 42)
                 xdo("mousemove", str(sx), str(sy), "click", "1")
                 time.sleep(0.2)
@@ -351,128 +345,123 @@ def main():
             r.fechar()
             shutil.rmtree(pasta, ignore_errors=True)
 
-        # ---- 4. EFIP (Metas), JJE5 (Classificar categorias) e OV4C (DRE) em 400 x 700 ----
-        pasta = tempfile.mkdtemp(prefix="rustinho-dev1a-dre-")
-        shutil.rmtree(pasta)
-        shutil.copytree(modelo, pasta)
-        r = App(pasta, "TelaPainel", {"secao": "dre"}, fotos, "4-dre-400x700")
-        try:
-            r.entrar("Ana")
-            time.sleep(1.5)
-            r.redim(400, 700)
-            time.sleep(1.5)
-            t = r.textos()
-            f = r.foto("-dre")
-            # OV4C: checa que nenhum par "vendas R$" e "resultado R$" se sobrepõe e "em andamento" cabe em 400 px
-            vendas_r = achar_ret(t, "vendas R$")
-            res_r = achar_ret(t, "resultado R$")
-            chips_and = achar_ret(t, "em andamento", exato=True)
-            # T023 (parecer 122 M-6): lista vazia não passa sem medir.
-            ov_ok = bool(vendas_r and res_r) and all(sem_sobreposicao_horiz(v, res) for v in vendas_r for res in res_r)
-            chip_ok = bool(chips_and) and all(c[0] >= 0 and c[0] + c[2] <= 401 for c in chips_and)
-            ok("BUG-OV4C: DRE em 400x700 sem sobreposição vendas/resultado e chip dentro da largura",
-               ov_ok and chip_ok, f"{f} vendas={vendas_r[:2]} res={res_r[:2]} chips={chips_and}")
+        # celular fora do escopo: dono, 30/12/2026
+        if nav.CELULAR:
+            # ---- 4. EFIP (Metas), JJE5 (Classificar categorias) e OV4C (DRE) em 400 x 700 ----
+            pasta = tempfile.mkdtemp(prefix="rustinho-dev1a-dre-")
+            shutil.rmtree(pasta)
+            shutil.copytree(modelo, pasta)
+            r = App(pasta, "TelaPainel", {"secao": "dre"}, fotos, "4-dre-400x700")
+            try:
+                r.entrar("Ana")
+                time.sleep(1.5)
+                r.redim(400, 700)
+                time.sleep(1.5)
+                t = r.textos()
+                f = r.foto("-dre")
+                # OV4C: checa que nenhum par "vendas R$" e "resultado R$" se sobrepõe e "em andamento" cabe em 400 px
+                vendas_r = achar_ret(t, "vendas R$")
+                res_r = achar_ret(t, "resultado R$")
+                chips_and = achar_ret(t, "em andamento", exato=True)
+                # T023 (parecer 122 M-6): lista vazia não passa sem medir.
+                ov_ok = bool(vendas_r and res_r) and all(sem_sobreposicao_horiz(v, res) for v in vendas_r for res in res_r)
+                chip_ok = bool(chips_and) and all(c[0] >= 0 and c[0] + c[2] <= 401 for c in chips_and)
+                ok("BUG-OV4C: DRE em 400x700 sem sobreposição vendas/resultado e chip dentro da largura",
+                   ov_ok and chip_ok, f"{f} vendas={vendas_r[:2]} res={res_r[:2]} chips={chips_and}")
 
-            # EFIP: abrir Metas em 400 x 700
-            r.clicar_txt("Metas", exato=True)
-            time.sleep(1.0)
-            t = r.textos()
-            f = r.foto("-metas")
-            fundo = geos_de(t).get("fundoDaJanelinha", [])
-            salvar_m = achar_ret(t, "Salvar meta", exato=True)
-            efip_ok = bool(fundo and salvar_m
-                           and fundo[-1][0] >= 0 and fundo[-1][0] + fundo[-1][2] <= 401
-                           and salvar_m[-1][0] >= fundo[-1][0] and salvar_m[-1][0] + salvar_m[-1][2] <= fundo[-1][0] + fundo[-1][2] + 1
-                           and salvar_m[-1][1] + salvar_m[-1][3] <= 701)
-            ok("BUG-EFIP: janelinha Metas em 400x700 cabe inteira com 'Salvar meta' visível",
-               efip_ok, f"{f} fundo={fundo[-1:]} salvar={salvar_m}")
-            xdo("key", "Escape")
-            time.sleep(0.8)
-
-            # JJE5: abrir Classificar categorias em 400 x 700
-            r.clicar_txt("Classificar categorias", exato=True)
-            time.sleep(1.0)
-            t = r.textos()
-            f = r.foto("-classificar")
-            fundo = geos_de(t).get("fundoDaJanelinha", [])
-            salvar_c = achar_ret(t, "Salvar", exato=True)
-            nomes_cat = [x for x in rets_de(t) if simples(x[4]) in ("aluguel", "energia", "fornecedores", "agua", "internet", "vendas")]
-            jje5_ok = bool(fundo and salvar_c and nomes_cat
-                           and fundo[-1][0] + fundo[-1][2] <= 401
-                           and salvar_c[-1][0] + salvar_c[-1][2] <= fundo[-1][0] + fundo[-1][2] + 1
-                           and all(c[2] >= 40 and c[0] + c[2] <= fundo[-1][0] + fundo[-1][2] + 1 for c in nomes_cat))
-            ok("BUG-JJE5: Classificar categorias em 400x700 com nomes legíveis e Salvar dentro da janelinha",
-               jje5_ok, f"{f} fundo={fundo[-1:]} salvar={salvar_c} nomes={nomes_cat[:3]}")
-
-            # JJE5 em paisagem baixa (780 x 360): janelinha e Salvar continuam dentro da janela
-            r.redim(780, 360)
-            time.sleep(1.0)
-            t_pais = r.textos()
-            f_pais = r.foto("-classificar-780x360")
-            fundo_p = geos_de(t_pais).get("fundoDaJanelinha", [])
-            salvar_p = achar_ret(t_pais, "Salvar", exato=True)
-            nomes_p = [x for x in rets_de(t_pais) if simples(x[4]) in ("aluguel", "energia", "fornecedores", "agua", "internet", "vendas")]
-            jje5_pais_ok = bool(fundo_p and salvar_p
-                                and fundo_p[-1][1] + fundo_p[-1][3] <= 361
-                                and salvar_p[-1][1] + salvar_p[-1][3] <= fundo_p[-1][1] + fundo_p[-1][3] + 1
-                                and len(nomes_p) >= 1)
-            ok("BUG-JJE5: Classificar categorias em 780x360 exibe lista e Salvar dentro da janela",
-               jje5_pais_ok, f"{f_pais} fundo={fundo_p[-1:]} salvar={salvar_p} nomes={nomes_p[:2]}")
-        finally:
-            r.fechar()
-            shutil.rmtree(pasta, ignore_errors=True)
-
-        # ---- 5. BUG-3M90: Estoque › O que comprar em 360 x 780 ----
-        pasta = tempfile.mkdtemp(prefix="rustinho-dev1a-3m90-")
-        shutil.rmtree(pasta)
-        shutil.copytree(modelo, pasta)
-        # Garante pelo menos 2 encomendas abertas para exibir o botão "Marcar todas como pedidas"
-        nav.por_fora(pasta, """
-            INSERT INTO encomenda (id, numero, cliente_nome, telefone, descricao, quantidade, situacao, criado_em, atualizado_em, dispositivo)
-            SELECT 'enc-3m90-901', 901, 'Cliente 901', '', 'PECA ENCOMENDA 901', 1000, 'aberta',
-                   '2026-11-22T10:00:00Z', '2026-11-22T10:00:00Z', (SELECT dispositivo FROM produto LIMIT 1);
-            INSERT INTO encomenda (id, numero, cliente_nome, telefone, descricao, quantidade, situacao, criado_em, atualizado_em, dispositivo)
-            SELECT 'enc-3m90-902', 902, 'Cliente 902', '', 'PECA ENCOMENDA 902', 1000, 'aberta',
-                   '2026-11-22T10:00:00Z', '2026-11-22T10:00:00Z', (SELECT dispositivo FROM produto LIMIT 1);
-        """)
-        r = App(pasta, "TelaEstoque", {"secao": "comprar"}, fotos, "5-3m90-360x780", extra_args=["--celular"])
-        try:
-            r.entrar("Ana")
-            time.sleep(1.5)
-            r.redim(360, 780)
-            time.sleep(1.5)
-            t = r.textos()
-            f = r.foto("-0")
-            # No celular, o topo rola com a lista; rolar para trazer o título das encomendas se necessário
-            btn = achar_ret(t, "Marcar todas como pedidas", exato=True)
-            if not btn or btn[0][1] > 760:
-                xdo("mousemove", "180", "500")
-                xdo("click", "--repeat", "6", "--delay", "100", "5")
+                # EFIP: abrir Metas em 400 x 700
+                r.clicar_txt("Metas", exato=True)
                 time.sleep(1.0)
                 t = r.textos()
-                f = r.foto("-1")
+                f = r.foto("-metas")
+                fundo = geos_de(t).get("fundoDaJanelinha", [])
+                salvar_m = achar_ret(t, "Salvar meta", exato=True)
+                efip_ok = bool(fundo and salvar_m
+                               and fundo[-1][0] >= 0 and fundo[-1][0] + fundo[-1][2] <= 401
+                               and salvar_m[-1][0] >= fundo[-1][0] and salvar_m[-1][0] + salvar_m[-1][2] <= fundo[-1][0] + fundo[-1][2] + 1
+                               and salvar_m[-1][1] + salvar_m[-1][3] <= 701)
+                ok("BUG-EFIP: janelinha Metas em 400x700 cabe inteira com 'Salvar meta' visível",
+                   efip_ok, f"{f} fundo={fundo[-1:]} salvar={salvar_m}")
+                xdo("key", "Escape")
+                time.sleep(0.8)
+
+                # JJE5: abrir Classificar categorias em 400 x 700
+                r.clicar_txt("Classificar categorias", exato=True)
+                time.sleep(1.0)
+                t = r.textos()
+                f = r.foto("-classificar")
+                fundo = geos_de(t).get("fundoDaJanelinha", [])
+                salvar_c = achar_ret(t, "Salvar", exato=True)
+                nomes_cat = [x for x in rets_de(t) if simples(x[4]) in ("aluguel", "energia", "fornecedores", "agua", "internet", "vendas")]
+                jje5_ok = bool(fundo and salvar_c and nomes_cat
+                               and fundo[-1][0] + fundo[-1][2] <= 401
+                               and salvar_c[-1][0] + salvar_c[-1][2] <= fundo[-1][0] + fundo[-1][2] + 1
+                               and all(c[2] >= 40 and c[0] + c[2] <= fundo[-1][0] + fundo[-1][2] + 1 for c in nomes_cat))
+                ok("BUG-JJE5: Classificar categorias em 400x700 com nomes legíveis e Salvar dentro da janelinha",
+                   jje5_ok, f"{f} fundo={fundo[-1:]} salvar={salvar_c} nomes={nomes_cat[:3]}")
+
+                # JJE5 em paisagem baixa (780 x 360): janelinha e Salvar continuam dentro da janela
+                r.redim(780, 360)
+                time.sleep(1.0)
+                t_pais = r.textos()
+                f_pais = r.foto("-classificar-780x360")
+                fundo_p = geos_de(t_pais).get("fundoDaJanelinha", [])
+                salvar_p = achar_ret(t_pais, "Salvar", exato=True)
+                nomes_p = [x for x in rets_de(t_pais) if simples(x[4]) in ("aluguel", "energia", "fornecedores", "agua", "internet", "vendas")]
+                jje5_pais_ok = bool(fundo_p and salvar_p
+                                    and fundo_p[-1][1] + fundo_p[-1][3] <= 361
+                                    and salvar_p[-1][1] + salvar_p[-1][3] <= fundo_p[-1][1] + fundo_p[-1][3] + 1
+                                    and len(nomes_p) >= 1)
+                ok("BUG-JJE5: Classificar categorias em 780x360 exibe lista e Salvar dentro da janela",
+                   jje5_pais_ok, f"{f_pais} fundo={fundo_p[-1:]} salvar={salvar_p} nomes={nomes_p[:2]}")
+            finally:
+                r.fechar()
+                shutil.rmtree(pasta, ignore_errors=True)
+
+            # ---- 5. BUG-3M90: Estoque › O que comprar em 360 x 780 ----
+            pasta = tempfile.mkdtemp(prefix="rustinho-dev1a-3m90-")
+            shutil.rmtree(pasta)
+            shutil.copytree(modelo, pasta)
+            # Garante pelo menos 2 encomendas abertas para exibir o botão "Marcar todas como pedidas"
+            nav.por_fora(pasta, """
+                INSERT INTO encomenda (id, numero, cliente_nome, telefone, descricao, quantidade, situacao, criado_em, atualizado_em, dispositivo)
+                SELECT 'enc-3m90-901', 901, 'Cliente 901', '', 'PECA ENCOMENDA 901', 1000, 'aberta',
+                       '2026-11-22T10:00:00Z', '2026-11-22T10:00:00Z', (SELECT dispositivo FROM produto LIMIT 1);
+                INSERT INTO encomenda (id, numero, cliente_nome, telefone, descricao, quantidade, situacao, criado_em, atualizado_em, dispositivo)
+                SELECT 'enc-3m90-902', 902, 'Cliente 902', '', 'PECA ENCOMENDA 902', 1000, 'aberta',
+                       '2026-11-22T10:00:00Z', '2026-11-22T10:00:00Z', (SELECT dispositivo FROM produto LIMIT 1);
+            """)
+            r = App(pasta, "TelaEstoque", {"secao": "comprar"}, fotos, "5-3m90-360x780", extra_args=["--celular"])
+            try:
+                r.entrar("Ana")
+                time.sleep(1.5)
+                r.redim(360, 780)
+                time.sleep(1.5)
+                t = r.textos()
+                f = r.foto("-0")
+                # No celular, o topo rola com a lista; rolar para trazer o título das encomendas se necessário
                 btn = achar_ret(t, "Marcar todas como pedidas", exato=True)
-            ok("BUG-3M90: 'Marcar todas como pedidas' cabe inteiro na largura de 360 px",
-               bool(btn and btn[0][0] >= 0 and btn[0][0] + btn[0][2] <= 361),
-               f"{f} btn={btn}")
-        finally:
-            r.fechar()
-            shutil.rmtree(pasta, ignore_errors=True)
+                if not btn or btn[0][1] > 760:
+                    xdo("mousemove", "180", "500")
+                    xdo("click", "--repeat", "6", "--delay", "100", "5")
+                    time.sleep(1.0)
+                    t = r.textos()
+                    f = r.foto("-1")
+                    btn = achar_ret(t, "Marcar todas como pedidas", exato=True)
+                ok("BUG-3M90: 'Marcar todas como pedidas' cabe inteiro na largura de 360 px",
+                   bool(btn and btn[0][0] >= 0 and btn[0][0] + btn[0][2] <= 361),
+                   f"{f} btn={btn}")
+            finally:
+                r.fechar()
+                shutil.rmtree(pasta, ignore_errors=True)
 
         # ---- 6. D-IMG-1..6 + BUG-TJ8X em TelaCompras ----
         pasta = tempfile.mkdtemp(prefix="rustinho-dev1a-compras-")
         shutil.rmtree(pasta)
         shutil.copytree(modelo, pasta)
-        conflitos_teste = [
-            {
-                "arquivo": "498752-nfe.xml", "lojaNome": "Loja Teste", "lojaDocumento": "11.444.777/0001-61",
-                "emitenteNome": "UNIVERSAL AUTOMOTIVE", "emitenteDocumento": "12.345.678/0001-95",
-                "destinatarioNome": "EMPRESA COM NOME MUITO LONGO QUE OCUPA DUAS LINHAS NO CARTAO DO XML LTDA",
-                "destinatarioDocumento": "11.222.333/0001-81", "numero": "803058", "serie": "1",
-                "emissao": "08/10/2026", "total": "100,00", "itens": [],
-            },
-        ]
-        r = App(pasta, "TelaCompras", {"naoImportadas": conflitos_teste}, fotos, "6-compras-dimg-tj8x")
+        nav.por_fora(pasta, "INSERT OR REPLACE INTO config (chave,valor) VALUES ('loja_cnpj','12345678000195')")
+        nota_em_espera(pasta, "498752-nfe.xml", destinatario_longo=True)
+        r = App(pasta, "TelaCompras", {}, fotos, "6-compras-dimg-tj8x")
         try:
             r.entrar("Ana")
             time.sleep(1.2)
@@ -480,37 +469,62 @@ def main():
             time.sleep(1.2)
             t = r.textos()
             f = r.foto("-lista")
-            ok("D-IMG-5: orientação curta visível sob 'Não importada'",
-               bool(achar_ret(t, "Nada foi importado. Veja cada nota")), f)
-            ok("D-IMG-6: subtítulo informa múltiplos arquivos ou arrastar",
-               bool(achar_ret(t, "escolha vários arquivos ou arraste")), f)
-            forn = achar_ret(t, "UNIVERSAL AUTOMOTIVE — nota 803058")
+            ok("D-IMG-6: subtítulo orienta a arrastar os arquivos, ao lado das opções de importação",
+               bool(achar_ret(t, "Importe o XML da NF-e ou arraste os arquivos para esta tela.", exato=True)
+                    and achar_ret(t, "Importar XML") and achar_ret(t, "Escolher uma pasta", exato=True)), f)
+            # 0.9.20: a tela diz quantas são, e a lista delas abre no vão.
+            r.clicar_txt("Ver as notas", exato=True)
+            t = r.esperar_vao(lambda x: base.janelinha_no_vao(x) == "")
+            f = r.foto("-notas")
+            errado = base.janelinha_no_vao(t)
+            ok("D-IMG-5: orientação curta visível no alto da lista, no vão",
+               errado == "" and bool(achar_ret(t, "Estas notas ficaram de fora e nada foi gravado. Clique em uma para ver."))
+               and not achar_ret(t, "Nada foi importado"), f"{f} {errado}")
+            forn = achar_ret(t, "DISTRIBUIDORA DE AUTOPECAS EXEMPLO LTDA — nota 12345")
             arq = achar_ret(t, "498752-nfe.xml")
             ok("D-IMG-4: fornecedor e nota em destaque acima do nome do arquivo",
                bool(forn and arq and forn[0][1] < arq[0][1]), f"{f} forn={forn} arq={arq}")
 
-            # Abre ConflitoCnpj
-            r.clicar_txt("Ver", exato=True)
-            time.sleep(1.0)
-            t = r.textos()
+            # Abre ConflitoCnpj, no mesmo vão.
+            r.clicar_txt("498752-nfe.xml", exato=True)
+            t = r.esperar_vao(lambda x: achar_ret(x, "CNPJ da nota é diferente") and base.janelinha_no_vao(x) == "")
             f = r.foto("-conflito")
+            errado = base.janelinha_no_vao(t)
+            ok("ConflitoCnpj: abre no vão, no lugar da lista",
+               errado == "" and bool(achar_ret(t, "CNPJ da nota é diferente")) and not achar_ret(t, "Descartar só tira da lista"),
+               f"{f} {errado}")
             ok("D-IMG-3: aviso sobre 'Mostrar valores' visível com CNPJs escondidos",
                bool(achar_ret(t, "Os CNPJs estão escondidos")), f)
             # Verifica alinhamento dos 2 cartões de CNPJ (ponto 9 doc 12): mesmos topos
-            c_loja = achar_ret(t, "CNPJ da loja")
+            c_loja = achar_ret(t, "CNPJ da loja", exato=True)
             c_xml = achar_ret(t, "CNPJ no XML (destinatário)")
             ok("Doc 12 #9: cartões CNPJ da loja e CNPJ no XML alinhados no mesmo topo",
                bool(c_loja and c_xml and abs(c_loja[0][1] - c_xml[0][1]) <= 2),
                f"{f} loja={c_loja} xml={c_xml}")
-            # Achado Hydrogen #4: em 1280x760, "Valor total" e o aviso "A nota não foi importada" cabem inteiros acima dos botões
-            fundo_c = geos_de(t).get("fundoDaJanelinha", [])
-            v_tot = achar_ret(t, "Valor total")
-            av_nao = achar_ret(t, "A nota nao foi importada e nada foi gravado")
-            btn_desc = achar_ret(t, "Descartar nota", exato=True)
-            limite_y = btn_desc[0][1] if btn_desc else (fundo_c[-1][1] + fundo_c[-1][3] if fundo_c else 760)
-            ok("ConflitoCnpj em 1280x760: 'Valor total' e aviso de nada gravado visíveis sem corte acima dos botões",
-               bool(v_tot and av_nao and v_tot[0][1] + v_tot[0][3] <= limite_y - 18 and av_nao[0][1] + av_nao[0][3] <= limite_y - 18),
-               f"{f} v_tot={v_tot} av_nao={av_nao} limite_y={limite_y}")
+            # Achado Hydrogen #4: em 1280x760, "Valor total" e "A nota não foi importada" cabem inteiros acima dos botões. No
+            # vão (0.9.20), o miolo rola por dentro: o aviso está à vista ao abrir, o "Valor total" chega à vista com a roda, e
+            # os botões não saem do lugar, dentro da janelinha.
+            def acima_dos_botoes(tx, frase):
+                fundo_c = geos_de(tx).get("fundoDaJanelinha", [])
+                achado, botao = achar_ret(tx, frase), achar_ret(tx, "Descartar nota", exato=True)
+                if not (fundo_c and achado and botao):
+                    return False
+                topo_c, pe_c = fundo_c[-1][1], fundo_c[-1][1] + fundo_c[-1][3]
+                return (topo_c <= achado[0][1] and achado[0][1] + achado[0][3] <= botao[0][1] - 18
+                        and botao[0][1] + botao[0][3] <= pe_c)
+            ok("ConflitoCnpj em 1280x760: o aviso de nada gravado à vista, sem corte, acima dos botões",
+               acima_dos_botoes(t, "A nota não foi importada e o CNPJ da loja não muda"),
+               f"{f} botão={achar_ret(t, 'Descartar nota', exato=True)}")
+            fundo = geos_de(t).get("fundoDaJanelinha", [])
+            if fundo:
+                fx, fy, fw, fh = fundo[-1]
+                xdo("mousemove", str(int(fx + fw * 0.5)), str(int(fy + fh * 0.5)))
+                xdo("click", "--repeat", "8", "--delay", "40", "5")
+                time.sleep(0.8)
+            t = r.textos()
+            ok("ConflitoCnpj em 1280x760: rolado o miolo, 'Valor total' à vista, sem corte, acima dos botões",
+               acima_dos_botoes(t, "Valor total"),
+               f"{r.foto('-conflito-fim')} v_tot={achar_ret(t, 'Valor total')} botão={achar_ret(t, 'Descartar nota', exato=True)}")
 
             # BUG-TJ8X: clicar numa área da janelinha que fica sobre a lista de trás NÃO fecha nem abre nada atrás
             fundo = geos_de(t).get("fundoDaJanelinha", [])
@@ -520,7 +534,7 @@ def main():
                 time.sleep(0.8)
             t2 = r.textos()
             ok("BUG-TJ8X: clique na janelinha não atravessa para a tela de trás",
-               bool(achar_ret(t2, "CNPJ da nota é diferente")), r.foto("-tj8x"))
+               bool(achar_ret(t2, "CNPJ da nota é diferente")) and base.janelinha_no_vao(r.esperar_vao()) == "", r.foto("-tj8x"))
         finally:
             r.fechar()
             shutil.rmtree(pasta, ignore_errors=True)
