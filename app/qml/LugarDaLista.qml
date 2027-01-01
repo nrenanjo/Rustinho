@@ -41,19 +41,39 @@ Item {
     }
     // A barra arrastada até uma ponta. Na lista comprida, um ponto da barra vale muitas linhas, e a conta do tamanho ainda muda
     // enquanto as linhas da ponta nascem: a menos de um ponto dela (ou de 24 de altura, na curta), é a ponta.
+    // Vale também para o movimento de soltar: é nele que as últimas linhas acabam de nascer. Só apertar não leva a lugar nenhum.
+    property real _aoApertar: 0
+    property bool _barraAndou: false
+    property bool _barraSolta: false
     function _seguirABarra() {
-        if (!barra || !barra.pressed || barra.size >= 1)
+        const solta = _barraSolta, vale = barra && (barra.pressed || solta)
+        _barraSolta = false
+        if (!vale || barra.size >= 1)
             return
         const umPonto = Math.max(24, lista.contentHeight / barra.height), acima = lista.contentY - lista.originY
-        if (lista.contentHeight - lista.height - acima < umPonto)
+        // Ao soltar, a conta do fim pode ter crescido uma linha inteira de uma vez: a última à vista já é o fim.
+        const ultima = solta ? lista.itemAtIndex(lista.count - 1) : null
+        if (lista.contentHeight - lista.height - acima < Math.max(umPonto, ultima ? ultima.height : 0))
             irAoFim()
         else if (acima < umPonto)
             irAoComeco()
     }
     Connections {
         target: lugar.barra
-        function onPositionChanged() { Qt.callLater(lugar._seguirABarra) }
-        function onPressedChanged() { lugar._linha = null }
+        function onPositionChanged() {
+            if (lugar.barra.pressed && Math.abs(lugar.barra.position - lugar._aoApertar) * lugar.barra.height >= 0.5)
+                lugar._barraAndou = true
+            Qt.callLater(lugar._seguirABarra)
+        }
+        function onPressedChanged() {
+            lugar._linha = null
+            lugar._aoApertar = lugar.barra.position
+            if (!lugar.barra.pressed && lugar._barraAndou) {
+                lugar._barraSolta = true
+                Qt.callLater(lugar._seguirABarra)
+            }
+            lugar._barraAndou = false
+        }
     }
 
     // ---- A largura ----
@@ -228,6 +248,13 @@ Item {
         }
         return achadas
     }
+    function _paradasNaLinha(n) {
+        const linha = lista.itemAtIndex(n)
+        // Em Cheques, o foco na própria linha revela as ações que vêm depois.
+        if (!linha || !linha.visible || !linha.enabled)
+            return []
+        return _paradas(linha, linha.activeFocusOnTab ? [linha] : [])
+    }
     function _tab(e) { _andarComTab(e, 1) }
     function _backtab(e) { _andarComTab(e, -1) }
     function _andarComTab(e, passo) {
@@ -235,7 +262,7 @@ Item {
         const atual = _comTab
         let n = 0, daqui = []
         for (; n < lista.count; ++n) {
-            daqui = _paradas(lista.itemAtIndex(n), [])
+            daqui = _paradasNaLinha(n)
             if (daqui.includes(atual))
                 break
         }
@@ -250,7 +277,11 @@ Item {
         _linha = null
         for (let i = n + passo; i >= 0 && i < lista.count; i += passo) {
             lista.positionViewAtIndex(i, ListView.Contain)
-            const achadas = _paradas(lista.itemAtIndex(i), [])
+            // Ao voltar, a linha pode revelar botões só depois de ser escolhida.
+            const linha = lista.itemAtIndex(i)
+            if (passo < 0 && linha?.activeFocusOnTab && linha.visible && linha.enabled)
+                linha.forceActiveFocus(Qt.BacktabFocusReason)
+            const achadas = _paradasNaLinha(i)
             if (achadas.length > 0) {
                 achadas[passo > 0 ? 0 : achadas.length - 1].forceActiveFocus(passo > 0 ? Qt.TabFocusReason : Qt.BacktabFocusReason)
                 return

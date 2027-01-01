@@ -108,7 +108,7 @@ fn montar_loja_de_teste() {
              UPDATE conta_pagar SET vencimento = date('now', '-2 days');
              UPDATE config SET valor = 'outro-computador' WHERE chave = 'computador_id';
              INSERT INTO sync_conflito (tabela, chave, ficou, perdeu, dispositivo, quando)
-             VALUES ('produto', '{}', 'v1', 'v2', 'caixa-2', datetime('now'));
+             VALUES ('produto', json_array('{}'), 'v1', 'v2', 'caixa-2', datetime('now'));
              INSERT OR REPLACE INTO config (chave, valor) VALUES ('{}', '{}');",
             povo.filtro,
             rustinho_nucleo::loja::OUTRA_LOJA,
@@ -128,6 +128,20 @@ fn montar_loja_de_teste() {
                 [&dispositivo],
             )
             .unwrap();
+    }
+    // D-09. A ficha e os relatórios são escolhas independentes.
+    let resultados = std::env::var_os("RUSTINHO_LOJA_RESULTADOS").is_some();
+    let campos = std::env::var_os("RUSTINHO_LOJA_CUSTOS_FICHA").is_some();
+    let configuracoes = std::env::var("RUSTINHO_LOJA_CONFIGURACOES").as_deref() == Ok("1");
+    if resultados || campos || configuracoes {
+        l.entrar("Ana", comum::SENHA_ANA);
+        l.ok(
+            "gerente_salvar",
+            serde_json::json!({
+                "acoes":{"resultados":!resultados,"custos_ficha":!campos,"configuracoes":!configuracoes},
+                "senha":comum::SENHA_ANA
+            }),
+        );
     }
     // T009b P2: com o código pedido, o cadeado dele também vai para os parâmetros do programa (senão a tela o recusa).
     match codigo {

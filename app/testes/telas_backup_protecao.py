@@ -26,7 +26,7 @@ PENDENTE = "Proteção contínua: pendente"
 EM_DIA = "Proteção contínua: em dia"
 TENTAR = "Tentar de novo"
 VOLTAR = "Voltar aos dados de antes"
-SEM_DRIVE = "O Google Drive volta na versão 0.9.20. As cópias continuam neste computador e no pen drive."
+SEM_DRIVE = "O Google Drive está indisponível nesta Beta. As cópias continuam neste computador e no pen drive."
 INTERROMPIDA = "A restauração não terminou. Nada foi perdido: os dados de antes estão guardados."
 
 
@@ -81,7 +81,7 @@ def main():
     try:
         casos = [
             # DRV-BETA (decisão do proprietário de 27/11/2026): a Beta sai sem o Google Drive. A loja que ligou o Drive
-            # numa versão anterior (com prova ou sem) não vê a proteção contínua, e vê que o Drive volta na 0.9.20.
+            # numa versão anterior (com prova ou sem) não vê a proteção contínua, e vê que o Drive está indisponível nesta Beta.
             # As linhas "pendente" e "em dia" continuam no código, testadas no núcleo; a prova delas na tela volta
             # com o Drive, na 0.9.20.
             ("drive_de_antes", "INSERT OR REPLACE INTO config (chave, valor) VALUES ('backup_nuvem', '1'); "

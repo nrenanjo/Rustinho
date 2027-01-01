@@ -23,7 +23,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::contas::{CorpoEvento, Criacao, EstadoDasContas, Evento};
+use super::contas::{CorpoEvento, Criacao, EstadoDasContas, Evento, TaxaEscolhida};
 use super::formato::Resumo;
 use super::hex;
 use super::loja::{comparar_raiz, ComparacaoRaiz, LinhaRaiz};
@@ -486,6 +486,7 @@ pub type Chegada = (Vec<Criacao>, Vec<Evento>, Vec<Aprovacao>, Vec<RetiradaLoja>
 /// e devolve o que chegou sem elas e sem as cópias excedentes; a gravação, depois, confere de novo só o que sobrou.
 /// É seguro porque essas recusas não dependem do estado (são fixas pelo conteúdo); o teto depende do guardado e fica
 /// para a gravação decidir.
+#[cfg(test)]
 pub fn sem_os_recusados(
     conn: &Connection,
     raiz: &LinhaRaiz,
@@ -660,6 +661,111 @@ pub(crate) fn sem_registrar_mantendo<T>(
     r
 }
 
+/// 0.9.20: uma senha com que a pessoa entra como caixa.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct SenhaDeCaixa {
+    /// Quando foi criada (em nanossegundos).
+    pub quando: i128,
+    /// O que vai na ficha: o resumo da senha ou a marca de quem deixou a gerência.
+    pub hash: String,
+}
+
+/// A última senha da ficha `cadastro`. `com_marcas`: também a marca de quem virou gerente, ou deixou de ser, e cuja conta ainda
+/// não chegou.
+fn senha_da_ficha(conn: &Connection, cadastro: &str, com_marcas: bool) -> Resultado<Option<SenhaDeCaixa>> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT json_extract(dados,'$.senha_hash'), json_extract(dados,'$.senha_em')
+           FROM alteracao WHERE tabela='usuario' AND chave=json_array(?1) AND compactada=0
+            AND json_valid(dados) AND json_type(dados,'$.senha_em')='integer' AND json_extract(dados,'$.senha_em')>0
+            AND json_type(dados,'$.senha_hash')='text' AND (?2 OR json_extract(dados,'$.senha_hash') LIKE '$argon2id$%')
+          ORDER BY json_extract(dados,'$.senha_em') DESC, ordem DESC, id DESC LIMIT 1",
+        )?
+        .query_row(params![cadastro, com_marcas], |l| {
+            Ok(SenhaDeCaixa { hash: l.get(0)?, quando: i128::from(l.get::<_, i64>(1)?) * 1000 })
+        })
+        .optional()?)
+}
+
+/// 0.9.20: a última senha das fichas da pessoa, entre todas as que foram reunidas ([`senha_da_ficha`]).
+fn senha_das_fichas(
+    conn: &Connection,
+    estado: &EstadoDasContas,
+    id: &str,
+    com_marcas: bool,
+) -> Resultado<Option<SenhaDeCaixa>> {
+    let mut ultima = None;
+    for cadastro in estado.cadastros_da_pessoa(id) {
+        ultima = ultima.max(senha_da_ficha(conn, cadastro, com_marcas)?);
+    }
+    Ok(ultima)
+}
+
+/// 0.9.20: a senha com que a pessoa entra como caixa: a criada por último, entre as das fichas dela e a que ela tinha ao
+/// deixar a gerência. `None` se nenhuma tem data (só as gravadas pela dev.3).
+pub(crate) fn senha_de_caixa(conn: &Connection, estado: &EstadoDasContas, id: &str) -> Resultado<Option<SenhaDeCaixa>> {
+    let sem_senha = |quando| SenhaDeCaixa { quando, hash: crate::usuarios::SEM_SENHA_DEFINIDA.into() };
+    let ao_sair = estado
+        .senha_depois_da_retirada(id)
+        .map(|(quando, _, hash)| SenhaDeCaixa { quando, hash })
+        .or_else(|| estado.senha_trocada_por_outra(id).map(sem_senha));
+    let das_fichas = senha_das_fichas(conn, estado, id, false)?;
+    if das_fichas.is_none() {
+        // A que a dev.3 redefiniu depois da saída está na versão que vale, sem data.
+        for cadastro in estado.cadastros_da_pessoa(id) {
+            let senha = versao_que_vale(conn, cadastro)?.and_then(|v| v.senha);
+            if let Some(hash) = senha.filter(|s| !s.starts_with(crate::usuarios::MARCADOR_DE_CAIXA_POR_RETIRADA)) {
+                return Ok(Some(SenhaDeCaixa { quando: ao_sair.map_or(0, |s| s.quando), hash }));
+            }
+        }
+    }
+    // No empate, a de quem saiu: ela foi escolhida já sabendo da outra.
+    Ok(das_fichas.filter(|f| ao_sair.as_ref().is_none_or(|s| f.quando > s.quando)).or(ao_sair))
+}
+
+/// 0.9.20: o cargo da pessoa precisa da decisão de um gerente? Duas coisas o põem em dúvida, e até lá ela entra como caixa,
+/// com a senha devolvida:
+/// - alguém lhe deu uma senha de caixa sem saber da promoção, e quem a promoveu também não sabia dela. Se isso acontecesse com
+///   todos os gerentes, o promovido há mais tempo continuaria: a loja nunca fica sem nenhum;
+/// - dois gerentes escolheram cargos opostos ao mesmo tempo ([`EstadoDasContas::cargo_a_confirmar`]).
+pub(crate) fn cargo_pendente(conn: &Connection, estado: &EstadoDasContas, id: &str) -> Resultado<Option<SenhaDeCaixa>> {
+    let pendente = estado.cargo_a_confirmar(id) || {
+        let mut outro_fica = false;
+        let mut primeiro = None;
+        let minha = senha_de_caixa_desconhecida(conn, estado, id)?;
+        for desta in estado.gerentes().filter(|_| minha) {
+            outro_fica = outro_fica || !senha_de_caixa_desconhecida(conn, estado, desta.2)?;
+            primeiro = Some(primeiro.map_or(desta, |p| desta.min(p)));
+        }
+        minha && (outro_fica || primeiro.is_none_or(|(_, _, pessoa)| pessoa != id))
+    };
+    if !pendente {
+        return Ok(None);
+    }
+    let sem_senha = || SenhaDeCaixa { quando: 0, hash: crate::usuarios::SEM_SENHA_DEFINIDA.into() };
+    Ok(Some(senha_de_caixa(conn, estado, id)?.unwrap_or_else(sem_senha)))
+}
+
+/// Alguém deu à pessoa uma senha de caixa que quem a promoveu não conhecia? No cadastro da promoção, a data que ela assinou
+/// diz qual ele já conhecia (sem ela, não há o que comparar). Nos reunidos depois, só conta uma senha mais nova que a de
+/// gerente e que quem os juntou também não conhecia: a junção sozinha nunca tira a gerência de ninguém.
+fn senha_de_caixa_desconhecida(conn: &Connection, estado: &EstadoDasContas, id: &str) -> Resultado<bool> {
+    let Some(conta) = estado.conta_da_senha(id).and_then(|c| estado.conta(&c)) else { return Ok(false) };
+    let Some(data) = estado.data_da_senha(id) else { return Ok(false) };
+    let dos_reunidos = estado.data_das_juncoes(id).map_or(data, |j| j.max(data));
+    for cadastro in estado.cadastros_da_pessoa(id) {
+        let conhecida = if cadastro == conta.cadastro {
+            conta.senha_caixa_em.map_or(i128::MAX, |em| i128::from(em) * 1000)
+        } else {
+            dos_reunidos
+        };
+        if senha_da_ficha(conn, cadastro, false)?.is_some_and(|s| s.quando > conhecida) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// 010 (T018; desenho A §8.2): o passo único "refazer as colunas derivadas" da `usuario` pelo `estado` das contas: a linha
 /// de um gerente fica gerente, ativa e com o marcador no `senha_hash`; a linha sem conta deixa de ser gerente.
 /// 017 (T003; desenho v2, S13): a linha em que todas as contas saíram deixa de ser gerente e perde o marcador. Quem saiu
@@ -670,6 +776,34 @@ pub(crate) fn sem_registrar_mantendo<T>(
 /// Idempotente: compara antes e só escreve o que mudou, sem gravar alteração no log (nada disto viaja: cada caixa
 /// refaz igual a partir do mesmo estado e do mesmo log). Devolve quantas linhas mudou.
 pub fn refazer_usuarios(conn: &Connection, estado: &EstadoDasContas) -> Resultado<usize> {
+    refazer_com_conta_mantida(conn, estado, None)
+}
+
+/// O gerente pode manter uma conta que saiu depois da cópia restaurada.
+/// Continua valendo a ficha, inclusive a desativação manual ou a saída da loja.
+pub(crate) fn refazer_com_conta_mantida(
+    conn: &Connection,
+    estado: &EstadoDasContas,
+    mantida: Option<&str>,
+) -> Resultado<usize> {
+    let anteriores = conn
+        .prepare("SELECT anterior FROM usuario_vinculo WHERE principal IS NOT NULL")?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut voltando = std::collections::BTreeSet::new();
+    for id in anteriores {
+        if !estado.vinculos.contains_key(&id) {
+            conn.execute("UPDATE usuario_vinculo SET principal=NULL WHERE anterior=?1", [&id])?;
+            voltando.insert(id);
+        }
+    }
+    for (anterior, principal) in &estado.vinculos {
+        conn.execute(
+            "INSERT INTO usuario_vinculo(anterior,principal) VALUES(?1,?2)
+            ON CONFLICT(anterior) DO UPDATE SET principal=excluded.principal WHERE principal IS NOT excluded.principal",
+            params![anterior, principal],
+        )?;
+    }
     use super::contas::SituacaoDaLinha;
     use rusqlite::types::ValueRef;
     // Parecer 109, A-2 (T023): `gerente` e `ativo` são lidos sem tipo (`como_01_sql`): um valor não canônico já
@@ -687,46 +821,84 @@ pub fn refazer_usuarios(conn: &Connection, estado: &EstadoDasContas) -> Resultad
         })?
         .collect::<Result<_, _>>()?;
     let por_falta_de_uso = crate::cadastros::sem_uso::saidas(conn, &estado.deixaram_de_ser_gerente())?;
-    // (id, gerente, ativo, o `senha_hash` novo, se muda)
-    let mut mudar: Vec<(String, bool, bool, Option<String>)> = Vec::new();
+    let mut mudar = Vec::new();
     for (id, gerente, ativo, senha) in linhas {
+        // O nome e a situação continuam seguindo a ordem geral da troca. A senha tem data própria.
+        let da_senha = |s: SenhaDeCaixa| (Some(s.hash), i64::try_from(s.quando / 1000).ok());
         // O que a linha tem de ser; a senha `None` fica como está.
-        let (g, a, s) = match estado.situacao_da_linha(&id) {
-            SituacaoDaLinha::Gerente => (true, true, Some(crate::usuarios::MARCADOR_DE_GERENTE.to_string())),
+        let (g, a, (s, instante)) = match estado.situacao_da_linha(&id) {
+            SituacaoDaLinha::Gerente => match cargo_pendente(conn, estado, &id)? {
+                Some(senha) => (false, true, da_senha(senha)),
+                None => {
+                    let hash = crate::usuarios::MARCADOR_DE_GERENTE.to_string();
+                    let data = estado.data_da_senha(&id);
+                    (
+                        true,
+                        true,
+                        data.map_or((Some(hash.clone()), None), |quando| da_senha(SenhaDeCaixa { quando, hash })),
+                    )
+                }
+            },
             SituacaoDaLinha::OperadorPorSaida { senha_inicial } => {
-                let versao = versao_que_vale(conn, &id)?;
-                let a = versao.as_ref().map_or(ativo, |v| v.ativo);
+                let a = ligada(conn, estado, &id, ativo)?;
                 if a.is_none() && ativo != Some(false) {
                     crate::registro::anotar("T023: um usuário estava com o 'ativo' ilegível; fica inativo");
                 }
-                (false, a.unwrap_or(false), Some(versao.and_then(|v| v.senha).unwrap_or(senha_inicial)))
+                let senha = senha_de_caixa(conn, estado, &id)?;
+                (false, a.unwrap_or(false), senha.map_or((Some(senha_inicial), None), da_senha))
             }
             SituacaoDaLinha::SaiuDaLoja => {
-                let senha = versao_que_vale(conn, &id)?.and_then(|v| v.senha);
-                (false, false, Some(senha.unwrap_or_else(|| crate::usuarios::SEM_SENHA_DEFINIDA.to_string())))
+                let versao = versao_que_vale(conn, &id)?;
+                let em = versao.as_ref().and_then(|v| v.senha_em);
+                let senha = versao.and_then(|v| v.senha);
+                (false, false, (Some(senha.unwrap_or_else(|| crate::usuarios::SEM_SENHA_DEFINIDA.to_string())), em))
             }
             SituacaoDaLinha::SemConta => {
                 if ativo.is_none() {
                     crate::registro::anotar("T023: um usuário estava com o 'ativo' ilegível; fica inativo");
                 }
                 let mut a = ativo.unwrap_or(false);
-                if !a && por_falta_de_uso.get(&id) == Some(&false) {
-                    a = versao_que_vale(conn, &id)?.and_then(|v| v.ativo).unwrap_or(false);
+                let reunida = estado.cadastros_da_pessoa(&id).nth(1).is_some();
+                if reunida
+                    || !a
+                        && (mantida == Some(id.as_str())
+                            || voltando.contains(&id)
+                            || por_falta_de_uso.get(&id) == Some(&false))
+                {
+                    a = ligada(conn, estado, &id, None)?.unwrap_or(false);
                 }
-                (false, a, None)
+                (false, a, senha_das_fichas(conn, estado, &id, true)?.map_or((None, None), da_senha))
             }
         };
         let a = a && (g || por_falta_de_uso.get(&id) != Some(&true));
         let s = s.filter(|s| senha.as_ref() != Some(s));
-        if gerente != Some(g) || ativo != Some(a) || s.is_some() {
-            mudar.push((id, g, a, s));
+        let difere = |sql: &str, p: &[&dyn rusqlite::ToSql]| conn.query_row(sql, p, |l| l.get::<_, bool>(0));
+        let ajustar_data = match instante {
+            Some(em) => difere("SELECT senha_em IS NOT ?2 FROM usuario WHERE id=?1", params![id, em])?,
+            None => false,
+        };
+        let mut taxa = taxa(conn, estado, &id)?;
+        if let Some(t) = taxa {
+            let sql = "SELECT comissao IS NOT ?2 OR comissao_em IS NOT ?3 FROM usuario WHERE id=?1";
+            if !difere(sql, params![id, t.valor, t.em])? {
+                taxa = None;
+            }
+        }
+        if gerente != Some(g) || ativo != Some(a) || s.is_some() || ajustar_data || taxa.is_some() {
+            mudar.push((id, g, a, s, instante, taxa));
         }
     }
     if mudar.is_empty() {
         return Ok(0);
     }
     sem_registrar_mantendo(conn, |c| {
-        for (id, gerente, ativo, senha) in &mudar {
+        for (id, gerente, ativo, senha, instante, taxa) in &mudar {
+            if let Some(t) = taxa {
+                c.execute("UPDATE usuario SET comissao=?2, comissao_em=?3 WHERE id=?1", params![id, t.valor, t.em])?;
+            }
+            if let Some(em) = instante {
+                c.execute("UPDATE usuario SET senha_em=?2 WHERE id=?1", params![id, em])?;
+            }
             c.execute(
                 "UPDATE usuario SET gerente = ?2, ativo = ?3, senha_hash = COALESCE(?4, senha_hash) WHERE id = ?1",
                 params![id, gerente, ativo, senha],
@@ -737,10 +909,60 @@ pub fn refazer_usuarios(conn: &Connection, estado: &EstadoDasContas) -> Resultad
     Ok(mudar.len())
 }
 
+/// 0.9.20: a taxa de comissão deste cadastro, se ele foi reunido a outros: a escolhida por último, entre as fichas da pessoa e
+/// as junções. O que já não está à vista fica com a própria, a das vendas antigas dele. `None`: a ficha não muda.
+fn taxa(conn: &Connection, estado: &EstadoDasContas, id: &str) -> Resultado<Option<TaxaEscolhida>> {
+    let da_ficha = |cadastro: &str| -> Resultado<_> { Ok(versao_que_vale(conn, cadastro)?.map(|v| v.taxa)) };
+    if estado.vinculos.contains_key(id) {
+        return da_ficha(id);
+    }
+    if estado.cadastros_da_pessoa(id).nth(1).is_none() {
+        return Ok(None);
+    }
+    // No empate (as da dev.3 não têm data), a do cadastro à vista, que é o primeiro.
+    let mut ultima = da_ficha(id)?;
+    for outra in estado.cadastros_da_pessoa(id).skip(1).map(da_ficha).chain([Ok(estado.taxa_das_juncoes(id))]) {
+        if let Some(outra) = outra?.filter(|o| ultima.is_none_or(|u| o.em > u.em)) {
+            ultima = Some(outra);
+        }
+    }
+    Ok(ultima)
+}
+
+/// A ficha da pessoa caixa está ligada, na versão que vale no log? Com cadastros reunidos, todos têm de estar: o que alguém
+/// desligou em outro computador vale para a pessoa inteira, até um gerente a trazer de volta. `na_ficha`: o que a linha diz,
+/// se ela não está no log.
+fn ligada(conn: &Connection, estado: &EstadoDasContas, id: &str, na_ficha: Option<bool>) -> Resultado<Option<bool>> {
+    for cadastro in estado.cadastros_da_pessoa(id) {
+        let desta = match versao_que_vale(conn, cadastro)? {
+            Some(v) => v.ativo,
+            None if cadastro == id => na_ficha,
+            None => Some(true),
+        };
+        if desta != Some(true) {
+            return Ok(desta);
+        }
+    }
+    Ok(Some(true))
+}
+
+/// 0.9.20: um gerente traz a pessoa de volta, ou a mantém como caixa: a ficha dela fica ligada em todos os cadastros
+/// reunidos, no log. Quem chama refaz depois as colunas ([`refazer_usuarios`]).
+pub(crate) fn religar(conn: &Connection, estado: &EstadoDasContas, id: &str) -> Resultado<()> {
+    for cadastro in estado.cadastros_da_pessoa(id) {
+        if versao_que_vale(conn, cadastro)?.is_some_and(|v| v.ativo != Some(true)) {
+            crate::usuarios::religar(conn, cadastro)?;
+        }
+    }
+    Ok(())
+}
+
 /// 017 (T003): o que a versão da linha da `usuario` que vale no log traz para quem não é mais gerente.
 struct VersaoDaLinha {
     /// `None`: ausente ou ilegível.
     ativo: Option<bool>,
+    taxa: TaxaEscolhida,
+    senha_em: Option<i64>,
     /// Uma senha de operador: nunca o marcador nem o aviso de que falta definir (v2.1, N-2 (a)).
     senha: Option<String>,
 }
@@ -770,7 +992,9 @@ fn versao_que_vale(conn: &Connection, id: &str) -> Resultado<Option<VersaoDaLinh
     // chegou (o `gerente`, não: cada computador o corrige pelo estado que tem), então a decisão é a mesma em todos.
     let de_gerente = guardada == Some(crate::usuarios::MARCADOR_DE_GERENTE);
     let ativo = if de_gerente { Some(true) } else { m.get("ativo").and_then(como_01) };
-    Ok(Some(VersaoDaLinha { ativo, senha: senha.map(str::to_string) }))
+    let numero = |campo: &str| m.get(campo).and_then(serde_json::Value::as_i64);
+    let taxa = TaxaEscolhida { em: numero("comissao_em").unwrap_or_default(), valor: numero("comissao") };
+    Ok(Some(VersaoDaLinha { ativo, taxa, senha_em: numero("senha_em"), senha: senha.map(str::to_string) }))
 }
 
 /// Parecer 109, A-1 (T023): o valor de `gerente` ou `ativo` que chegou pela troca, se for canônico (verdadeiro ou
@@ -943,17 +1167,33 @@ pub fn limpar_livres_apos_juncao(conn: &Connection, locais: &LinhasDoRegistro) -
 /// depois de conferir) contam. Devolve quantas linhas da cópia saíram.
 pub fn preferir_as_saidas_deste(conn: &Connection, r: &LinhasDoRegistro) -> Resultado<usize> {
     let mut tirar = Vec::new();
+    let chaves: std::collections::BTreeMap<_, _> = r
+        .conta_evento
+        .iter()
+        .filter(|l| l.4 == "criacao")
+        .filter_map(|l| Criacao::de_json(&l.5))
+        .map(|c| (c.id(), c.chave_nova))
+        .collect();
     for (resumo, _, _, _, _, json, _) in &r.conta_evento {
         // Parecer 54, M-2: só a linha local que **lê** como saída, com o resumo igual ao da coluna, vence; pela marca da
-        // coluna, uma local estragada tiraria a boa da cópia, e as duas sumiriam. (Uma local com o JSON certo e a
-        // assinatura estragada ainda desloca a da cópia: fica anotado, e a saída volta pela troca.)
-        let saida = Evento::de_json(json).is_some_and(|e| e.corpo.saida() && hex(&e.resumo()) == *resumo);
-        if !saida {
+        // coluna, uma local estragada tiraria a boa da cópia, e as duas sumiriam.
+        let Some(local) = Evento::de_json(json).filter(|e| hex(&e.resumo()) == *resumo) else { continue };
+        let retirada = matches!(local.corpo, super::contas::CorpoEvento::RetirarGerencia(_));
+        if !local.corpo.saida() && !retirada {
             continue;
         }
         let da_copia: Option<String> =
             conn.query_row("SELECT json FROM conta_evento WHERE resumo = ?1", [resumo], |l| l.get(0)).optional()?;
-        if da_copia.is_some_and(|j| j != *json) {
+        if da_copia.is_some_and(|j| j != *json)
+            && chaves.get(&local.conta).is_some_and(|chave| {
+                super::formato::conferir(
+                    super::formato::DominioBeta::ContaEvento,
+                    chave,
+                    &local.corpo_assinado(),
+                    &local.assinatura,
+                )
+            })
+        {
             tirar.push(resumo.clone());
         }
     }
@@ -1623,7 +1863,7 @@ mod testes {
                 &self.pacote.par_conta().unwrap(),
                 self.criacao.id(),
                 (posicao - 1, [n; 32]),
-                CorpoEvento::SairDaLoja(super::super::contas::SairDaLoja { vistas: vec![[n; 16]] }),
+                CorpoEvento::SairDaLoja(super::super::contas::SairDaLoja { outras: vec![], vistas: vec![[n; 16]] }),
                 DATA,
             )
         }
@@ -1690,7 +1930,7 @@ mod testes {
             &Pacote::novo().unwrap().par_conta().unwrap(),
             [0x77; 32],
             (1, [0x77; 32]),
-            CorpoEvento::SairDaLoja(super::super::contas::SairDaLoja { vistas: vec![] }),
+            CorpoEvento::SairDaLoja(super::super::contas::SairDaLoja { outras: vec![], vistas: vec![] }),
             DATA,
         );
         chegar(&c.conn, &l.raiz, std::slice::from_ref(&estranha));
@@ -1740,7 +1980,7 @@ mod testes {
                 &outra,
                 l.criacao.id(),
                 (posicao - 1, [n; 32]),
-                CorpoEvento::SairDaLoja(super::super::contas::SairDaLoja { vistas: vec![] }),
+                CorpoEvento::SairDaLoja(super::super::contas::SairDaLoja { outras: vec![], vistas: vec![] }),
                 DATA,
             )
         };
@@ -1981,6 +2221,7 @@ mod testes {
                 l.criacao.id(),
                 (2, [n; 32]),
                 CorpoEvento::DeixarDeSerGerente(super::super::contas::DeixarDeSerGerente {
+                    outras: vec![],
                     vistas: vec![],
                     senha_operador: senha.clone(),
                 }),

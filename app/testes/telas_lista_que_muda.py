@@ -18,10 +18,11 @@ antiga). "Já pedi" ali não mostra aviso: as telas não se movem (a N6 fica for
   K5  Como o K3, com a mesma conferência atrasada: a lista não muda, e o 2º clique VALE.
   K7  A lista some (Esc) enquanto a conferência atrasada ainda espera: os botões do resto do programa continuam
       respondendo, sem erro de script (S2-R1 da conferência Sonnet).
-Roda no computador e, num 2º processo, no desenho do celular (360 × 780).
+Roda no computador.
 
     RUSTINHO_TELA=:88 python3 app/testes/telas_lista_que_muda.py [pasta das fotos]
     RUSTINHO_PROGRAMA=/caminho/rustinho   (outro binário: o de antes, para a prova)
+    RUSTINHO_K2_DIAGNOSTICO=1   (com build-de-teste, exige o evento exato de pressão e confere a N6)
 """
 import os
 import shutil
@@ -36,6 +37,7 @@ from telas_navegacao_casos import PROGRAMA, TELA, Placar, ler, montar_loja, por_
 import tela_virtual  # noqa: E402
 
 JANELA = "celular" if nav.CELULAR else "computador"
+DIAGNOSTICO = os.environ.get("RUSTINHO_K2_DIAGNOSTICO") == "1"
 NOME = "Encomenda K "
 
 
@@ -118,6 +120,23 @@ def content_y(t):
 
 
 
+def partida_sem_filtro(r, inicio, xi, yi):
+    """Na compilação comum, ler a lista com o botão pressionado e antes do primeiro deslocamento."""
+    with open(r.saida, "rb") as f:
+        f.seek(inicio)
+        texto = f.read().decode("utf-8", errors="replace")
+    if "K2@" in texto:
+        raise RuntimeError("O programa comum registrou o diagnóstico da lista")
+    if texto.count("TEXTOS-DA-TELA-FIM") != 1:
+        raise RuntimeError("Faltou uma leitura única no começo do arrasto")
+    linhas = [s.split("\t", 2) for s in texto.splitlines() if s.count("\t") >= 2]
+    geo, = [s.split(":", 2)[2] for _, _, s in linhas if s.startswith("GEO:listaDoEstoque:")]
+    x, y, w, h = map(float, geo.split(","))
+    if not (x <= xi < x+w and y <= yi < y+h):
+        raise RuntimeError("O início do arrasto caiu fora da lista")
+    return content_y(linhas)
+
+
 def partida_k2(r, xi, yi):
     import json
     with open(r.saida, errors="replace") as f:
@@ -191,7 +210,7 @@ def abrir(placar, fotos, pasta, nome, mostrar, atraso=0):
     antes = os.environ.pop("RUSTINHO_ARGS_TESTE", None)
     if atraso:
         os.environ["RUSTINHO_ARGS_TESTE"] = f"--atraso-conferencia-lista={atraso}"
-    if nome == "K1":
+    if nome == "K1" and DIAGNOSTICO:
         os.environ["RUSTINHO_ARGS_TESTE"] = (os.environ.get("RUSTINHO_ARGS_TESTE","") +
                                            " --diagnostico-lista=natural").strip()
     try:
@@ -314,15 +333,18 @@ def cenario_k12(placar, fotos, rot="K1", atraso=0, com_k2=True):
             by, bx = b
             # O arrasto começa no nome de uma linha do meio (fora dos botões) e sobe 250 px.
             yi = max(yref, ALTURA[0] // 2)
-            xi = 40
+            xi = 40 if nav.CELULAR else xref
             antes_do_toque = content_y(t)
             mudancas = contador(t)
             passos = []
             for k in range(1, 9):
                 passos += ["mousemove", str(xi), str(yi - 250 * k // 8), "sleep", "0.02"]
+            inicio = os.path.getsize(r.saida)
+            leitura = [] if DIAGNOSTICO else ["key", "ctrl+shift+F12"]
             xdo("mousemove", str(bx), str(by), "click", "1", "sleep", "0.08",
-                "mousemove", str(xi), str(yi), "mousedown", "1", *passos, "sleep", "0.1", "mouseup", "1")
+                "mousemove", str(xi), str(yi), "mousedown", "1", *leitura, *passos, "sleep", "0.1", "mouseup", "1")
             time.sleep(1.2)
+            antes = partida_k2(r, xi, yi) if DIAGNOSTICO else partida_sem_filtro(r, inicio, xi, yi)
             t = r.textos()
             f = r.foto("-4")
             depois = [(y, n) for y, _, n in linhas(t) if n == nref]
@@ -330,8 +352,6 @@ def cenario_k12(placar, fotos, rot="K1", atraso=0, com_k2=True):
             amostra = content_y(t)
             esperar_parada(r)
             t = r.textos()
-            # A partida é a posição da lista no instante da pressão, depois de "Já pedi" já ter mudado a lista.
-            antes = partida_k2(r, xi, yi)
             depois_rolagem = content_y(t)
             print(f"K2_CONTENT {JANELA} antes_do_toque={antes_do_toque} antes={antes} amostra={amostra} "
                   f"fim={depois_rolagem}", flush=True)
@@ -379,7 +399,7 @@ def cenario_k7(placar, fotos):
             if not no_inicio:
                 return
             r.clicar("Usuários")
-            saiu = r.esperar(lambda: r.tem("Todos acessam todas as funções. Cada um entra com o próprio nome e senha.")
+            saiu = r.esperar(lambda: r.tem("Cada pessoa entra com o próprio nome e senha. Algumas ações exigem autorização de um gerente.")
                              or r.tem("Senha do gerente"), 5)
             ok(f"{rot}: depois de a lista sumir com a conferência esperando, os botões continuam respondendo (o cartão "
                "Usuários do Início abre Usuários)", saiu, r.foto("-3"))
@@ -426,12 +446,8 @@ def main():
             xvfb.kill()
     print(f"RESULTADO ({JANELA}): {placar.certos} certos, {placar.errados} errados")
     saida = 0 if placar.errados == 0 else 1
-    if not nav.CELULAR and not os.environ.get("RUSTINHO_LISTA_SO_ESTE"):
-        env = dict(os.environ, RUSTINHO_CASOS_CELULAR="1", RUSTINHO_LISTA_SO_ESTE="1")
-        s = subprocess.run([sys.executable, "-B", os.path.abspath(__file__), os.path.join(fotos, "celular")], env=env)
-        saida = saida or s.returncode
-    if not os.environ.get("RUSTINHO_LISTA_SO_ESTE"):
-        print("TUDO CERTO" if saida == 0 else "HOUVE FALHAS")
+    # celular fora do escopo: dono, 30/12/2026
+    print("TUDO CERTO" if saida == 0 else "HOUVE FALHAS")
     sys.exit(saida)
 
 

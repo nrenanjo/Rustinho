@@ -703,9 +703,11 @@ pub const ACOES_DO_GERENTE: &[(&str, &str)] = &[
     ("ajustar_estoque", "Ajustar o estoque"),
     ("backup", "Backup e restaurar"),
     ("configuracoes", "Configurações da loja"),
+    ("comissao", "Acessar a aba Comissão em Configurações"),
     ("usuarios", "Usuários"),
     ("financeiro", "Financeiro: contas a pagar, contas da loja, cheques e comissões"),
-    ("resultados", "Resultados: lucro, custos, despesas, DRE gerencial e metas"),
+    ("custos_ficha", "Ver e preencher Custo e % sobre o custo na ficha de peças e serviços"),
+    ("resultados", "Resultados da loja, despesas, DRE gerencial e metas"),
 ];
 
 /// 010 (T020, P2; desenho A §10.3, M-1, DA6): a escolha canônica do item `livres` entre os que este computador conhece.
@@ -993,8 +995,8 @@ impl RegistroPlano {
 
 /// 010 (revisão 24, B10): o texto na origem quando a loja já tem as 2.048 aprovações da vida dela.
 pub const TEXTO_LIMITE_DE_APROVACOES: &str =
-    "A loja chegou ao limite de computadores aprovados. Os computadores que já estão na loja continuam funcionando; \
-     para aprovar um computador novo, fale com o suporte do Rustinho.";
+    "A loja chegou ao limite de computadores aprovados. Os computadores que já estão na loja continuam funcionando. \
+     Para aprovar um computador novo, fale com o suporte do Rustinho.";
 
 #[cfg(test)]
 mod testes_t023 {

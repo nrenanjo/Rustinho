@@ -284,6 +284,36 @@ class ComAndroid(unittest.TestCase):
         self.assertNotEqual(self.c.portao("sim").returncode, 0)
 
 
+class Portatil(unittest.TestCase):
+    PASTA = os.path.join(AQUI, "..", "workflows")
+
+    def fluxos(self):
+        import yaml
+        for nome in ("validar.yml", "validar-windows.yml"):
+            with open(os.path.join(self.PASTA, nome), encoding="utf-8") as f:
+                fluxo = yaml.safe_load(f)
+            passos = fluxo["jobs"]["pacote-windows"]["steps"]
+            yield nome, fluxo["env"], "\n".join(p.get("run", "") for p in passos)
+
+    def test_mesmo_laya_nos_dois_pacotes(self):
+        referencia = next(self.fluxos())[1]
+        for nome, env, comandos in self.fluxos():
+            with self.subTest(nome=nome):
+                for chave in ("LAYA_VERSAO", "LAYA_SHA256"):
+                    self.assertEqual(env.get(chave), referencia[chave])
+                montagem = comandos.split("Copy-Item -Recurse dist $p")[0]
+                self.assertIn(r"$env:LAYA_VERSAO/laya.bin", montagem)
+                self.assertIn(r"Get-FileHash dist\laya.bin -Algorithm SHA256", montagem)
+                self.assertIn("if ($hash -ne $env:LAYA_SHA256) { throw", montagem)
+                self.assertIn("Copy-Item instalador\\laya\\LICENCA-LAYA.txt dist\\", montagem)
+
+    def test_recusa_portatil_que_fecha_depois_de_criar_o_banco(self):
+        for nome, _, comandos in self.fluxos():
+            with self.subTest(nome=nome):
+                abertura = comandos.split("$vivo = -not $proc.HasExited", 1)[1].split("Compress-Archive")[0]
+                self.assertTrue("if (-not $vivo) { throw" in abertura)
+
+
 class FormaDaChave(unittest.TestCase):
     """A regra 6 do conferir_portao.py: a chave do Android igual nos quatro lugares, e só ela pula jobs."""
 
@@ -463,6 +493,15 @@ class CoberturaShardsT112(unittest.TestCase):
                            capture_output=True, text=True)
         with open(os.path.join(self.c.artefatos, "Manifesto", "MANIFESTO.json"), encoding="utf-8") as f:
             return r, json.load(f)
+
+    def test_dev4_executa_so_roteiros_de_computador(self):
+        unidades = self.pt.catalogo(self.RAIZ_REAL)
+        somente_celular = {"telas_i8_busca_celular", "telas_i8_revisao", "telas_toque_celular"}
+        self.assertFalse(somente_celular.intersection(u["roteiro"] for u in unidades))
+        self.assertFalse(any(u["env"].get("RUSTINHO_CASOS_CELULAR") == "1" for u in unidades))
+        self.assertIn("telas_voltar_android__computador", {u["id"] for u in unidades})
+        for nome in ("telas_unidades", "telas_lista_pecas"):
+            self.assertIn(nome, {u["roteiro"] for u in unidades})
 
     def test_catalogo_cobre_100_por_cento_dos_roteiros_sem_duplicacao(self):
         roteiros = {os.path.splitext(os.path.basename(r))[0] for r in self.pt.listar_roteiros(self.RAIZ_REAL)}

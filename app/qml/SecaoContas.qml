@@ -6,20 +6,49 @@ import rustinho
 // Contas da loja: o Caixa geral (cofre) e os bancos, com o extrato de cada um.
 FocusScope {
     id: secao
+    readonly property var paineisProtegidos: [cadastro, movimento, transferencia, conferencia, motivo,
+                                             cTipo.janelaDeEscolha, mCategoria.janelaDeEscolha, tPara.janelaDeEscolha]
     property string parte: "contas"
-    readonly property var janela: ApplicationWindow.window
     property var contas: []
     property string contaId: "caixa-geral"
     property var extrato: null
+    property bool equipe: false
     property var categorias: []
     property bool inativas: false
 
     readonly property var atual: contas.find(c => c.id === contaId) || null
 
+    function protegerConsulta(geral) {
+        if (!geral) {
+            for (const campo of [cTipo, mCategoria, tPara])
+                campo.limparEscolha()
+            if (motivo.visible) motivo.guardaDoPainel.conferirPainel()
+            for (const ficha of [cadastro, movimento, transferencia])
+                if (ficha.visible) ficha.guardaDoPainel.conferirPainel()
+            conferencia.close()
+            motivo.mensagem = ""
+            motivo.acao = null
+            contas = []
+            categorias = []
+            extrato = null
+            equipe = false
+        } else if (equipe && !ServicosDaTela.podeGerente("financeiro_comissoes", true, true)) {
+            carregarExtrato(true)
+        }
+    }
     function carregar() {
+        if (!ServicosDaTela.podeGerente("financeiro", true, true)) {
+            protegerConsulta(false)
+            return
+        }
         const r = Api.chamar("contas_loja", { quais: inativas ? "todas" : "" })
-        if (r.ok)
-            contas = r.dados
+        // Sem acesso financeiro a consulta compartilhada ainda fornece nomes, sem saldos.
+        if (!r.ok || r.dados.some(c => c.saldo === undefined)) {
+            if (!r.ok) ServicosDaTela.avisar(r.erro, "erro")
+            protegerConsulta(false)
+            return
+        }
+        contas = r.dados
         if (!contas.some(c => c.id === contaId) && contas.length > 0)
             contaId = contas[0].id
         const g = Api.chamar("categorias", {})
@@ -27,18 +56,89 @@ FocusScope {
             categorias = g.dados
         carregarExtrato()
     }
-    function carregarExtrato() {
-        const r = Api.chamar("conta_loja_extrato", { id: contaId })
+    function carregarExtrato(automatica) {
+        equipe = ServicosDaTela.podeGerente("financeiro_comissoes", true, true)
+        const r = Api.chamar("conta_loja_extrato", { id: contaId, semRenovar: automatica === true })
         extrato = r.ok ? r.dados : null
+        if (!r.ok && !automatica) ServicosDaTela.avisar(r.erro, "erro")
     }
     function abrir(id) {
+        const mudou = contaId !== id
         contaId = id
         carregarExtrato()
+        if (mudou) {
+            listaExtrato.currentIndex = -1
+            listaExtrato.positionViewAtBeginning()
+        }
         if (Tema.estreito)
             parte = "extrato"
     }
+    // O extrato pode mudar enquanto o gerente responde. A pergunta fica com o movimento que a pessoa viu.
+    function estornar(m, rec) {
+        motivo.perguntar("Estornar o movimento?", m.data + " · " + m.descricao + " · R$ " + m.valor + (m.tipo === "Transferência" ? "\nAs duas contas voltam ao que eram." : ""),
+                         "Estornar", null, "", "", {comando: "movimento_estornar", nome: "Estornar movimento", area: "financeiro",
+                                                    campos: {id: m.id, contaId: contaId}}, rec)
+    }
+    signal verConta(string contaId, string movimentoId)
+    signal verCheques()
+    function estado() {
+        return { contaId: contaId, inativas: inativas, parte: parte, y: listaExtrato.contentY - listaExtrato.originY }
+    }
+    function restaurar(antes) {
+        inativas = antes.inativas
+        contaId = antes.contaId
+        parte = antes.parte
+        carregar()
+    }
+    function voltarAoMovimento(id, y) {
+        if (!extrato) return
+        const i = extrato.linhas.findIndex(m => m.id === id)
+        if (i < 0) return
+        listaExtrato.forceLayout()
+        listaExtrato.contentY = listaExtrato.originY + Math.min(y, Math.max(0, listaExtrato.contentHeight - listaExtrato.height))
+        listaExtrato.irParaLinha(i, true)
+        if (listaExtrato.currentItem) listaExtrato.currentItem.forceActiveFocus()
+    }
+    function retomarAnotacao(rec) {
+        const d = rec.estado
+        if (rec.resumo.alvoId === "conta_loja_salvar") {
+            const c = contas.find(x => x.id === d.id)
+            if (d.id && (!c || JSON.stringify(cadastro.base(c)) !== d.inicio))
+                ServicosDaTela.avisar("Esta conta mudou. Confira o cadastro antes de editar.", "info")
+            else
+                cadastro.abrirCom(c, rec)
+            return
+        }
+        const origem = d.contaId || d.de
+        if (!contas.some(c => c.id === origem && c.ativo)) {
+            ServicosDaTela.avisar("Não encontrei essa conta em uso. Confira a lista.", "info")
+            return
+        }
+        abrir(origem)
+        if (rec.resumo.alvoId === "transferir") {
+            transferencia.abrirCom(rec)
+            return
+        }
+        if (rec.resumo.alvoId === "movimento_lancar") {
+            movimento.abrirCom(d.tipo, rec)
+            return
+        }
+        const m = extrato?.linhas.find(x => x.id === rec.estado.id)
+        if (m?.estornavel && !m.estornado)
+            estornar(m, rec)
+        else
+            ServicosDaTela.avisar(m?.estornado ? "Este movimento já foi estornado." : "Não encontrei o movimento para estornar. Confira o extrato.", "info")
+    }
     function novaConta() {
-        cadastro.abrirCom(null)
+        if (ServicosDaTela.podeGerente("financeiro", true)) {
+            cadastro.abrirCom(null)
+            return
+        }
+        protegerConsulta(false)
+        ServicosDaTela.comGerente("financeiro", () => {
+            carregar()
+            cadastro.abrirCom(null)
+        })
     }
     function hoje() {
         return Qt.formatDate(new Date(), "dd/MM/yyyy")
@@ -55,102 +155,82 @@ FocusScope {
         onEscolhido: id => secao.parte = id
     }
 
+    // O Financeiro precisa saber quando rolar a página para mostrar o extrato.
+    implicitHeight: corpoContas.anchors.topMargin + corpoContas.implicitHeight
+
     RowLayout {
+        id: corpoContas
         anchors.fill: parent
-        anchors.topMargin: pilulasContas.visible ? pilulasContas.height + 10 : 0
-        spacing: 18
+        anchors.topMargin: pilulasContas.visible ? pilulasContas.height + Tema.e3 : 0
+        spacing: Tema.medida.vaoLinha
 
         // As contas
         ColumnLayout {
             visible: !Tema.estreito || secao.parte === "contas"
-            spacing: 8
-            Layout.preferredWidth: Tema.estreito ? -1 : 360
+            spacing: Tema.e2
+            Layout.preferredWidth: Tema.estreito ? -1 : Math.min(Tema.medida.linhaDupla * 6 - Tema.raioCartao, corpoContas.width / 3)
             Layout.fillWidth: Tema.estreito
-            Layout.maximumWidth: Tema.estreito ? Number.POSITIVE_INFINITY : 400
             Layout.fillHeight: true
-            ListView {
-                ArrastoLista {}
-                id: lista
-                objectName: "listaDeContas"
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                clip: true
-                spacing: 8
-                model: secao.contas
-                boundsBehavior: Flickable.StopAtBounds
-                delegate: SuperficieCartao {
-                    id: cartao
-                    required property var modelData
-                    required property int index
-                    readonly property bool escolhida: modelData.id === secao.contaId
+            Titulo { text: "Contas"; font: Tema.letra.tituloCartao }
+            QuadroDaLoja {
+                id: quadro
+                readonly property real saldo: Math.min(Tema.medida.linhaDupla * 2, width / 3)
+                colunas: [{titulo: "Nome"}, {titulo: "Saldo", largura: saldo, direita: true}]
+                ListaBase {
+                    id: lista
+                    objectName: "listaDeContas"
+                    anchors.fill: parent
+                    model: secao.contas
+                    delegate: LinhaBase {
+                        id: cartao
+                        required property var modelData
+                        required property int index
+                        readonly property bool escolhida: modelData.id === secao.contaId
+                        readonly property string tipo: modelData.ativo ? modelData.tipo === "banco" ? "Banco" : "Dinheiro" : "desativada"
+                        readonly property string saldo: "R$ " + Tema.valor(modelData.saldo)
+                        ordemDaLinha: index
+                        linhaAberta: escolhida
+                        duasLinhas: true
+                        nomeDaLinha: [modelData.nome, tipo, saldo].filter(Boolean).join(", ")
+                        onAbriuLinha: secao.abrir(modelData.id)
 
-                    readonly property bool par: (index + 1) % 2 === 0
-                    readonly property color base: Tema.cartaoAlternado(par)
-                    width: lista.width
-                    implicitHeight: 82
-                    radius: Tema.raio
-                    color: escolhida ? Tema.atual : sobre.hovered ? Tema.cartaoSobre(base) : base
-                    ColumnLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 20
-                        anchors.rightMargin: 18
-                        anchors.topMargin: 12
-                        anchors.bottomMargin: 12
-                        spacing: 2
-                        RowLayout {
-                            spacing: 8
+                        ColunaDaLoja {
+                            titulo: cartao.modelData.nome
+                            letra: cartao.letraDoNome
+                            tinta: cartao.modelData.ativo ? cartao.corDoNome : cartao.corDoApoio
+                            apoio: cartao.tipo
+                            quebrar: true
+                        }
+                        ColunaDaLoja {
+                            largura: quadro.saldo
+                            titulo: cartao.saldo
+                            direita: true
+                            quebrar: true
+                        }
+                    }
+                    footer: ColumnLayout {
+                        width: lista.width
+                        spacing: Tema.e2
+                        Nota {
+                            text: "O Caixa geral é o dinheiro guardado na loja (cofre). A gaveta de cada caixa fica no Caixa; a sangria pode vir para cá."
+                            font: Tema.letra.apoio
                             Layout.fillWidth: true
-                            Text {
-                                text: cartao.modelData.nome
-                                textFormat: Text.PlainText
-                                color: cartao.escolhida ? Tema.tintaAtual : Tema.tintaNo(cartao.color)
-                                font.family: Tema.titulo
-                                font.weight: Font.Bold
-                                font.pixelSize: 22
-                                elide: Text.ElideRight
-                                Layout.fillWidth: true
-                            }
-                            Text {
-                                text: cartao.modelData.ativo ? (cartao.modelData.tipo === "banco" ? "banco" : "dinheiro") : "desativada"
-                                color: cartao.escolhida ? Tema.claroSuave(0.7) : Tema.apagadoNo(cartao.color)
-                                font.family: Tema.serifa
-                                font.italic: true
-                                font.pixelSize: 13
+                            Layout.topMargin: Tema.e3
+                            Layout.leftMargin: Tema.e4
+                            Layout.rightMargin: Tema.e4
+                        }
+                        Marcar {
+                            text: "Mostrar desativadas"
+                            Layout.leftMargin: Tema.e4
+                            checked: secao.inativas
+                            onToggled: {
+                                secao.inativas = checked
+                                secao.carregar()
                             }
                         }
-                        Text {
-                            text: "R$ " + Tema.valor(cartao.modelData.saldo)
-                            textFormat: Text.PlainText
-                            color: cartao.escolhida ? (cartao.modelData.saldo.startsWith("-") ? Tema.vermelhoSobre : Tema.tintaAtual)
-                                                    : (cartao.modelData.saldo.startsWith("-") ? Tema.vermelhoNo(cartao.color) : Tema.tintaNo(cartao.color))
-                            font.family: Tema.texto
-                            font.weight: Font.Bold
-                            font.pixelSize: 20
-                        }
+                        // 016 T011 (D20, caso B): a folga do fim, depois do conteúdo do rodapé.
+                        FolgaDoFim { objectName: "fimDeListaDeContas"; Layout.fillWidth: true; Layout.preferredHeight: Tema.margem }
                     }
-                    HoverHandler { id: sobre; cursorShape: Qt.PointingHandCursor }
-                    PressaoLinha { id: pressaoLinha1 }
-                    TapHandler { onTapped: p => { if (pressaoLinha1.clique(p)) secao.abrir(cartao.modelData.id) } }
-                }
-                footer: ColumnLayout {
-                    width: lista.width
-                    spacing: 6
-                    Nota {
-                        text: "O Caixa geral é o dinheiro guardado na loja (cofre). A gaveta de cada caixa fica no Caixa; a sangria pode vir para cá."
-                        font.pixelSize: 13
-                        Layout.fillWidth: true
-                        Layout.topMargin: 10
-                    }
-                    Marcar {
-                        text: "Mostrar desativadas"
-                        checked: secao.inativas
-                        onToggled: {
-                            secao.inativas = checked
-                            secao.carregar()
-                        }
-                    }
-                    // 016 T011 (D20, caso B): a folga do fim, depois do conteúdo do rodapé.
-                    FolgaDoFim { objectName: "fimDeListaDeContas"; Layout.fillWidth: true; Layout.preferredHeight: Tema.margem }
                 }
             }
         }
@@ -158,162 +238,149 @@ FocusScope {
         // O extrato
         SuperficieCartao {
             visible: !Tema.estreito || secao.parte === "extrato"
+            implicitHeight: corpoExtrato.implicitHeight + 2 * corpoExtrato.anchors.margins
             Layout.fillWidth: true
             Layout.fillHeight: true
-            radius: Tema.raio
+            Layout.preferredWidth: 0
 
             ColumnLayout {
+                id: corpoExtrato
                 anchors.fill: parent
-                anchors.margins: 20
-                spacing: 12
+                anchors.margins: Tema.e5
+                spacing: Tema.e3
 
-                Linha {
-                    spacing: 12
+                RowLayout {
                     Layout.fillWidth: true
-                    ColumnLayout {
-                        spacing: 0
-                        Layout.fillWidth: true
-                        Titulo {
-                            text: secao.atual ? secao.atual.nome : ""
-                            font.pixelSize: 32
-                            elide: Text.ElideRight
-                            Layout.fillWidth: true
-                        }
-                        Nota {
-                            text: secao.atual ? "Saldo inicial R$ " + Tema.valor(secao.atual.saldoInicial) : ""
-                            font.pixelSize: 14
-                        }
+                    ColunaDaLoja {
+                        titulo: secao.atual?.nome || ""
+                        letra: Tema.letra.tituloCartao
+                        apoio: secao.atual ? (secao.atual.tipo === "banco" ? "Banco" : "Dinheiro")
+                            + " · Saldo inicial R$ " + Tema.valor(secao.atual.saldoInicial) : ""
+                        quebrar: true
                     }
-                    ColumnLayout {
-                        spacing: 0
-                        Rotulo { text: "Saldo hoje"; Layout.alignment: Qt.AlignRight }
-                        Text {
-                            text: secao.atual ? "R$ " + Tema.valor(secao.atual.saldo) : ""
-                            textFormat: Text.PlainText
-                            color: secao.atual && secao.atual.saldo.startsWith("-") ? Tema.vermelho : Tema.tinta
-                            font.family: Tema.titulo
-                            font.weight: Font.Bold
-                            font.pixelSize: 30
-                            Layout.alignment: Qt.AlignRight
-                        }
+                    Botao {
+                        visible: !!secao.atual
+                        text: "Editar"
+                        tipo: "secundario"
+                        pequeno: true
+                        icone: "lapis"
+                        onClicked: cadastro.abrirCom(secao.atual)
                     }
                 }
-
+                Linha {
+                    Layout.fillWidth: true
+                    Rotulo { text: "Saldo hoje" }
+                    ColunaDaLoja {
+                        titulo: secao.atual ? "R$ " + Tema.valor(secao.atual.saldo) : ""
+                        letra: Tema.letra.numero
+                        direita: !Tema.estreito
+                        tinta: !Tema.oculto && secao.atual?.saldo.startsWith("-") ? Tema.vermelho : Tema.acao
+                        quebrar: true
+                    }
+                }
+                Nota {
+                    visible: !!secao.atual && !secao.atual.ativo
+                    text: "Conta desativada. Use Editar para voltar a usar."
+                    Layout.fillWidth: true
+                }
                 Flow {
-                    spacing: 8
+                    spacing: Tema.e2
                     Layout.fillWidth: true
                     visible: !!secao.atual && secao.atual.ativo
-                    Botao { text: "Entrada"; icone: "mais"; tipo: "secundario"; onClicked: movimento.abrirCom("entrada") }
-                    Botao { text: "Saída"; tipo: "secundario"; onClicked: movimento.abrirCom("saida") }
-                    Botao { text: "Transferir"; tipo: "secundario"; onClicked: transferencia.abrirCom() }
-                    Botao { text: "Conferir saldo"; tipo: "secundario"; onClicked: conferencia.abrirCom() }
-                    Botao { text: "Editar"; tipo: "discreto"; icone: "lapis"; onClicked: cadastro.abrirCom(secao.atual) }
+                    Botao { text: "Entrada"; icone: "mais"; pequeno: true; tipo: "secundario"; onClicked: movimento.abrirCom("entrada") }
+                    Botao { text: "Saída"; icone: "sair"; pequeno: true; tipo: "secundario"; onClicked: movimento.abrirCom("saida") }
+                    Botao { text: "Transferir"; icone: "trocas"; pequeno: true; tipo: "secundario"; onClicked: transferencia.abrirCom() }
+                    Botao { text: "Conferir saldo"; icone: "vistoCirculo"; pequeno: true; tipo: "secundario"; onClicked: conferencia.abrirCom() }
                 }
-
-                ListView {
-                    ArrastoLista {}
-                    id: listaExtrato
-                    objectName: "listaDoExtrato"
-                    // 016 T011 (D20): a lista vai até a borda; a margem fica só depois do último item.
-                    footer: FolgaDoFim { objectName: "fimDeListaDoExtrato" }
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    clip: true
-                    spacing: 4
-                    model: secao.extrato ? secao.extrato.linhas : []
-                    boundsBehavior: Flickable.StopAtBounds
-                    ScrollBar.vertical: ScrollBar {}
-                    delegate: Rectangle {
-                        required property int index
-                        id: mov
-                        required property var modelData
-                        width: listaExtrato.width - 10
-                        implicitHeight: 52
-                        radius: Tema.raioCampo
-                        // Faixas alternadas (V-6): no roxo, clara e escura com o texto invertido.
-                        readonly property bool par: (index + 1) % 2 === 0
-                        color: Tema.faixa(mov.par, modelData.futuro ? Tema.vela(0.25) : Tema.vela(0.5), "transparent")
-                        palette.window: Tema.superficie(color)
-                        readonly property color tintaEstornada: Tema.apagadoNo(color)
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 14
-                            anchors.rightMargin: 8
-                            spacing: 12
-                            Text {
-                                text: mov.modelData.data
-                                textFormat: Text.PlainText
-                                color: mov.modelData.estornado ? mov.tintaEstornada : Tema.tintaSuaveDaFaixa(mov.par)
-                                font.family: Tema.texto
-                                font.weight: Font.DemiBold
-                                font.pixelSize: 14
-                                Layout.preferredWidth: 86
+                QuadroDaLoja {
+                    id: movimentos
+                    readonly property real dataMov: Tema.medida.linhaDupla + Tema.medida.subaba
+                    readonly property real valor: Tema.medida.linhaDupla + Tema.medida.linha
+                    readonly property real acao: Tema.medida.linhaDupla + Tema.e6
+                    compacto: width < Tema.medida.janelinhaLista
+                    Layout.minimumHeight: compacto ? Tema.medida.linhaDupla * 3 : Tema.medida.linhaDupla * 2 + Tema.raioCartao
+                    implicitHeight: Layout.minimumHeight
+                    colunas: [{titulo: "Data", largura: dataMov}, {titulo: "Movimento"},
+                              {titulo: "Valor (R$)", largura: valor, direita: true},
+                              {titulo: "Saldo (R$)", largura: valor, direita: true}, {titulo: "", largura: acao}]
+                    ListaBase {
+                        id: listaExtrato
+                        objectName: "listaDoExtrato"
+                        footer: FolgaDoFim { objectName: "fimDeListaDoExtrato" }
+                        anchors.fill: parent
+                        readonly property bool empilhar: movimentos.compacto
+                        model: secao.extrato ? secao.extrato.linhas : []
+                        delegate: LinhaBase {
+                            id: mov
+                            required property int index
+                            required property var modelData
+                            readonly property var m: modelData
+                            readonly property string descricao: [m.tipo, m.categoria, m.futuro ? "ainda não saiu" : "",
+                                m.estornado ? "Estornado · " + m.motivoEstorno : ""].filter(Boolean).join(" · ")
+                            readonly property string valor: (m.entrada ? "+ " : "− ") + (listaExtrato.empilhar ? "R$ " : "") + Tema.valor(m.valor)
+                            readonly property string saldo: m.estornado ? "" : (listaExtrato.empilhar ? "R$ " : "") + Tema.valor(m.saldo)
+                            readonly property color tinta: m.estornado ? Tema.apagadoNo(corDoFundo) : corDoTexto
+                            readonly property color destaque: m.estornado || Tema.oculto ? tinta : Tema.tintaNo(corDoFundo, m.entrada ? Tema.verdeEscuro : Tema.vermelho)
+                            ordemDaLinha: index
+                            readonly property bool cheque: m.tipo === "Depósito de cheque" || m.tipo === "Cheque devolvido"
+                            onAbriuLinha: {
+                                if (m.contaPagarId) secao.verConta(m.contaPagarId, m.id)
+                                else if (cheque) secao.verCheques()
+                            }
+                            nomeDaLinha: [m.data, m.descricao, descricao, valor, saldo].filter(Boolean).join(", ")
+                            ColunaDaLoja {
+                                visible: !listaExtrato.empilhar
+                                largura: movimentos.dataMov
+                                titulo: mov.m.data
+                                tinta: mov.tinta
                             }
                             ColumnLayout {
-                                spacing: 0
                                 Layout.fillWidth: true
-                                Text {
-                                    text: mov.modelData.descricao
-                                    textFormat: Text.PlainText
-                                    color: mov.modelData.estornado ? mov.tintaEstornada : Tema.tintaDaFaixa(mov.par)
-                                    font.family: Tema.texto
-                                    font.weight: Font.DemiBold
-                                    font.pixelSize: 15
-                                    elide: Text.ElideRight
-                                    Layout.fillWidth: true
+                                Layout.preferredWidth: 0
+                                spacing: 0
+                                ColunaDaLoja {
+                                    titulo: mov.m.descricao
+                                    apoio: (listaExtrato.empilhar ? mov.m.data + " · " : "") + mov.descricao
+                                    tinta: mov.tinta
+                                    dica: [titulo, apoio, mov.m.estornavel ? "" : mov.m.contaPagarId ? "Confira em A pagar" : mov.cheque ? "Confira em Cheques" : ({
+                                        Sangria: "Confira no Caixa", Suprimento: "Confira no Caixa"
+                                    })[mov.m.tipo]].filter(Boolean).join("\n")
                                 }
-                                Text {
-                                    text: [mov.modelData.tipo, mov.modelData.categoria, mov.modelData.futuro ? "ainda não saiu" : "",
-                                           mov.modelData.estornado ? "ESTORNADO: " + mov.modelData.motivoEstorno : ""].filter(x => !!x).join("  ·  ")
-                                    textFormat: Text.PlainText
-                                    color: mov.modelData.estornado ? mov.tintaEstornada : Tema.tintaSuaveDaFaixa(mov.par)
-                                    font.family: Tema.serifa
-                                    font.italic: true
-                                    font.pixelSize: 12
-                                    elide: Text.ElideRight
-                                    Layout.fillWidth: true
+                                ColunaDaLoja {
+                                    visible: listaExtrato.empilhar
+                                    titulo: mov.valor
+                                    tinta: mov.destaque
+                                    apoio: mov.saldo
                                 }
                             }
-                            Text {
-                                text: (mov.modelData.entrada ? "+ " : "− ") + "R$ " + mov.modelData.valor
-                                textFormat: Text.PlainText
-                                color: mov.modelData.estornado ? mov.tintaEstornada : mov.modelData.entrada ? Tema.verdeEscuroDaFaixa(mov.par) : Tema.vermelhoDaFaixa(mov.par)
-                                font.family: Tema.texto
-                                font.weight: Font.Bold
-                                font.pixelSize: 15
-                                font.strikeout: mov.modelData.estornado
-                                horizontalAlignment: Text.AlignRight
-                                Layout.preferredWidth: 130
+                            ColunaDaLoja {
+                                visible: !listaExtrato.empilhar
+                                largura: movimentos.valor
+                                titulo: mov.valor
+                                direita: true
+                                tinta: mov.destaque
                             }
-                            Text {
-                                text: mov.modelData.estornado ? "" : "R$ " + Tema.valor(mov.modelData.saldo)
-                                textFormat: Text.PlainText
-                                color: mov.modelData.estornado ? mov.tintaEstornada : Tema.tintaSuaveDaFaixa(mov.par)
-                                font.family: Tema.texto
-                                font.pixelSize: 13
-                                horizontalAlignment: Text.AlignRight
-                                Layout.preferredWidth: 110
+                            ColunaDaLoja {
+                                visible: !listaExtrato.empilhar
+                                largura: movimentos.valor
+                                titulo: mov.saldo
+                                direita: true
                             }
-                            Item {
-                                Layout.preferredWidth: 86
-                                implicitHeight: 32
-                                Botao {
-                                    anchors.fill: parent
-                                    visible: mov.modelData.estornavel
-                                    text: "Estornar"
-                                    tipo: "discreto"
-                                    // D-09: a senha da consulta do Financeiro não vale para estornar.
-                                    onClicked: motivo.perguntar("Estornar o movimento?", mov.modelData.descricao + " · R$ " + mov.modelData.valor,
-                                                                "Estornar", (m, pronto) => secao.janela.chamarGerente("movimento_estornar", { id: mov.modelData.id, motivo: m }, pronto))
-                                }
+                            larguraDosBotoes: listaExtrato.empilhar && !m.estornavel ? 0 : movimentos.acao
+                            botoesDaLinha: Botao {
+                                id: estornarMovimento
+                                visible: mov.m.estornavel
+                                text: "Estornar"
+                                pequeno: true
+                                tipo: "discreto"
+                                onClicked: secao.estornar(mov.m)
                             }
                         }
-                    }
-                    Nota {
-                        anchors.centerIn: parent
-                        visible: listaExtrato.count === 0
-                        text: "Nenhum movimento ainda."
-                        font.pixelSize: 16
+                        VazioDaLista {
+                            anchors.fill: parent
+                            visible: listaExtrato.count === 0
+                            titulo: "Nenhum movimento ainda."
+                        }
                     }
                 }
             }
@@ -323,9 +390,9 @@ FocusScope {
     // ---------- Cadastro da conta ----------
     Painel {
         id: cadastro
+        objectName: "cadastroContaLoja"
         // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
         titulo: cadastro.id_ ? "Editar conta" : "Nova conta da loja"
-        property string chave: ""
         property string id_: ""
         property string erro: ""
         // Caso 5 da navegação contextual (0.9.18): aberto pela transferência
@@ -333,16 +400,38 @@ FocusScope {
         // já foi digitado; ao salvar, volta a ela com a conta nova escolhida
         // (sem transferir: quem transfere é o clique em "Transferir").
         property bool paraTransferencia: false
-        width: Math.min(520, Tema.largura - 24)
-        function abrirCom(c) {
-            chave = Api.novaChave()
-            id_ = c ? c.id : ""
+        width: Math.min(Tema.medida.janelinha, Tema.largura - Tema.raioCartao)
+        property string inicio: ""
+        readonly property var guardaDoPainel: RascunhoDaTela {
+            janelinhaVinculada: cadastro
+            comando: "conta_loja_salvar"
+            permissaoDaArea: "financeiro"
+            ondeDescarta: cadastro.titulo
+            camposDoPainel: () => Object.assign({inicio: cadastro.inicio}, cadastro.dados())
+            temOQueGuardar: () => JSON.stringify(cadastro.dados()) !== cadastro.inicio
+        }
+        voltarUmPasso: () => guardaDoPainel.sairDoPainel()
+        onAboutToHide: guardaDoPainel.pararCampos()
+        function base(c) {
+            return {id: c?.id || "", nome: c?.nome || "", tipo: c?.tipo || "banco",
+                    saldoInicial: c?.saldoInicial || "", ativo: c ? c.ativo : true}
+        }
+        function dados() {
+            return {id: id_, nome: cNome.texto, tipo: cTipo.indice === 1 ? "caixa" : "banco",
+                    saldoInicial: cInicial.texto, ativo: cAtiva.checked}
+        }
+        function abrirCom(c, rec) {
+            if (!guardaDoPainel.prepararOperacao(rec)) return
+            inicio = JSON.stringify(base(c))
+            const d = rec?.estado || base(c)
+            id_ = d.id
             erro = ""
             paraTransferencia = false
-            cNome.texto = c ? c.nome : ""
-            cTipo.indice = c && c.tipo === "caixa" ? 1 : 0
-            cInicial.texto = c ? c.saldoInicial : ""
-            cAtiva.checked = c ? c.ativo : true
+            cNome.texto = d.nome
+            cTipo.indice = d.tipo === "caixa" ? 1 : 0
+            cInicial.texto = d.saldoInicial
+            cAtiva.checked = d.ativo
+            guardaDoPainel.iniciarCampos()
             open()
             cNome.focar()
         }
@@ -354,13 +443,15 @@ FocusScope {
         // continua aberta, como estava.
         onClosed: paraTransferencia = false
         function salvar() {
-            secao.janela.chamarGerente("conta_loja_salvar", { id: id_, nome: cNome.texto, tipo: cTipo.indice === 1 ? "caixa" : "banco",
-                                                        saldoInicial: cInicial.texto, ativo: cAtiva.checked }, r => {
+            const pedidoComChave = guardaDoPainel.pedido(dados())
+            if (!pedidoComChave) return
+            ServicosDaTela.chamarGerente("conta_loja_salvar", pedidoComChave, r => {
                 if (!r.ok) {
                     erro = r.erro
                     return
                 }
                 const destino = paraTransferencia && transferencia.opened
+                guardaDoPainel.operacaoFeita()
                 close()
                 if (destino) {
                     // A conta de origem (a escolhida) não muda.
@@ -370,9 +461,11 @@ FocusScope {
                 }
                 secao.contaId = r.dados
                 secao.carregar()
-            }, cadastro.chave)
+            })
         }
         contentItem: ColumnLayout {
+            enabled: !cadastro.guardaDoPainel.desativadoId
+            visible: !cadastro.guardaDoPainel.acessoEncerrado
             spacing: 12
             Campo { id: cNome; corretor: "conta_loja_salvar"; valorEnviado: d => d.nome; rotulo: "Nome"; dica: "Ex.: Sicoob, Banco do Brasil, Cofre"; maximo: 40; Layout.fillWidth: true }
             Linha {
@@ -381,12 +474,13 @@ FocusScope {
                 Selecao { id: cTipo; rotulo: "Tipo"; modelo: ["Banco", "Dinheiro (cofre)"]; Layout.fillWidth: true }
                 Campo {
                     id: cInicial
+                    sensivel: true
                     rotulo: "Saldo no começo"
                     prefixo: "R$"
                     numerico: true
                     maximo: 14
                     Layout.preferredWidth: 200
-                    onConfirmado: cadastro.salvar()
+                    onConfirmado: confirmarCadastro.forceActiveFocus()
                 }
             }
             Nota {
@@ -394,12 +488,22 @@ FocusScope {
                 font.pixelSize: 13
                 Layout.fillWidth: true
             }
-            Marcar { id: cAtiva; text: "Conta em uso"; visible: cadastro.id_ !== "" }
+            Marcar {
+                id: cAtiva
+                text: "Conta em uso"
+                visible: cadastro.id_ !== ""
+                enabled: cadastro.id_ !== "caixa-geral"
+            }
+            Nota {
+                visible: !cAtiva.enabled && cAtiva.visible
+                text: "O Caixa geral fica sempre em uso."
+                Layout.fillWidth: true
+            }
             TextoErro { text: cadastro.erro }
             RowLayout {
                 Layout.alignment: Qt.AlignRight
                 spacing: 10
-                Botao { text: "Salvar"; icone: "check"; onClicked: cadastro.salvar() }
+                Botao { id: confirmarCadastro; text: "Salvar"; icone: "check"; onClicked: cadastro.salvar() }
             }
         }
     }
@@ -409,36 +513,60 @@ FocusScope {
         id: movimento
         // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
         titulo: (movimento.tipo === "entrada" ? "Entrada em " : "Saída de ") + (secao.atual ? secao.atual.nome : "")
-        property string chave: ""
         property string tipo: "entrada"
         property string erro: ""
         readonly property var cats: secao.categorias.filter(c => c.tipo === (tipo === "entrada" ? "receita" : "despesa"))
-        width: Math.min(560, Tema.largura - 24)
-        function abrirCom(t) {
-            chave = Api.novaChave()
+        width: Math.min(Tema.medida.janelinha, Tema.largura - Tema.raioCartao)
+        property string inicio: ""
+        readonly property var guardaDoPainel: RascunhoDaTela {
+            janelinhaVinculada: movimento
+            comando: "movimento_lancar"
+            permissaoDaArea: "financeiro"
+            ondeDescarta: movimento.tipo === "entrada" ? "Entrada na conta" : "Saída da conta"
+            camposDoPainel: () => movimento.dados()
+            temOQueGuardar: () => !!mDescricao.texto.trim() || !!mValor.texto.trim() || mCategoria.indice > 0 || mData.texto !== movimento.inicio
+        }
+        voltarUmPasso: () => guardaDoPainel.sairDoPainel()
+        onAboutToHide: guardaDoPainel.pararCampos()
+        function dados() {
+            return {contaId: secao.contaId, tipo: tipo, valor: mValor.texto, data: mData.texto, descricao: mDescricao.texto,
+                    categoriaId: mCategoria.indice > 0 ? cats[mCategoria.indice - 1]?.id || "" : ""}
+        }
+        function abrirCom(t, rec) {
+            if (!guardaDoPainel.prepararOperacao(rec)) return
             tipo = t
+            const d = rec?.estado
+            const indice = d?.categoriaId ? cats.findIndex(c => c.id === d.categoriaId) + 1 : 0
+            if (d?.categoriaId && !indice) {
+                ServicosDaTela.avisar("A categoria não está mais na lista. A anotação continua nos Rascunhos.", "info")
+                return
+            }
             erro = ""
-            mValor.texto = ""
-            mData.texto = secao.hoje()
-            mDescricao.texto = ""
-            mCategoria.indice = 0
+            inicio = secao.hoje()
+            mValor.texto = d?.valor || ""
+            mData.texto = d ? d.data : inicio
+            mDescricao.texto = d?.descricao || ""
+            mCategoria.indice = indice
+            guardaDoPainel.iniciarCampos()
             open()
             mDescricao.focar()
         }
         function salvar() {
-            secao.janela.chamarGerente("movimento_lancar", {
-                contaId: secao.contaId, tipo: tipo, valor: mValor.texto, data: mData.texto, descricao: mDescricao.texto,
-                categoriaId: mCategoria.indice > 0 ? cats[mCategoria.indice - 1].id : ""
-            }, r => {
+            const pedidoComChave = guardaDoPainel.pedido(dados())
+            if (!pedidoComChave) return
+            ServicosDaTela.chamarGerente("movimento_lancar", pedidoComChave, r => {
                 if (!r.ok) {
                     erro = r.erro
                     return
                 }
+                guardaDoPainel.operacaoFeita()
                 close()
                 secao.carregar()
-            }, movimento.chave)
+            })
         }
         contentItem: ColumnLayout {
+            enabled: !movimento.guardaDoPainel.desativadoId
+            visible: !movimento.guardaDoPainel.acessoEncerrado
             spacing: 12
             Nota {
                 text: movimento.tipo === "entrada" ? "Dinheiro que entrou fora das vendas: rendimento, dinheiro do dono, devolução..."
@@ -450,20 +578,20 @@ FocusScope {
             RowLayout {
                 spacing: 12
                 Layout.fillWidth: true
-                Campo { id: mValor; rotulo: "Valor"; prefixo: "R$"; numerico: true; maximo: 14; Layout.fillWidth: true; onConfirmado: movimento.salvar() }
-                Campo { id: mData; rotulo: "Data"; maximo: 10; Layout.preferredWidth: 150 }
+                Campo { id: mValor; rotulo: "Valor"; prefixo: "R$"; numerico: true; maximo: 14; Layout.fillWidth: true; onConfirmado: mData.focar() }
+                Campo { id: mData; onConfirmado: confirmarMovimento.forceActiveFocus(); rotulo: "Data"; maximo: 10; Layout.preferredWidth: 150 }
             }
             Selecao {
                 id: mCategoria
                 rotulo: "Categoria"
-                modelo: ["Sem categoria"].concat(movimento.cats.map(c => c.nome))
+                modelo: [movimento.tipo === "entrada" ? "Escolha a categoria" : "Sem categoria"].concat(movimento.cats.map(c => c.nome))
                 Layout.fillWidth: true
             }
             TextoErro { text: movimento.erro }
             RowLayout {
                 Layout.alignment: Qt.AlignRight
                 spacing: 10
-                Botao { text: "Lançar"; icone: "check"; onClicked: movimento.salvar() }
+                Botao { id: confirmarMovimento; text: "Lançar"; icone: "check"; onClicked: movimento.salvar() }
             }
         }
     }
@@ -473,17 +601,39 @@ FocusScope {
         id: transferencia
         // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
         titulo: "Transferir de " + (secao.atual ? secao.atual.nome : "")
-        property string chave: ""
         property string erro: ""
         readonly property var outras: secao.contas.filter(c => c.ativo && c.id !== secao.contaId)
-        width: Math.min(560, Tema.largura - 24)
-        function abrirCom() {
-            chave = Api.novaChave()
+        width: Math.min(Tema.medida.janelinha, Tema.largura - Tema.raioCartao)
+        property string inicio: ""
+        readonly property var guardaDoPainel: RascunhoDaTela {
+            janelinhaVinculada: transferencia
+            comando: "transferir"
+            permissaoDaArea: "financeiro"
+            ondeDescarta: "Transferência"
+            camposDoPainel: () => transferencia.dados()
+            temOQueGuardar: () => !!tValor.texto.trim() || !!tDescricao.texto.trim() || tPara.indice > 0 || tData.texto !== transferencia.inicio
+        }
+        voltarUmPasso: () => guardaDoPainel.sairDoPainel()
+        onAboutToHide: guardaDoPainel.pararCampos()
+        function dados() {
+            return {de: secao.contaId, para: outras[tPara.indice]?.id || "", valor: tValor.texto,
+                    data: tData.texto, descricao: tDescricao.texto}
+        }
+        function abrirCom(rec) {
+            if (!guardaDoPainel.prepararOperacao(rec)) return
+            const d = rec?.estado
+            const indice = d?.para ? outras.findIndex(c => c.id === d.para) : 0
+            if (indice < 0) {
+                ServicosDaTela.avisar("A conta de destino não está mais na lista. Confira as contas.", "info")
+                return
+            }
             erro = ""
-            tValor.texto = ""
-            tData.texto = secao.hoje()
-            tDescricao.texto = ""
-            tPara.indice = 0
+            inicio = secao.hoje()
+            tValor.texto = d?.valor || ""
+            tData.texto = d ? d.data : inicio
+            tDescricao.texto = d?.descricao || ""
+            tPara.indice = indice
+            guardaDoPainel.iniciarCampos()
             open()
             tValor.focar()
         }
@@ -496,18 +646,21 @@ FocusScope {
             tValor.focar()
         }
         function salvar() {
-            const para = outras[tPara.indice]
-            secao.janela.chamarGerente("transferir", { de: secao.contaId, para: para ? para.id : "", valor: tValor.texto,
-                                                 data: tData.texto, descricao: tDescricao.texto }, r => {
+            const pedidoComChave = guardaDoPainel.pedido(dados())
+            if (!pedidoComChave) return
+            ServicosDaTela.chamarGerente("transferir", pedidoComChave, r => {
                 if (!r.ok) {
                     erro = r.erro
                     return
                 }
+                guardaDoPainel.operacaoFeita()
                 close()
                 secao.carregar()
-            }, transferencia.chave)
+            })
         }
         contentItem: ColumnLayout {
+            enabled: !transferencia.guardaDoPainel.desativadoId
+            visible: !transferencia.guardaDoPainel.acessoEncerrado
             spacing: 12
             Nota {
                 text: transferencia.outras.length === 0
@@ -529,15 +682,15 @@ FocusScope {
             RowLayout {
                 spacing: 12
                 Layout.fillWidth: true
-                Campo { id: tValor; rotulo: "Valor"; prefixo: "R$"; numerico: true; maximo: 14; Layout.fillWidth: true; onConfirmado: transferencia.salvar() }
-                Campo { id: tData; rotulo: "Data"; maximo: 10; Layout.preferredWidth: 150 }
+                Campo { id: tValor; rotulo: "Valor"; prefixo: "R$"; numerico: true; maximo: 14; Layout.fillWidth: true; onConfirmado: tData.focar() }
+                Campo { id: tData; onConfirmado: tDescricao.focar(); rotulo: "Data"; maximo: 10; Layout.preferredWidth: 150 }
             }
-            Campo { id: tDescricao; corretor: "transferir"; valorEnviado: d => d.descricao; rotulo: "Observação (opcional)"; maximo: 60; Layout.fillWidth: true }
+            Campo { id: tDescricao; onConfirmado: confirmarTransferencia.forceActiveFocus(); corretor: "transferir"; valorEnviado: d => d.descricao; rotulo: "Observação (opcional)"; maximo: 60; Layout.fillWidth: true }
             TextoErro { text: transferencia.erro }
             RowLayout {
                 Layout.alignment: Qt.AlignRight
                 spacing: 10
-                Botao { text: "Transferir"; icone: "check"; enabled: transferencia.outras.length > 0; onClicked: transferencia.salvar() }
+                Botao { id: confirmarTransferencia; text: "Transferir"; icone: "check"; enabled: transferencia.outras.length > 0; onClicked: transferencia.salvar() }
             }
         }
     }
@@ -548,7 +701,13 @@ FocusScope {
         // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
         titulo: "Conferir saldo"
         property string erro: ""
-        width: Math.min(520, Tema.largura - 24)
+        width: Math.min(Tema.medida.janelinha, Tema.largura - Tema.raioCartao)
+        // Prévia sobre o saldo consultado. Ao confirmar, o núcleo confere de novo na gravação.
+        readonly property string diferenca: {
+            if (!visible || Tema.oculto || !secao.atual || !real.texto.trim()) return ""
+            const r = Api.chamar("numero_somar", { tipo: "dinheiro", somar: [real.texto], subtrair: [secao.atual.saldo] })
+            return r.ok ? r.dados.texto : ""
+        }
         function abrirCom() {
             erro = ""
             real.texto = ""
@@ -556,13 +715,13 @@ FocusScope {
             real.focar()
         }
         function salvar() {
-            secao.janela.chamarGerente("conta_loja_conferir", { contaId: secao.contaId, saldo: real.texto }, r => {
+            ServicosDaTela.chamarGerente("conta_loja_conferir", { contaId: secao.contaId, saldo: real.texto }, r => {
                 if (!r.ok) {
                     erro = r.erro
                     return
                 }
                 close()
-                janela.avisar(r.dados === "0,00" ? "Saldo certinho." : "Ajuste de R$ " + r.dados + " lançado.", "ok")
+                ServicosDaTela.avisar(r.dados === "0,00" ? "Saldo certinho." : Tema.oculto ? "Ajuste lançado." : "Ajuste de R$ " + r.dados + " lançado.", "ok")
                 secao.carregar()
             })
         }
@@ -570,16 +729,21 @@ FocusScope {
             spacing: 12
             Nota {
                 text: "Pelo Rustinho, " + (secao.atual ? secao.atual.nome + " tem R$ " + Tema.valor(secao.atual.saldo) : "") +
-                      ". Digite o saldo de verdade (do extrato do banco ou contado no cofre); a diferença vira um ajuste."
-                font.pixelSize: 14
+                      ". Digite o saldo do extrato ou o que contou no cofre. A diferença vira um ajuste."
+                font: Tema.letra.apoio
                 Layout.fillWidth: true
             }
-            Campo { id: real; rotulo: "Saldo de verdade"; prefixo: "R$"; numerico: true; maximo: 14; altura: 52; tamanhoFonte: 22; Layout.fillWidth: true; onConfirmado: conferencia.salvar() }
+            Campo { id: real; rotulo: "Saldo de verdade"; prefixo: "R$"; numerico: true; maximo: 14; altura: 52; tamanhoFonte: 22; Layout.fillWidth: true; onConfirmado: confirmarSaldo.forceActiveFocus() }
+            Nota {
+                visible: conferencia.diferenca !== ""
+                text: visible ? "Diferença prevista de R$ " + conferencia.diferenca + "." : ""
+                Layout.fillWidth: true
+            }
             TextoErro { text: conferencia.erro }
             RowLayout {
                 Layout.alignment: Qt.AlignRight
                 spacing: 10
-                Botao { text: "Conferir"; icone: "check"; onClicked: conferencia.salvar() }
+                Botao { id: confirmarSaldo; text: "Conferir"; icone: "check"; onClicked: conferencia.salvar() }
             }
         }
     }

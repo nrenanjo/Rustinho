@@ -8,7 +8,7 @@
 use rustinho_nucleo::banco::Banco;
 use rustinho_nucleo::{busca, config, importar, produtos, usuarios};
 
-const NFE_EXEMPLO: &str = include_str!("nfe_exemplo.xml");
+const NFE_EXEMPLO: &str = include_str!("pki/xml/r13_venda.xml");
 
 fn loja() -> (Banco, String) {
     let b = Banco::em_memoria().unwrap();

@@ -225,6 +225,7 @@ fn todo_atendente_de_nao_repetir_marca_na_propria_transacao() {
         ("cadastros/pessoas.rs", include_str!("cadastros/pessoas.rs")),
         ("catalogo/produtos.rs", include_str!("catalogo/produtos.rs")),
         ("catalogo/unidades.rs", include_str!("catalogo/unidades.rs")),
+        ("servico/requisitos.rs", include_str!("servico/requisitos.rs")),
         ("servico/api.rs", include_str!("servico/api.rs")),
     ];
     // O corpo de `fn nome(` até a próxima `fn ` no mesmo nível (basta para achar a chamada e a ordem).
@@ -252,12 +253,37 @@ fn todo_atendente_de_nao_repetir_marca_na_propria_transacao() {
             let funcao = linha.split("funcao: ").nth(1)?.trim_end_matches([' ', '}', ',']);
             Some((arquivo.to_string(), corpo(fonte, &format!("fn {funcao}(p: &mut Pedido"))?))
         });
+        let juncao_com_preparo;
         let (onde, texto) = match atendente {
             Some(x) => x,
             None if *comando == "usuario_salvar" => {
                 let api = FONTES.iter().find(|(a, _)| *a == "servico/api.rs").unwrap().1;
                 assert!(api.contains("\"usuario_salvar\" => self.usuario_salvar("), "o braço do usuario_salvar mudou");
                 ("servico/api.rs (usuario_salvar)".into(), corpo(api, "fn usuario_salvar(&mut self").unwrap())
+            }
+            None if matches!(*comando, "usuario_confirmar_gerencia" | "usuario_juntar") => {
+                let api = FONTES.iter().find(|(a, _)| *a == "servico/api.rs").unwrap().1;
+                assert!(api.contains(&format!("\"{comando}\" => self.decidir_cadastro(")));
+                let fonte = include_str!("servico/juncao_usuarios.rs");
+                let decisoes = corpo(fonte, "fn decidir_cadastro(&mut self").unwrap();
+                let (promocao, juncao) = decisoes.split_once("if cmd == \"usuario_conferir_juncao\"").unwrap();
+                let parte = if *comando == "usuario_juntar" {
+                    // A preparação devolve a própria transação marcada. Só o chamador a confirma.
+                    let (antes, depois) = juncao
+                        .split_once("let (tx, resposta) = self.copia_antes_de_juntar(|| self.preparar_juncao(")
+                        .unwrap();
+                    let preparo = corpo(fonte, "fn preparar_juncao(").unwrap();
+                    assert!(preparo.contains("marcar_feita(&tx,"));
+                    assert!(preparo.contains("Ok((tx, resposta))"));
+                    assert!(!preparo.contains(".commit()"));
+                    assert!(depois.contains("tx.commit()"));
+                    juncao_com_preparo = format!("{antes}{preparo}{depois}");
+                    juncao_com_preparo.as_str()
+                } else {
+                    promocao
+                };
+                assert_eq!(parte.matches(".commit()").count(), 1);
+                ("servico/juncao_usuarios.rs".into(), parte)
             }
             None => {
                 let api = FONTES.iter().find(|(a, _)| *a == "servico/api.rs").unwrap().1;
@@ -366,6 +392,132 @@ fn limite_r0_relancar_com_chave_nova_depois_do_reinicio_grava_outra_venda() {
 // ------------------------------------------------------------------------------------------------------------
 // QT-1b: o aviso de fechamento inesperado (gravada / não concluída / confira), preparado em 14/11/2026.
 // ------------------------------------------------------------------------------------------------------------
+
+#[test]
+fn p1_categoria_e_edicao_confirmada_ficam_na_mesma_transacao() {
+    let caminho = temp("categorias");
+    let mut s = abrir_sem_rede(&caminho);
+    configurar(&mut s);
+    let luz = json!({"nomeVisto":"Energia elétrica","nome":"Luz "});
+    let estado = json!({"nova":"Material ","chaveNova":"criar","edicoes":{
+        "cat-aluguel":{"nomeVisto":"Aluguel","nome":"Galpão","ativo":false},
+        "cat-energia":luz
+    }});
+    let g = ok(
+        &mut s,
+        "trabalho_guardar",
+        json!({
+            "tipo":"janelinha","alvoId":"categoria_salvar","estado":estado
+        }),
+    );
+    let abrir = json!({"id":g["id"]});
+    let editar = json!({
+        "id":"cat-aluguel","tipo":"despesa","nomeVisto":"Aluguel",
+        "nome":"Galpão","ativo":false,"chaveOperacao":"editar","trabalhoId":g["id"],"resumoEsperado":g["resumoSha256"]
+    });
+    for (campo, valor) in [("nome", "Outro"), ("resumoEsperado", "antigo")] {
+        let mut errado = editar.clone();
+        errado[campo] = json!(valor);
+        assert_eq!(chamar(&mut s, "categoria_salvar", errado)["ok"], false);
+    }
+    s.banco_para_teste()
+        .conn
+        .execute_batch(
+            "CREATE TEMP TABLE proxima_gravacao(liberada INT);
+         CREATE TEMP TRIGGER sem_espaco BEFORE UPDATE OF estado_json ON trabalho
+         WHEN NOT EXISTS(SELECT 1 FROM proxima_gravacao)
+         BEGIN SELECT RAISE(ABORT,'sem espaço'); END;",
+        )
+        .unwrap();
+    assert_eq!(chamar(&mut s, "categoria_salvar", editar.clone())["ok"], false);
+    assert_eq!(contar(&mut s, "SELECT count(*) FROM categoria WHERE id='cat-aluguel' AND nome='Aluguel' AND ativo"), 1);
+    assert_eq!(ok(&mut s, "trabalho_abrir", abrir.clone())["estado"], estado);
+    s.banco_para_teste().conn.execute_batch("INSERT INTO proxima_gravacao VALUES (1)").unwrap();
+    let salvo = ok(&mut s, "categoria_salvar", editar);
+    s.cair_para_teste();
+    let mut s = abrir_sem_rede(&caminho);
+    entrar(&mut s, "Ana", "12345678");
+    assert_eq!(contar(&mut s, "SELECT count(*) FROM categoria WHERE nome='Galpão' AND ativo=0"), 1);
+    let t = ok(&mut s, "trabalho_abrir", abrir.clone());
+    assert_eq!(t["estado"], json!({"nova":"Material ","chaveNova":"criar","edicoes":{"cat-energia":luz}}));
+    assert_eq!(t["resumo"]["resumoSha256"], salvo["rascunho"]["resumoSha256"]);
+    let criada = ok(
+        &mut s,
+        "categoria_salvar",
+        json!({
+            "nome":"Material ","ativo":true,"tipo":"despesa","chaveOperacao":"criar",
+            "trabalhoId":g["id"],"resumoEsperado":t["resumo"]["resumoSha256"]
+        }),
+    );
+    let t = ok(&mut s, "trabalho_abrir", abrir.clone());
+    assert_eq!(t["estado"]["nova"], "");
+    assert_ne!(t["estado"]["chaveNova"], "criar");
+    assert_eq!(t["estado"]["edicoes"], json!({"cat-energia":luz}));
+    s.banco_para_teste().conn.execute("UPDATE categoria SET ativo=0 WHERE id='cat-energia'", []).unwrap();
+    ok(
+        &mut s,
+        "categoria_salvar",
+        json!({
+            "id":"cat-energia","nomeVisto":"Energia elétrica",
+            "nome":"Luz ","tipo":"despesa","chaveOperacao":"luz",
+            "trabalhoId":g["id"],"resumoEsperado":criada["rascunho"]["resumoSha256"]
+        }),
+    );
+    assert_eq!(contar(&mut s, "SELECT count(*) FROM categoria WHERE nome='Luz' AND ativo=0"), 1);
+    assert!(ok(&mut s, "trabalho_abrir", abrir).is_null());
+    drop(s);
+}
+
+#[test]
+fn p1_meta_conclui_so_o_retrato_enviado_mesmo_se_cair() {
+    let caminho = temp("meta");
+    let mut s = abrir_sem_rede(&caminho);
+    configurar(&mut s);
+    let guardar = |alvo: &str| {
+        json!({
+            "tipo":"janelinha", "alvoId":alvo, "estado":{"periodo":0,"indicador":0,"vendedorId":"","valor":"42,50"}
+        })
+    };
+    let g = ok(&mut s, "trabalho_guardar", guardar("dre_meta_salvar"));
+    let outra = ok(&mut s, "trabalho_guardar", guardar("categoria_salvar"));
+    let mut d = json!({
+        "periodo":"mes", "indicador":"vendas", "valor":"42,50", "chaveOperacao":"meta-1",
+        "trabalhoId":g["id"], "resumoEsperado":g["resumoSha256"]
+    });
+    let ana = usuario_ana(&mut s);
+    for (campo, valor) in
+        [("periodo", "semana"), ("indicador", "lucro_bruto"), ("vendedorId", ana.as_str()), ("valor", "42,51")]
+    {
+        let mut trocado = d.clone();
+        trocado[campo] = json!(valor);
+        assert_eq!(chamar(&mut s, "dre_meta_salvar", trocado)["campo"], "trabalhoId", "{campo}");
+    }
+    let intacto = ok(&mut s, "trabalho_abrir", json!({"id":g["id"]}));
+    assert_eq!(intacto["estado"], guardar("dre_meta_salvar")["estado"]);
+    assert_eq!(intacto["resumo"]["jaConcluida"], false);
+    let mut errado = d.clone();
+    errado["trabalhoId"] = outra["id"].clone();
+    assert_eq!(chamar(&mut s, "dre_meta_salvar", errado)["ok"], false);
+    d["resumoEsperado"] = json!("versão antiga");
+    assert_eq!(chamar(&mut s, "dre_meta_salvar", d.clone())["ok"], false);
+    assert_eq!(contar(&mut s, "SELECT count(*) FROM meta"), 0);
+    assert_eq!(contar(&mut s, "SELECT count(*) FROM auditoria WHERE acao='dre.meta'"), 0);
+    d["resumoEsperado"] = g["resumoSha256"].clone();
+    ok(&mut s, "dre_meta_salvar", d.clone());
+    s.cair_para_teste();
+    let mut s = abrir_sem_rede(&caminho);
+    entrar(&mut s, "Ana", "12345678");
+    let abrir = |g: &Value| json!({"id":g["id"]});
+    let t = ok(&mut s, "trabalho_abrir", abrir(&g));
+    assert_eq!(t["resumo"]["jaConcluida"], true);
+    assert!(t["estado"].is_null());
+    assert_eq!(ok(&mut s, "trabalho_abrir", abrir(&outra))["resumo"]["jaConcluida"], false);
+    assert_eq!(contar(&mut s, "SELECT count(*) FROM meta WHERE ativo=1 AND valor=4250"), 1);
+    d["chaveOperacao"] = json!("tentativa-2");
+    assert_eq!(chamar(&mut s, "dre_meta_salvar", d)["ok"], false);
+    assert_eq!(contar(&mut s, "SELECT count(*) FROM auditoria WHERE acao='dre.meta'"), 1);
+    drop(s);
+}
 
 fn abrir_sem_rede(caminho: &std::path::Path) -> crate::Servico {
     crate::Servico::abrir_para_teste(caminho, false).unwrap()
@@ -947,4 +1099,200 @@ fn reserva_dois_cliques_e_uma_queda_na_devolucao_e_na_compra() {
     assert_eq!(contar(&mut s, "SELECT COUNT(*) FROM vale"), 1);
     drop(s);
     let _ = std::fs::remove_dir_all(caminho.parent().unwrap());
+}
+
+#[test]
+fn janelinhas_guarda_confere_o_retrato_e_nao_repete_depois_da_queda() {
+    let caminho = temp("janelinhas");
+    let mut s = abrir_sem_rede(&caminho);
+    configurar(&mut s);
+    let banco = ok(
+        &mut s,
+        "conta_loja_salvar",
+        json!({
+            "nome":"Banco da loja","tipo":"banco","saldoInicial":"0","ativo":true,"chaveOperacao":"banco"
+        }),
+    );
+    let receita = ok(
+        &mut s,
+        "categoria_salvar",
+        json!({
+            "nome":"Fretes recebidos","tipo":"receita","ativo":true,"chaveOperacao":"receita"
+        }),
+    );
+    let mut ids = vec![];
+    for (cmd, mut d, campo) in [
+        ("caixa_abrir", json!({"valor":"100"}), "valor"),
+        ("caixa_movimentar", json!({"tipo":"sangria","valor":"12","motivo":"Levar ao banco","conta":""}), "motivo"),
+        ("caixa_movimentar", json!({"tipo":"suprimento","valor":"20","motivo":"Mais troco","conta":""}), "valor"),
+        (
+            "encomenda_criar",
+            json!({"clienteNome":"Maria Souza","clienteId":"","telefone":"(15) 99808-0000",
+            "produtoId":"","descricao":"Pastilha dianteira","quantidade":"1","observacoes":"Ligar cedo"}),
+            "descricao",
+        ),
+        (
+            "conta_loja_salvar",
+            json!({"id":"","nome":"Banco novo","tipo":"banco","saldoInicial":"10","ativo":true}),
+            "nome",
+        ),
+        (
+            "movimento_lancar",
+            json!({"contaId":banco,"tipo":"entrada","valor":"100","data":"",
+            "descricao":"Venda avulsa","categoriaId":receita}),
+            "valor",
+        ),
+        (
+            "transferir",
+            json!({"de":banco,"para":"caixa-geral","valor":"50","data":"","descricao":"Troco da loja"}),
+            "para",
+        ),
+        (
+            "pagar_lancar",
+            json!({"fornecedorId":"","categoriaId":"","descricao":"Aluguel da oficina","documento":"",
+            "valor":"1700","parcelas":1,"primeiroVencimento":"","competencia":""}),
+            "descricao",
+        ),
+    ] {
+        let chave = crate::tempo::novo_id();
+        let mut estado = d.clone();
+        estado["chave"] = json!(chave);
+        if cmd == "caixa_abrir" {
+            estado["computador"] = ok(&mut s, "caixa_estado", json!({}))["computadores"][0]["dispositivo"].clone();
+            estado["fechamento"] = json!("");
+        }
+        if cmd == "caixa_movimentar" {
+            estado["sessao"] = ok(&mut s, "caixa_estado", json!({}))["resumo"]["sessao"]["id"].clone();
+        }
+        let g = ok(
+            &mut s,
+            "trabalho_guardar",
+            json!({
+                "tipo":"janelinha","alvoId":cmd,"chaveOperacao":chave,"estado":estado
+            }),
+        );
+        d["trabalhoId"] = g["id"].clone();
+        d["chaveOperacao"] = json!(chave);
+        d["resumoEsperado"] = g["resumoSha256"].clone();
+        for (k, v) in [(campo, "25"), ("chaveOperacao", "outra"), ("resumoEsperado", "antigo")] {
+            let mut trocado = d.clone();
+            trocado[k] = json!(v);
+            assert_eq!(chamar(&mut s, cmd, trocado)["ok"], false, "{cmd} {k}");
+        }
+        ok(&mut s, cmd, d.clone());
+        ids.push((cmd, d));
+    }
+    s.cair_para_teste();
+    let mut s = abrir_sem_rede(&caminho);
+    entrar(&mut s, "Ana", "12345678");
+    for (cmd, mut d) in ids {
+        let t = ok(&mut s, "trabalho_abrir", json!({"id":d["trabalhoId"]}));
+        assert!(t.is_null() || (t["resumo"]["jaConcluida"] == true && t["estado"].is_null()), "{cmd} {t}");
+        ok(&mut s, cmd, d.clone());
+        d["chaveOperacao"] = json!("nova");
+        assert_eq!(chamar(&mut s, cmd, d)["ok"], false);
+    }
+    assert_eq!(contar(&mut s, "SELECT count(*) FROM caixa_sessao"), 1);
+    assert_eq!(contar(&mut s, "SELECT count(*) FROM caixa_movimento WHERE tipo IN ('sangria','suprimento')"), 2);
+    assert_eq!(contar(&mut s, "SELECT count(*) FROM encomenda"), 1);
+}
+
+#[test]
+fn janelinhas_guarda_cancelar_so_a_venda_e_o_motivo_que_vi() {
+    let mut s = abrir_sem_rede(&temp("cancelar"));
+    configurar(&mut s);
+    let p = preparar_venda(&mut s);
+    let v = ok(&mut s, "venda_concluir", venda(&p, "venda", "1"));
+    let d = json!({"id":v["id"],"motivo":"Cliente desistiu","chave":"c"});
+    for alvo in ["compra_estornar", "venda_cancelar"] {
+        let g =
+            ok(&mut s, "trabalho_guardar", json!({"tipo":"janelinha","alvoId":alvo,"estado":d,"chaveOperacao":"c"}));
+        let mut pedido = json!({"id":v["id"],"motivo":"Outro motivo","chaveOperacao":"c",
+            "trabalhoId":g["id"],"resumoEsperado":g["resumoSha256"]});
+        assert_eq!(chamar(&mut s, "venda_cancelar", pedido.clone())["ok"], false);
+        pedido["motivo"] = d["motivo"].clone();
+        let vale = alvo == "venda_cancelar";
+        assert_eq!(chamar(&mut s, "venda_cancelar", pedido)["ok"], vale);
+        let t = ok(&mut s, "trabalho_abrir", json!({"id":g["id"]}));
+        assert_eq!(t.is_null(), vale);
+    }
+}
+
+#[test]
+fn janelinhas_guarda_encomenda_confirmada_no_segundo_caixa() {
+    let mut a = crate::Servico::em_memoria().unwrap();
+    let mut b = crate::Servico::em_memoria().unwrap();
+    configurar(&mut b);
+    let ana = usuario_ana(&mut b);
+    crate::testes_fase6::trocar(a.banco_para_teste(), b.banco_para_teste());
+    let mut dados = json!({"clienteNome":"Maria Souza","clienteId":"","telefone":"15998080000",
+        "produtoId":"","descricao":"Filtro de ar","quantidade":"2","observacoes":"Ligar cedo","chave":"pedido"});
+    let origem = a.banco_para_teste();
+    let salvo = crate::recuperacao::guardar(
+        &origem.conn,
+        &origem.dispositivo,
+        &ana,
+        crate::recuperacao::GuardarEntrada {
+            tipo: "janelinha".into(),
+            titulo: "Nova encomenda".into(),
+            alvo_id: "encomenda_criar".into(),
+            estado: dados.clone(),
+            chave_operacao: "pedido".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    crate::testes_fase6::trocar(origem, b.banco_para_teste());
+    let lista = ok(&mut b, "trabalho_listar", json!({}));
+    let item = &lista["meus"][0];
+    assert_eq!(item["tipoNome"], "Anotação", "{lista}");
+    assert_eq!(item["titulo"], "Nova encomenda");
+    let abrir = json!({"id":salvo.id});
+    assert_eq!(ok(&mut b, "trabalho_abrir", abrir.clone())["estado"], dados);
+    dados.as_object_mut().unwrap().remove("chave");
+    dados["trabalhoId"] = json!(salvo.id);
+    dados["chaveOperacao"] = json!("pedido");
+    dados["resumoEsperado"] = json!(salvo.resumo_sha256);
+    ok(&mut b, "encomenda_criar", dados.clone());
+    // A resposta não chegou à tela. Só a troca de dados avisa o caixa de origem.
+    crate::testes_fase6::trocar(a.banco_para_teste(), b.banco_para_teste());
+    let origem = a.banco_para_teste();
+    let t = crate::recuperacao::abrir_meu(&origem.conn, &origem.dispositivo, &ana, &salvo.id, "", "").unwrap().unwrap();
+    assert!(t.resumo.ja_concluida && t.estado.is_null());
+    dados["chaveOperacao"] = json!("outro-pedido");
+    assert!(crate::recuperacao::confirmar_janelinha(
+        &origem.conn,
+        &origem.dispositivo,
+        &ana,
+        "encomenda_criar",
+        &dados
+    )
+    .is_err());
+    assert_eq!(contar(&mut a, "SELECT count(*) FROM encomenda"), 1);
+}
+
+#[test]
+fn janelinhas_guarda_correcao_da_conta_so_com_o_valor_conferido() {
+    let mut s = crate::Servico::em_memoria().unwrap();
+    configurar(&mut s);
+    let ids = ok(&mut s, "pagar_lancar", json!({"descricao":"Energia","parcelas":1,"valor":"90","chaveOperacao":"l"}));
+    let mut d = json!({"id":ids[0],"descricao":"Energia da loja","documento":"","valor":"80,00","categoriaId":"",
+        "vencimento":"20/12/2026","competencia":"","observacoes":"Acerto de leitura","chave":"c"});
+    let g = ok(
+        &mut s,
+        "trabalho_guardar",
+        json!({
+            "tipo":"janelinha","alvoId":"pagar_alterar","estado":d,"chaveOperacao":"c"
+        }),
+    );
+    d["trabalhoId"] = g["id"].clone();
+    d["chaveOperacao"] = json!("c");
+    d["resumoEsperado"] = g["resumoSha256"].clone();
+    d.as_object_mut().unwrap().remove("chave");
+    let mut trocado = d.clone();
+    trocado["valor"] = json!("800,00");
+    assert_eq!(chamar(&mut s, "pagar_alterar", trocado)["ok"], false);
+    ok(&mut s, "pagar_alterar", d.clone());
+    assert!(ok(&mut s, "trabalho_abrir", json!({"id":g["id"]})).is_null());
+    assert_eq!(chamar(&mut s, "pagar_alterar", d)["ok"], false);
 }

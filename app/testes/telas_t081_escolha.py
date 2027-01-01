@@ -71,14 +71,24 @@ def linhas(r, texto):
     return pontos
 
 
-def clicar_n(r, texto, n):
-    """Clica na n-ésima linha (de cima para baixo) com o texto à vista."""
-    pontos = linhas(r, texto)
-    if len(pontos) <= n:
-        return False
-    r.clicar_em(*pontos[n])
-    time.sleep(0.4)
-    return True
+def escolher(r, campo, botao):
+    """Clica no botão da linha deste campo. No vão, o que não cabe na janelinha rola por dentro dela, e os botões do pé ficam
+    presos: gira a roda por cima do cartão até o botão aparecer inteiro, como a pessoa."""
+    for _ in range(12):
+        tx = r.textos_para_clicar()
+        cartao = nav.base.geos_de(tx, "fundoDaJanelinha")
+        nomes = [y for _, y, t in tx if t == campo]
+        if not cartao or not nomes:
+            return False
+        cx, cy, cw, ch = cartao[-1]
+        abaixo = sorted((y, x) for x, y, t in tx if t == botao and y > nomes[-1])
+        if abaixo and cy < abaixo[0][0] < cy + ch and (0, 0, f"RECORTE:{abaixo[0][1]},{abaixo[0][0]}") not in tx:
+            r.clicar_em(abaixo[0][1], abaixo[0][0])
+            time.sleep(0.4)
+            return True
+        xdo("mousemove", str(round(cx + cw / 2)), str(round(cy + ch / 2)), "click", "5")
+        time.sleep(0.5)
+    return False
 
 
 def mudar_por_fora(pasta, peca, orig, local, marca):
@@ -88,9 +98,23 @@ def mudar_por_fora(pasta, peca, orig, local, marca):
          WHERE id = '{peca}';""")
 
 
+def guardado(placar, r, nome):
+    """Logo depois da primeira mudança: no abismo o aviso passa sozinho, em 10 s (dono, 28/12, item 17). Ele abre o vão no
+    meio da ficha e desce o resto dela: um clique no preto o fecha antes do próximo campo."""
+    placar.ok(f"{nome}: guardado ('Guardado às')", r.esperar(lambda: r.tem("Guardado às"), 10), r.foto("-guardado"))
+    placar.ok(f"{nome}: um clique no preto fecha o aviso de guardado", r.fechar_temporario("Guardado às"), r.foto("-fechou"))
+
+
 def anotar(placar, r, nome):
     ok = placar.ok
-    ok(f"{nome}: guardado ('Guardado às')", r.esperar(lambda: r.tem("Guardado às"), 10), r.foto("-guardado"))
+    def corretor_aberto():
+        return any(t.startswith("GEO:balaoCorretor:") for _, _, t in r.textos())
+
+    if corretor_aberto():
+        xdo("key", "Escape")
+        ok(f"{nome}: o primeiro Esc fecha só o corretor",
+           r.esperar(lambda: not corretor_aberto() and not r.tem_igual("Anotar")
+                     and r.tem("Pastilha de freio"), 6))
     xdo("key", "Escape")
     ok(f"{nome}: Esc abre a janelinha com Anotar", r.esperar(lambda: r.tem_igual("Anotar"), 6), r.foto("-janelinha"))
     r.clicar("Anotar")
@@ -113,7 +137,9 @@ def roteiro(placar, fotos):
             ok("1. abriu a peça", r.esperar(lambda: r.tem("Pastilha de freio"), 15))
             time.sleep(1)
             ok("1. mudou o código original", editar(r, "ORIG-1", "ORIG-RASC"), r.foto("-orig"))
+            guardado(placar, r, "1")
             ok("1. mudou o local", editar(r, "PRAT-A", "PRAT-RASC"), r.foto("-local"))
+            time.sleep(1)  # a guarda da segunda mudança (0,6 s depois da última tecla)
             anotar(placar, r, "1")
         finally:
             r.fechar()
@@ -138,9 +164,8 @@ def roteiro(placar, fotos):
             r.clicar("Continuar")
             time.sleep(0.8)
             ok("2. 'Continuar' não anda sem as escolhas", r.tem_igual(TITULO), r.foto("-sem-escolha"))
-            clicar_n(r, "Usar o anotado", 0)
-            clicar_n(r, "Ficar com o de agora", 1)
-            r.foto("-escolhido")
+            ok("2. escolheu o anotado no código original", escolher(r, "Código original", "Usar o anotado"), r.foto("-escolhido-1"))
+            ok("2. escolheu o de agora no local", escolher(r, "Local", "Ficar com o de agora"), r.foto("-escolhido"))
             r.clicar("Continuar")
             ok("3. a janelinha fecha", r.esperar(lambda: not r.tem_igual(TITULO), 6), r.foto("-fechou"))
             time.sleep(0.8)
@@ -165,6 +190,7 @@ def roteiro(placar, fotos):
             ok("4. abriu a peça", r.esperar(lambda: r.tem("Pastilha de freio"), 15))
             time.sleep(1)
             ok("4. mudou o local", editar(r, "PRAT-CAD", "PRAT-OUTRO"))
+            guardado(placar, r, "4")
             anotar(placar, r, "4")
         finally:
             r.fechar()

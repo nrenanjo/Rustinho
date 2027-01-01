@@ -15,8 +15,8 @@ O Esc vai junto com o Enter (as duas teclas na mesma fila do X), então chega du
 - A4: outra tela: desligar, pedir de novo, senha errada + Esc + Esc (sai das Configurações): a tentativa conta e fica
   na auditoria do mesmo jeito; o programa continua aberto.
 - A5: zero TypeError/ReferenceError e zero aviso de "anchors" em item de layout nos registros (M-1).
-- A6 (parecer 73, N-1): a espera ("Conferindo a senha…") aparece com a janelinha ainda aberta, no computador, no
-  celular (360 × 780) e numa janela baixa (800 × 480); uma foto de cada. Para a espera durar o bastante para a foto,
+- A6 (parecer 73, N-1): a espera ("Conferindo a senha…") aparece com a janelinha ainda aberta, no computador
+  e numa janela baixa (800 × 480); uma foto de cada. Para a espera durar o bastante para a foto,
   o Rustinho fica num núcleo só, disputado por três laços (a derivação sem disputa leva menos que os 220 ms do
   esmaecer).
   A espera do aperto não tem o aviso de "minutos"; no computador tem a seta (o mesmo que o Esc), no celular não (como
@@ -79,6 +79,9 @@ def clicar_visivel(rr, texto):
         alvo = [(x, y) for x, y, tx in t if d.base.simples(tx) == d.base.simples(texto)]
         if not alvo:
             return False
+        # 0.9.20: o vão dos avisos esconde uma parte da tela, e a pessoa os fecha.
+        if d.base.atras_dos_avisos(t, *alvo[0]) and rr.fechar_avisos():
+            continue
         _, _, largura, altura = tema.janela_do_rustinho()
         # Nas Configurações, o título e as abas ficam fixos no alto e só o Fiscal, embaixo deles, rola: o que fica sob
         # o topo não recebe o clique. O topo acaba logo abaixo da última aba ("Sobre").
@@ -287,23 +290,25 @@ def desistir_durante_a_conferencia(fotos, logs, conferir):
                  f"no Início {no_inicio}; "
                  f"falhas {n_falhas}; desistências na auditoria {n_desist}")
 
-        # A6: a espera no celular e numa janela baixa (o computador já foi no A3).
+        # A6: celular fora do escopo: dono, 30/12/2026
+        celular = os.environ.get("RUSTINHO_CASOS_CELULAR") == "1"
         rr.fechar()
-        rr = u.Rustinho(loja, "TelaConfiguracoes", {"secao": "fiscal"}, fotos, "t019_aperto_celular", celular=True)
+        rr = u.Rustinho(loja, "TelaConfiguracoes", {"secao": "fiscal"}, fotos, "t019_aperto_a6", celular=celular)
         logs.append(rr.saida)
         rr.entrar("Ana")
         t = d.esperar(rr, fiscal_desligado, 30)
         if not fiscal_desligado(t):
-            raise RuntimeError("o Fiscal não abriu desligado no celular")
-        rr.foto("-6-celular-fiscal")
-        no_celular = espera_em_outro_tamanho(rr, "-6a-conferindo-celular", com_seta=False)
+            raise RuntimeError("o Fiscal não abriu desligado no A6")
+        if celular:
+            rr.foto("-6-celular-fiscal")
+            no_celular = espera_em_outro_tamanho(rr, "-6a-conferindo-celular", com_seta=False)
         rr.redimensionar(800, 480)
         time.sleep(1)
-        na_janela_baixa = espera_em_outro_tamanho(rr, "-6b-conferindo-janela-baixa", com_seta=False)
-        conferir("A6", "a espera aparece com a janelinha aberta: computador, celular e janela baixa",
-                 espera_no_computador and no_celular and na_janela_baixa,
-                 f"computador {espera_no_computador}; celular {no_celular}; janela baixa {na_janela_baixa} "
-                 f"(fotos -3a, -6a e -6b)")
+        na_janela_baixa = espera_em_outro_tamanho(rr, "-6b-conferindo-janela-baixa", com_seta=not celular)
+        conferir("A6", "a espera aparece com a janelinha aberta: computador e janela baixa",
+                 espera_no_computador and na_janela_baixa and (not celular or no_celular),
+                 f"computador {espera_no_computador}; janela baixa {na_janela_baixa} "
+                 f"(fotos -3a e -6b)")
 
         # A7 (parecer 73, N-4): o Voltar da espera fecha a janelinha sem gravar nada; depois, a senha certa liga.
         # O "Aguarde" de quem pede de novo antes do fim da conferência é conferido no teste de QML
@@ -431,7 +436,7 @@ def sem_congelar(loja, fotos, logs, conferir):
     a janela congelava sem aviso e a leitura dos textos não respondia."""
     import telas_beta_t021_textos as t21
     novo, senha_nova = "Bruno", "bruno-gerente-26"
-    rr = u.Rustinho(loja, "TelaUsuarios", {}, fotos, "t019_tornar_gerente")
+    rr = u.Rustinho(loja, "TelaUsuarios", {"comecarNovo": True}, fotos, "t019_tornar_gerente")
     logs.append(rr.saida)
     try:
         rr.entrar("Ana")

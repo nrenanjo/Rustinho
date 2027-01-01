@@ -3,8 +3,17 @@ import QtQuick.Layouts
 import rustinho
 
 // Um item do carrinho: peça, quantidade, preço, desconto e total.
-Rectangle {
+LinhaBase {
     id: linha
+    // A frente e a tira de baixo podem mostrar a mesma linha. Na placa de
+    // vídeo, reutilizar o desenho enquanto o conteúdo dela não mudar.
+    layer.enabled: GraphicsInfo.api !== GraphicsInfo.Software
+    layer.smooth: false
+    // Uma borda vertical de um pixel físico evita repetir a última fileira
+    // em escalas fracionárias. Manter a largura exata preserva as letras.
+    readonly property real escalaDaLinha: Screen.devicePixelRatio
+    layer.textureSize: Qt.size(Math.ceil(width * escalaDaLinha), Math.ceil(height * escalaDaLinha) + 2)
+    layer.sourceRect: Qt.rect(0, -1 / escalaDaLinha, width, layer.textureSize.height / escalaDaLinha)
     property var item: ({})
     property var entrada: ({})
     property int indice: 0
@@ -15,46 +24,38 @@ Rectangle {
     signal mudou(string campo, string valor)
     signal remover()
     signal abrirPeca()
-    signal selecionar()
     signal encomendar()
 
-    readonly property bool par: (indice + 1) % 2 === 0
-    // Faixas alternadas (V-6); com erro, a faixa rosa (clara).
-    readonly property bool escura: !item.erro && par
-    radius: Tema.raio
-    color: item.erro ? Tema.rosa : atual ? Qt.darker(Tema.faixa(par), 1.05) : Tema.faixa(par)
-    palette.window: Tema.superficie(color)
-    Rectangle {
-        visible: parent.atual
-        anchors.left: parent.left
-        anchors.leftMargin: 3
-        anchors.verticalCenter: parent.verticalCenter
-        radius: 2
-        width: 3
-        height: parent.height * 0.6
-        color: Tema.tintaNo(parent.color)
+    // Concluir a edição no item de origem antes que a lista recicle a linha.
+    ListView.onPooled: {
+        lixeira.focus = false
+        for (const campo of [quantidade, preco, desconto])
+            if (campo.entrada.focus)
+                campo.entrada.focus = false
+        // A linha que aguarda outro item não faz parte da tela.
+        linha.visible = false
     }
-    implicitHeight: coluna.implicitHeight + 18
+    ListView.onReused: linha.visible = true
 
-    function focarQuantidade() {
-        quantidade.focar()
-    }
+    ordemDaLinha: indice
+    duasLinhas: true
+    nomeDaLinha: [indice + 1, item.descricao, item.codigo, item.marca, item.local, estoque.texto,
+                  item.quantidade, item.unidade, item.preco, item.desconto, item.total, item.erro].filter(x => !!x).join(", ")
+    onAbriuLinha: if (item.produtoId) abrirPeca()
 
     ColumnLayout {
         id: coluna
-        x: 16
-        y: 9
-        width: parent.width - 28
-        spacing: 2
+        Layout.fillWidth: true
+        spacing: Tema.e1
 
         // Larga: tudo numa linha. Estreita: peça e total em cima; quantidade, preço, desconto e lixeira embaixo.
         GridLayout {
             readonly property bool e: linha.estreita
             // Muito estreita: em três andares, com a lixeira no alto e o total embaixo. Em dois, o desconto não cabia.
-            readonly property bool tres: e && linha.width < 370
+            readonly property bool tres: e && linha.width < Tema.medida.janelinhaMaxima / 2
             columns: tres ? 3 : e ? 5 : 7
-            columnSpacing: e ? 8 : 12
-            rowSpacing: 6
+            columnSpacing: e ? Tema.e2 : Tema.medida.vaoLinha
+            rowSpacing: Tema.e1
             Layout.fillWidth: true
 
             Text {
@@ -63,105 +64,67 @@ Rectangle {
                 Layout.column: 0
                 text: linha.indice + 1
                 textFormat: Text.PlainText
-                color: Tema.douradoDaFaixa(linha.escura)
-                font.family: Tema.titulo
-                font.weight: Font.Bold
-                font.pixelSize: 24
-                Layout.preferredWidth: 26
+                color: linha.corDoApoio
+                font: Tema.letra.apoio
+                Layout.preferredWidth: Tema.medida.folgaLinha
             }
             ColumnLayout {
                 spacing: 0
                 Layout.fillWidth: true
+                Layout.preferredWidth: 0
                 Layout.row: 0
                 Layout.column: parent.e ? 0 : 1
                 Layout.columnSpan: parent.tres ? 2 : parent.e ? 3 : 1
                 Text {
                     text: linha.item.descricao || ""
                     textFormat: Text.PlainText
-                    color: Tema.tintaDaFaixa(linha.escura)
-                    font.family: Tema.fonteLinha
-                    font.weight: Font.Bold
-                    font.pixelSize: 20
-                    elide: Text.ElideRight
+                    color: linha.corDoNome
+                    font.family: Tema.letra.lista.family
+                    font.weight: Font.DemiBold
+                    font.pixelSize: Tema.letra.lista.pixelSize
+                    wrapMode: Text.Wrap
                     Layout.fillWidth: true
-                    PressaoLinha { id: pressaoLinha1 }
-                    TapHandler { onTapped: p => { if (pressaoLinha1.clique(p)) linha.abrirPeca() } }
-                    HoverHandler { cursorShape: linha.item.produtoId ? Qt.PointingHandCursor : Qt.ArrowCursor }
                 }
                 Flow {
-                    spacing: 8
+                    spacing: Tema.e1
                     Layout.fillWidth: true
                     Text {
-                        width: Math.min(implicitWidth, linha.estreita ? parent.width : 320)
-                        text: [linha.item.codigo, linha.item.marca, linha.item.local ? "local " + linha.item.local : ""].filter(x => !!x).join("  ·  ")
+                        width: Math.min(implicitWidth, parent.width)
+                        text: [linha.item.codigo, linha.item.marca, linha.item.local ? "local " + linha.item.local : ""].filter(x => !!x).join(" · ")
                         textFormat: Text.PlainText
-                        color: Tema.tintaSuaveDaFaixa(linha.escura)
-                        font.family: Tema.serifa
-                        font.italic: true
-                        font.pixelSize: 13
-                        elide: Text.ElideRight
+                        color: linha.corDoApoio
+                        font: Tema.letra.apoio
+                        wrapMode: Text.Wrap
                     }
-                    Rectangle {
-                        radius: height / 2
-                        color: linha.item.servico ? Tema.verde : linha.item.faltaEstoque ? Tema.rosa : (Tema.roxo ? Tema.papel : Tema.vela(0.45))
-                        implicitWidth: textoEstoque.implicitWidth + 14
-                        implicitHeight: textoEstoque.implicitHeight + 4
-                        Text {
-                            id: textoEstoque
-                            anchors.centerIn: parent
-                            readonly property bool semNada: (linha.item.estoque || "0") === "0" || (linha.item.estoque || "").startsWith("-")
-                            text: linha.item.servico ? (linha.item.produtoId ? "serviço" : "serviço (mão de obra)")
-                                  : linha.item.faltaEstoque && semNada ? "sem estoque"
-                                  : (linha.item.faltaEstoque ? "só " : "") + (linha.item.estoque || "0") + " " + (linha.item.unidade || "") + " no estoque"
-                            textFormat: Text.PlainText
-                            color: linha.item.servico ? Tema.verdeEscuro : linha.item.faltaEstoque ? Tema.vermelho : Tema.tintaSuave
-                            font.family: Tema.texto
-                            font.weight: Font.DemiBold
-                            font.pixelSize: 12
-                        }
+                    Chip {
+                        id: estoque
+                        readonly property bool semNada: (linha.item.estoque || "0") === "0" || (linha.item.estoque || "").startsWith("-")
+                        texto: linha.item.servico ? (linha.item.produtoId ? "serviço" : "serviço (mão de obra)")
+                              : linha.item.faltaEstoque && semNada ? "sem estoque"
+                              : (linha.item.faltaEstoque ? "só " : "") + (linha.item.estoque || "0") + " " + (linha.item.unidade || "") + " no estoque"
+                        funcao: linha.item.faltaEstoque ? "erro" : "neutro"
+                        width: Math.min(implicitWidth, parent.width)
                     }
                     // Falta no estoque: o cliente pode encomendar.
-                    Rectangle {
+                    Botao {
                         visible: !!linha.item.faltaEstoque
-                        radius: height / 2
-                        color: linha.item.encomendar ? Tema.verde : sobreEnc.hovered ? Tema.papel : (Tema.roxo ? Tema.papel : Tema.vela(0.45))
-                        implicitWidth: linhaEnc.implicitWidth + 16
-                        implicitHeight: textoEstoque.implicitHeight + 4
-                        Row {
-                            id: linhaEnc
-                            anchors.centerIn: parent
-                            spacing: 4
-                            Icone {
-                                visible: !!linha.item.encomendar
-                                nome: "check"
-                                tamanho: 13
-                                espessura: 2.2
-                                cor: Tema.verdeEscuro
-                                anchors.verticalCenter: parent.verticalCenter
-                            }
-                            Text {
-                                text: linha.item.encomendar ? "Encomendar " + linha.item.falta + " " + (linha.item.unidade || "") : "Encomendar?"
-                                textFormat: Text.PlainText
-                                color: linha.item.encomendar ? Tema.verdeEscuro : Tema.tintaSuave
-                                font.family: Tema.texto
-                                font.weight: Font.DemiBold
-                                font.pixelSize: 12
-                            }
-                        }
-                        HoverHandler { id: sobreEnc; cursorShape: Qt.PointingHandCursor }
-                        PressaoLinha { id: pressaoLinha2 }
-                        TapHandler { onTapped: p => { if (pressaoLinha2.clique(p)) linha.encomendar() } }
+                        text: linha.item.encomendar ? "Encomendar " + linha.item.falta + " " + (linha.item.unidade || "") : "Encomendar?"
+                        icone: linha.item.encomendar ? "check" : ""
+                        pequeno: true
+                        tipo: "secundario"
+                        onClicked: linha.encomendar()
                     }
                 }
             }
             Campo {
                 id: quantidade
+                entrada.Accessible.name: "Quantidade de " + (linha.item.descricao || "")
                 texto: linha.entrada.quantidade || ""
                 numerico: true
                 maximo: 10
-                altura: 36
+                altura: Tema.medida.alvo
                 sufixo: linha.item.unidade || ""
-                Layout.preferredWidth: parent.e ? 78 : 96
+                Layout.preferredWidth: parent.e ? Tema.medida.linhaDupla : 2 * Tema.medida.campo
                 Layout.row: parent.e ? 1 : 0
                 Layout.column: parent.e ? 0 : 2
                 onConfirmado: linha.mudou("quantidade", texto)
@@ -169,12 +132,13 @@ Rectangle {
             }
             Campo {
                 id: preco
+                entrada.Accessible.name: "Preço de " + (linha.item.descricao || "")
                 texto: linha.entrada.preco !== "" && linha.entrada.preco !== undefined ? linha.entrada.preco : (linha.item.preco || "")
                 prefixo: "R$"
                 numerico: true
                 maximo: 14
-                altura: 36
-                Layout.preferredWidth: parent.e ? 104 : 118
+                altura: Tema.medida.alvo
+                Layout.preferredWidth: parent.e ? 2 * Tema.medida.rotuloValor : 2 * Tema.medida.linha
                 Layout.row: parent.e ? 1 : 0
                 Layout.column: parent.e ? 1 : 3
                 onConfirmado: linha.mudou("preco", texto)
@@ -182,38 +146,44 @@ Rectangle {
             }
             Campo {
                 id: desconto
-                texto: linha.entrada.desconto || ""
+                entrada.Accessible.name: "Desconto de " + (linha.item.descricao || "")
+                readonly property string exibido: linha.item.descontoRateado ? linha.item.desconto || "0,00"
+                                                                            : linha.entrada.desconto || ""
+                texto: exibido
                 dica: "R$ ou %"
                 numerico: true
                 maximo: 10
-                altura: 36
-                Layout.preferredWidth: parent.e ? -1 : 92
+                altura: Tema.medida.alvo
+                Layout.preferredWidth: parent.e ? -1 : 2 * Tema.medida.rotuloValor
                 Layout.fillWidth: parent.e
                 // Em dois andares, vai por baixo do total até a lixeira; em três, até a borda. O que se digita aparece inteiro.
                 Layout.row: parent.e ? 1 : 0
                 Layout.column: parent.e ? 2 : 4
                 Layout.columnSpan: parent.e && !parent.tres ? 2 : 1
-                onConfirmado: linha.mudou("desconto", texto)
-                onSaiu: if (texto !== (linha.entrada.desconto || "")) linha.mudou("desconto", texto)
+                onEditado: linha.mudou("desconto", texto)
             }
             Text {
                 text: "R$ " + (linha.item.total || "0,00")
                 textFormat: Text.PlainText
-                color: Tema.tintaDaFaixa(linha.escura)
+                color: linha.corDoTexto
                 font.family: Tema.texto
                 font.weight: Font.Bold
-                font.pixelSize: parent.e ? 16 : 18
+                font.pixelSize: Tema.letra.lista.pixelSize
                 horizontalAlignment: Text.AlignRight
-                Layout.preferredWidth: parent.e ? -1 : 116
+                Layout.preferredWidth: parent.e ? -1 : 2 * Tema.medida.linha
+                fontSizeMode: Text.HorizontalFit
+                minimumPixelSize: Tema.letra.apoio.pixelSize
                 Layout.alignment: parent.e ? Qt.AlignRight | Qt.AlignTop : Qt.AlignVCenter
                 Layout.row: parent.tres ? 2 : 0
                 Layout.column: parent.tres ? 0 : parent.e ? 3 : 5
                 Layout.columnSpan: parent.tres ? 3 : parent.e ? 2 : 1
             }
             Botao {
+                id: lixeira
                 tipo: "discreto"
                 icone: "lixeira"
-                largura: 36
+                largura: Tema.medida.alvo
+                Accessible.name: "Remover " + (linha.item.descricao || "")
                 leftPadding: 0
                 rightPadding: 0
                 Layout.row: parent.e && !parent.tres ? 1 : 0
@@ -223,18 +193,28 @@ Rectangle {
             }
         }
         Text {
+            objectName: "reaisDoItem"
+            visible: desconto.texto.trim().endsWith("%") && !linha.item.erro
+            text: visible ? Tema.sigiloTexto("Desconto de R$ " + (linha.item.desconto || "0,00")) : ""
+            textFormat: Text.PlainText
+            font.family: Tema.texto
+            font.pixelSize: Tema.letra.apoio.pixelSize
+            color: linha.corDoTexto
+            Layout.alignment: Qt.AlignRight
+        }
+        Text {
             readonly property bool ehAviso: true
             ProtecaoAviso {}
             visible: !!linha.item.erro
             text: linha.item.erro || ""
             textFormat: Text.PlainText
-            color: Tema.vermelhoDaFaixa(linha.escura)
+            color: Tema.vermelhoNo(linha.corDoFundo)
             font.family: Tema.texto
             font.weight: Font.DemiBold
-            font.pixelSize: 13
+            font.pixelSize: Tema.letra.apoio.pixelSize
             wrapMode: Text.WordWrap
             Layout.fillWidth: true
-            Layout.leftMargin: linha.estreita ? 0 : 38
+            Layout.leftMargin: linha.estreita ? 0 : Tema.medida.alvo
         }
     }
 }

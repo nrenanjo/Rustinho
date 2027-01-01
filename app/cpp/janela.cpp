@@ -25,14 +25,13 @@
 #endif
 
 
-#if !defined(Q_OS_ANDROID) && !defined(Q_OS_IOS)
+#if defined(RUSTINHO_BUILD_DE_TESTE) && !defined(Q_OS_ANDROID) && !defined(Q_OS_IOS)
 #include <QtCore/QPointer>
 #include <QtCore/QVariant>
 #include <QtGui/QMouseEvent>
 #include <QtGui/QPointingDevice>
 
-// Diagnóstico da lista de encomendas (telas_lista_que_muda). Vê todos os eventos do programa, por isso só existe com as
-// duas opções de teste; no uso comum, nada é instalado.
+// O filtro só existe na compilação de teste e ainda exige as duas opções de diagnóstico.
 class RegistroK2 final : public QObject {
     QString modo;
     QPointer<QObject> tela;
@@ -88,7 +87,7 @@ public:
 void rustinho_preparar_janela()
 {
 
-#if !defined(Q_OS_ANDROID) && !defined(Q_OS_IOS)
+#if defined(RUSTINHO_BUILD_DE_TESTE) && !defined(Q_OS_ANDROID) && !defined(Q_OS_IOS)
     const auto args = QCoreApplication::arguments();
     QString modo;
     for (const auto &arg : args)

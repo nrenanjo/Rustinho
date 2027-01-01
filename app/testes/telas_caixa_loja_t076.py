@@ -134,14 +134,15 @@ def rolar_ate(rr, nome):
     """Rola com a roda do mouse sobre o item até ele ficar dentro da janela; devolve o lugar dele, ou None."""
     for _ in range(25):
         _, _, _, altura = tema.janela_do_rustinho()
-        g = u.geos(rr.textos()).get(nome)
+        textos = rr.textos()
+        g = u.geos(textos).get(nome)
         if g is None:
             return None
-        meio = g[1] + g[3] / 2
-        if 90 < meio < altura - 70:
+        # No fim da lista o botão inteiro já está visível junto à borda inferior.
+        if 0 <= g[1] and g[1] + g[3] <= altura and tem(textos, "Mudar"):
             return g
         px, py = rr.ponto(g[0] + g[2] / 2, altura // 2)
-        base.xdo("mousemove", str(px), str(py), "click", "--repeat", "3", "5" if meio >= altura - 70 else "4")
+        base.xdo("mousemove", str(px), str(py), "click", "--repeat", "3", "5" if g[1] >= altura / 2 else "4")
         time.sleep(0.5)
     return None
 

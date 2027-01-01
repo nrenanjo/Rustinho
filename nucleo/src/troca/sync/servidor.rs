@@ -10,6 +10,22 @@ pub(super) const TEXTO_MODO_SEGURO: &str =
     "O banco de dados deste caixa está com defeito (modo seguro): a troca de dados \
      está parada até restaurar um backup bom.";
 
+/// Um fluxo de rádio só atende após a autorização dos dois caixas pela BT4.
+/// Não há anúncio IP nem caminho de convite por este transporte.
+pub fn atender_bluetooth(caminho: &Path, fluxo: impl crate::troca::fluxo::Fluxo, parar: &AtomicBool) -> Resultado<()> {
+    let _trava = TRAVA.read().unwrap_or_else(|e| e.into_inner());
+    let mut fio = bluetooth::aceitar(caminho, fluxo, Some(parar))?;
+    let mut conn = abrir_conexao(caminho)?;
+    let a = ajustes(&conn)?;
+    let pedido = fio.receber(TAMANHO_PEDIDO, PRAZO_DO_PEDIDO, Some(parar))?;
+    if matches!(pedido["tipo"].as_str(), Some("puxar" | "registro")) {
+        let d = pedido["dispositivo"].as_str().unwrap_or_default();
+        let nome = pedido["nome"].as_str().unwrap_or("");
+        anotar_quem_pediu(registrar_sem_ip(&conn, d, nome).and_then(|_| registrar_versao(&conn, d, &pedido)))?;
+    }
+    atender_pedido(&mut conn, &a, fio.as_mut(), pedido)
+}
+
 /// Atende um pedido de outro caixa.
 pub(super) fn atender(caminho: &Path, fluxo: TcpStream, parar: &AtomicBool) -> Resultado<()> {
     // Quem não manda o pedido em `PRAZO_DO_PEDIDO` é desligado.
@@ -92,7 +108,7 @@ fn atender_p4(
         };
         let exportador = *canal.exportador_convite();
         let resposta = p4::responder_ingresso(conn, &ctx, &par, &exportador, &pedido, &prova);
-        return canal.enviar_json(&resposta.para_json()?, Duration::from_secs(30), Some(parar));
+        return canal.responder_retomada(&resposta, Duration::from_secs(30), Some(parar));
     }
     let origem = canal.peer_addr().map(|a| a.ip().to_string()).unwrap_or_default();
     let mut fio = p4::FioP4::novo(canal);
@@ -156,7 +172,7 @@ pub(super) fn atender_pedido(conn: &mut Connection, a: &Ajustes, fio: &mut dyn F
     }
     // Passo 5.2, regra de versão homogênea (veja `RECURSO_CLASSES`): um caixa
     // de versão anterior não recebe nada, e o gerente vê o motivo aqui também.
-    if !mesmas_classes(&pedido) {
+    if !recursos_da_troca(&pedido) {
         if !quem.is_empty() {
             anotar_quem_pediu(
                 conn.execute(
@@ -185,6 +201,7 @@ pub(super) fn atender_pedido(conn: &mut Connection, a: &Ajustes, fio: &mut dyn F
                      "esquema": daqui, "recursos": RECURSOS, "loja": loja, "novo": novo,
                      "recusado": texto_da_estrutura(dele, daqui) }));
     }
+    super::retiradas::receber(conn, fio, &quem, &pedido)?;
     let desde = pedido["desde"].as_i64().unwrap_or(0).max(0);
     let geracao = geracao(conn)?;
     let (minha_loja, sou_novo) = crate::loja::campos(conn)?;
@@ -207,8 +224,10 @@ pub(super) fn atender_pedido(conn: &mut Connection, a: &Ajustes, fio: &mut dyn F
     }
     // Caixa sem usuários (entrando numa loja): não tem dado próprio e não é a
     // fonte de loja nenhuma; o que recebeu de outro caixa não é repassado.
-    let (lista, tem_mais) = if sou_novo { (Vec::new(), false) } else { alteracoes_desde(conn, desde, lote(conn))? };
-    let (lista, tem_mais) = preparar_para(conn, &quem, &pedido, lista, tem_mais)?;
+    let (mut lista, tem_mais) = if sou_novo { (Vec::new(), false) } else { alteracoes_desde(conn, desde, lote(conn))? };
+    for a in &mut lista {
+        a.incompativel = incompatibilidade_atual(a);
+    }
     let mut resposta = json!({ "protocolo": PROTOCOLO, "dispositivo": a.dispositivo, "nome": a.nome, "alteracoes": lista,
                                "temMais": tem_mais, "agoraMs": agora_ms(), "geracao": geracao, "seqMaxima": seq_maxima,
                                "esquema": estrutura::versao_da_estrutura() as i64, "recursos": RECURSOS,
@@ -261,21 +280,28 @@ fn resumo_do_servidor(conn: &Connection, quem: &str, pedido: &Value, seq_maxima:
 
 pub(super) const TEXTO_RETIRADO_AQUI: &str =
     "Este caixa foi retirado da loja. Para ele voltar a trocar dados, o gerente precisa readmiti-lo em \
-     Configurações › Caixas da loja.";
+     Configurações › Simultaneidade › Caixas.";
 pub(super) const TEXTO_RETIRADO_LA: &str =
     "Este caixa foi retirado da loja pelo gerente. Para voltar a trocar dados, o gerente \
-     precisa readmiti-lo em Configurações › Caixas da loja, num caixa da loja.";
+     precisa readmiti-lo em Configurações › Simultaneidade › Caixas, num caixa da loja.";
 
 /// Guarda a versão que o outro caixa informou (estrutura do banco e
 /// recursos). Caixa que não informa é de antes da 0.9.15: fica sem
 /// compatibilidade confirmada (um caixa que voltou a uma versão antiga perde
 /// a confirmação na hora).
 pub(crate) fn registrar_versao(conn: &Connection, dispositivo: &str, mensagem: &Value) -> Resultado<()> {
+    // Uma página de registro só informa o caminho. A versão já foi
+    // conferida na puxada que pediu essas páginas.
+    if mensagem["tipo"] == "registro" {
+        return Ok(());
+    }
     let esquema = mensagem["esquema"].as_i64();
     let recursos: Vec<String> = mensagem["recursos"]
         .as_array()
         .map(|l| l.iter().filter_map(|v| v.as_str().map(str::to_string)).take(32).collect())
         .unwrap_or_default();
+    // A confirmação dos rascunhos de OS tem seu próprio prazo. A troca do lote
+    // exige também a estrutura atual e o suporte às pendências.
     let compativel = esquema.is_some_and(|e| e >= ESQUEMA_RASCUNHO);
     conn.execute(
         "UPDATE sync_par SET esquema = ?2, recursos = ?3,
@@ -283,7 +309,11 @@ pub(crate) fn registrar_versao(conn: &Connection, dispositivo: &str, mensagem: &
           WHERE dispositivo = ?1",
         params![dispositivo, esquema, recursos.join(","), compativel, tempo::agora()],
     )?;
-    if compativel {
+    if mesma_estrutura(mensagem)
+        && recursos_da_troca(mensagem)
+        && mensagem["recusado"].is_null()
+        && !retirado(conn, dispositivo)?
+    {
         // O que não ia para ele por ser de versão antiga agora vai (a
         // numeração dele ficou antes dessas alterações).
         conn.execute(
@@ -305,6 +335,8 @@ pub fn retirado(conn: &Connection, dispositivo: &str) -> Resultado<bool> {
     Ok(config::ler(conn, &format!("{PREFIXO_RETIRADO}{dispositivo}"))?.is_some_and(|v| !v.trim().is_empty()))
 }
 
+/// Só os testes históricos exercitam os formatos anteriores ao da loja.
+#[cfg(test)]
 /// Prepara o lote para o caixa `quem`:
 /// - caixa que entende pendências (0.9.15+): o que a versão dele não
 ///   consegue gravar vai marcado ("incompativel") e ele guarda sem aplicar;

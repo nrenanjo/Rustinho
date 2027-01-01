@@ -12,15 +12,20 @@ FocusScope {
     readonly property string nomeNaNavegacao: "Vender"
     // Celular: mostra a parte do cliente e total no lugar do carrinho.
     property bool verLateral: false
-    readonly property var janela: ApplicationWindow.window
     // Orçamento a carregar ao abrir (vindo da tela de orçamentos).
     property string orcamentoId: ""
     // Encomenda a vender na entrega (vinda de Estoque › Encomendas).
     property string encomendaId: ""
     property string encomendaCarregada: ""
+    property var linhaEncomenda: null
+    property string pedidoPrimeiro: ""
+    property var pedidoAlternativo: null
+    property string entregaConfirmada: ""
+    onCarrinhoChanged: entregaConfirmada = ""
     // Ordem de serviço a entregar (vinda da Oficina).
     property string osId: ""
     property string osCarregada: ""
+    property string descontoCombinado: ""
     property int osNumero: 0
     // FALHA-02: o caixa da OS (o número é por caixa).
     property string osCaixa: ""
@@ -37,13 +42,28 @@ FocusScope {
     property var carrinho: []        // [{produtoId, quantidade, preco, desconto}]
     // R2 (REC-1 / REC-2): retrato único da venda em andamento (carrinho, cliente, desconto).
     property var rascunhoRecuperado: null
-    property string trabalhoDesativadoId: ""
+    property var buscasAnteriores: null
+    BuscasDaTela {
+        id: buscas
+        nomeDaTela: "busca/TelaVender"
+        onBuscaReposta: tela.buscar(true)
+    }
+    StackView.onRemoved: buscas.sair()
+    Component.onCompleted: {
+        buscas.iniciarBalcao(busca, "vender", buscasAnteriores, rascunhoRecuperado, trabalhoDesativadoId,
+                            !!(osId || encomendaId || orcamentoId || valeId))
+        if (busca.texto !== "")
+            tela.buscar(true)
+    }
+    property alias trabalhoDesativadoId: registro.trabalhoDesativadoId
     property string inicioGerente: ""
     // Conferência do gerente: o que veio preenchido no pagamento e no orçamento abertos do rascunho. Abrir ou reabrir
     // a janelinha traz sempre isso, nunca o total cheio no lugar; a mudança do gerente se mede a partir daí.
     property var pagamentoDoRascunho: null
     property var orcamentoDoRascunho: null
-    property string rascunhoId: ""
+    // Se a OS mudou ou a leitura falhou, o pagamento ainda não pôde abrir.
+    property var pagamentoPendente: null
+    property alias rascunhoId: registro.rascunhoId
     // Persiste no retrato quando o carrinho vazio sai dos Rascunhos e é remontado.
     property string origemTrabalhoId: ""
     // A versão do carrinho guardado que esta tela viu; o núcleo recusa gravar por cima de outra.
@@ -51,18 +71,31 @@ FocusScope {
     property bool mudancaPendente: false
     property bool exigeConferencia: false
     property bool conferenciaAceita: false
-    property string rascunhoStatus: ""
-    property bool rascunhoFalhou: false
+    property alias rascunhoStatus: registro.rascunhoStatus
+    property alias rascunhoFalhou: registro.rascunhoFalhou
     // FALHA-04: chave da venda (e do orçamento) que está sendo montada; a
     // mesma em cada nova tentativa; nova quando começa outra (limparVenda).
     property string chaveVenda: Api.novaChave()
     property string chaveOrcamento: Api.novaChave()
     property var calculo: null
+    onCalculoChanged: {
+        descontoTotal.erro = calculo ? calculo.erroDesconto || "" : ""
+        if (descontoCombinado && calculo && calculo.desconto !== undefined && !calculo.erroDesconto)
+            descontoTotal.texto = calculo.desconto
+    }
     property var resultados: []
+    property bool haMaisResultados: false
+    property bool buscaRecolhida: false
+    readonly property var listaResultados: painelBusca.lista
+    readonly property bool buscando: !buscaRecolhida && resultadosDe !== "" && resultadosDe === separarQuantidade(busca.texto).texto
+    readonly property bool abrirCaixa: !!caixaEstado && !caixaAberto && !vendeNaGaveta
+    readonly property real larguraTotal: Tema.largura >= Tema.medida.ficha - Tema.medida.linhaDupla * 2
+                                         ? Tema.medida.janelinhaLista / 2 + Tema.e3 : Tema.medida.janelinhaLista / 2 - Tema.e5
     property var caixaEstado: null
     property string clienteId: ""
     property string clienteNome: ""
     property var clientesAchados: []
+    property string clienteNaoEncontrado: ""
     property string orcamentoCarregado: ""
     property int itemAtual: -1
     property var formas: []
@@ -76,13 +109,10 @@ FocusScope {
     readonly property string motivoSemCaixa: vendeNaGaveta
         ? "O caixa da loja ainda não foi aberto no " + nomeDaGaveta + ". Assim que ele abrir lá e chegar aqui, este computador pode vender."
         : "Abra o caixa antes de vender."
-    // VIS33-05 (7.2): janela baixa (1366 × 768, 1280 × 760): a coluna do
-    // cliente e do total fica mais compacta, para o "Salvar como orçamento"
-    // caber inteiro com peças no carrinho.
-    readonly property bool compacta: !Tema.estreito && Tema.altura < 820
-    // 016 T011 (D20): janela mais baixa ainda (1024 × 600): mais compacta, para o "Salvar como orçamento" caber
-    // com o carrinho vazio; com peças, a coluna rola (nada fica fora de alcance).
-    readonly property bool baixa: !Tema.estreito && Tema.altura < 680
+    readonly property bool compacta: !Tema.estreito && Tema.medio
+    readonly property bool baixa: !Tema.estreito && Tema.altura < Tema.medida.janelinhaLista
+    // Com o vão dos avisos aberto, a tela fica mais baixa e se parte nesta altura. Sem ele, 0.
+    readonly property real corte: ServicosDaTela.abismoServe && height < Tema.altura - 1 ? ServicosDaTela.corteDosAvisos : 0
 
     // ---------- Dados ----------
 
@@ -92,7 +122,7 @@ FocusScope {
             tabela: 1,
             clienteId: clienteId,
             clienteNome: clienteId ? "" : clienteNome,
-            desconto: descontoTotal.texto,
+            desconto: descontoCombinado || descontoTotal.texto,
             pagamentos: pagamentos || [],
             observacoes: "",
             orcamentoId: orcamentoCarregado,
@@ -100,8 +130,11 @@ FocusScope {
             parcelas: parseInt(campoParcelas.texto) || 1,
             primeiroVencimento: campoVencimento.texto,
             cheques: painelCheque.dados(),
-            encomendaId: encomendaCarregada,
-            osId: osCarregada,
+            encomendaId: encomendaCarregada || (pedidoAlternativo?.tipo === "encomenda" ? pedidoAlternativo.id : ""),
+            linhaEncomenda: linhaEncomenda,
+            pedidoPrimeiro: pedidoPrimeiro,
+            entregaConfirmada: entregaConfirmada,
+            osId: osCarregada || (pedidoAlternativo?.tipo === "os" ? pedidoAlternativo.id : ""),
             trabalhoId: trabalhoDesativadoId || rascunhoId,
             conferido: conferenciaAceita
         }
@@ -109,6 +142,20 @@ FocusScope {
         if ((trabalhoDesativadoId !== "" || rascunhoId !== "") && rascunhoResumo !== "")
             dados.resumoEsperado = rascunhoResumo
         return dados
+    }
+
+    function pedidoConferido(pagamentos) {
+        const pedido = entrada(pagamentos)
+        if (pagamentos && receber.opened && receber.calc?.crediario)
+            pedido.vencimentosConferidos = receber.calc.crediario.parcelas.map(p => p.vencimento)
+        if (calculo) {
+            pedido.totalConferido = pagamentos && receber.opened ? receber.total : calculo.total
+            pedido.descontoConferido = calculo.desconto
+            pedido.itensConferidos = calculo.itens.map(i => ({
+                produtoId: i.produtoId, quantidade: i.quantidade, preco: i.preco, desconto: i.desconto, total: i.total
+            }))
+        }
+        return pedido
     }
 
     function recalcular() {
@@ -121,8 +168,10 @@ FocusScope {
         const r = Api.chamar("venda_calcular", entrada())
         if (r.ok)
             calculo = r.dados
-        else
-            janela.avisar(r.erro, "erro")
+        else {
+            calculo = null
+            ServicosDaTela.avisar(r.erro, "erro")
+        }
         if (!mudancaPendente)
             timerRascunhoVenda.restart()
     }
@@ -139,8 +188,9 @@ FocusScope {
 
     function temRascunhoSignificativo() {
         return caixaOrcamento.opened && caixaOrcamento.alterado
-               || receber.opened && receber.estaAlterado()
-               || (origem.base !== null ? !igualAOrigem : carrinho.length > 0)
+               || !!pagamentoPendente || receber.estaAlterado()
+               || (origem.base !== null ? !igualAOrigem
+                   : carrinho.length > 0 || campoCliente.texto.trim() !== "" || descontoTotal.texto.trim() !== "")
     }
 
     function coletarRetrato() {
@@ -156,19 +206,22 @@ FocusScope {
             pagamentoEmEdicao: receber.opened && receber.estaAlterado()
                                ? Object.assign(receber.dadosPagamento(),
                                                {base: inicioPagamento.base,
-                                                total: receber.totalConferido}) : null,
+                                                total: receber.totalConferido}) : pagamentoPendente,
             desconto: descontoTotal.texto,
             parcelas: campoParcelas.texto,
             primeiroVencimento: campoVencimento.texto,
             orcamentoCarregado: orcamentoCarregado,
             encomendaCarregada: encomendaCarregada,
+            linhaEncomenda: linhaEncomenda,
+            pedidoPrimeiro: pedidoPrimeiro,
+            pedidoAlternativo: pedidoAlternativo,
             encomendaNumero: encomendaNumero,
             encomendaCaixa: encomendaCaixa,
             osCarregada: osCarregada,
+            descontoCombinado: descontoCombinado,
             osNumero: osNumero,
             osCaixa: osCaixa,
             itemAtual: itemAtual,
-            busca: busca.texto,
             chaveVenda: chaveVenda,
             chaveOrcamento: chaveOrcamento,
             origemTrabalhoId: origemTrabalhoId
@@ -192,9 +245,13 @@ FocusScope {
             campoVencimento.texto = est.primeiroVencimento || ""
         orcamentoCarregado = est.orcamentoCarregado || ""
         encomendaCarregada = est.encomendaCarregada || ""
+        linhaEncomenda = est.linhaEncomenda ?? null
+        pedidoPrimeiro = est.pedidoPrimeiro || ""
+        pedidoAlternativo = est.pedidoAlternativo || null
         encomendaNumero = est.encomendaNumero || 0
         encomendaCaixa = est.encomendaCaixa || ""
         osCarregada = est.osCarregada || ""
+        descontoCombinado = est.descontoCombinado || ""
         osNumero = est.osNumero || 0
         osCaixa = est.osCaixa || ""
         itemAtual = typeof est.itemAtual === "number" ? est.itemAtual : (carrinho.length - 1)
@@ -211,14 +268,18 @@ FocusScope {
             caixaOrcamento.abrirCom(est.orcamentoEmEdicao)
         else if (caixaOrcamento.opened)
             caixaOrcamento.close()
+        calculo = null
         if (carrinho.length > 0) {
             const r = Api.chamar("venda_calcular", entrada())
             if (r.ok)
                 calculo = r.dados
+            else
+                ServicosDaTela.avisar(r.erro, "erro")
             tirarApagadas()
         }
-        if (est.pagamentoEmEdicao && carrinho.length > 0 && calculo)
-            receber.abrirCom(calculo.total, est.pagamentoEmEdicao)
+        pagamentoPendente = est.pagamentoEmEdicao || null
+        if (pagamentoPendente && carrinho.length > 0 && calculo && receber.abrirCom(calculo.total, pagamentoPendente))
+            pagamentoPendente = null
         else if (receber.opened)
             receber.close()
     }
@@ -238,6 +299,7 @@ FocusScope {
         }
         if (nomes.length === 0)
             return
+        linhaEncomenda = null
         carrinho = fica
         itemAtual = carrinho.length - 1
         calculo = null
@@ -246,8 +308,8 @@ FocusScope {
             if (r.ok)
                 calculo = r.dados
         }
-        janela.avisar(nomes.length === 1
-                      ? "A peça \"" + nomes[0] + "\" foi apagada e saiu do carrinho."
+        ServicosDaTela.avisar(nomes.length === 1
+                      ? "A peça “" + nomes[0] + "” foi apagada e saiu do carrinho."
                       : "Estas peças foram apagadas e saíram do carrinho: " + nomes.join(", ") + ".", "info")
         if (!mudancaPendente)
             timerRascunhoVenda.restart()
@@ -261,14 +323,14 @@ FocusScope {
         mudancaPendente = true
         rascunhoFalhou = true
         rascunhoStatus = "Carrinho alterado em outro caixa"
-        janela.confirmarComManter(
+        ServicosDaTela.confirmarComManter(
             "Carrinho alterado",
             "A versão guardada mudou. Confira-a antes de continuar. O que está nesta tela não será gravado por cima dela.",
             "Abrir versão guardada",
             () => {
                 const aplicar = r => {
                     if (!r.ok || !r.dados || !r.dados.estado || !r.dados.resumo) {
-                        janela.avisar(r.erro || "Este carrinho já não está guardado. Volte e comece outro.", "erro")
+                        ServicosDaTela.avisar(r.erro || "Este carrinho já não está guardado. Volte e comece outro.", "erro")
                         return
                     }
                     const pagamentoAberto = receber.opened
@@ -278,7 +340,7 @@ FocusScope {
                         receber.close()
                     restaurarRetrato(r.dados.estado)
                     if (pagamentoAberto)
-                        janela.avisar(receber.opened
+                        ServicosDaTela.avisar(receber.opened
                                       ? "Carrinho atualizado. Confira o total e os pagamentos."
                                       : "Carrinho atualizado. Abra Receber de novo para conferir o total e os pagamentos.", "info")
                     rascunhoId = r.dados.resumo.id
@@ -294,7 +356,7 @@ FocusScope {
                 }
                 const abrirGuardada = () => {
                     if (trabalhoDesativadoId !== "")
-                        janela.chamarGerente("trabalho_gerente_abrir", {
+                        ServicosDaTela.chamarGerente("trabalho_gerente_abrir", {
                             id: trabalhoDesativadoId, motivo: "Conferir carrinho atualizado"
                         }, aplicar)
                     else
@@ -304,7 +366,7 @@ FocusScope {
                 let guardou = false
                 try {
                     if (trabalhoDesativadoId === "" && rascunhoId !== "") {
-                        guardou = janela.copiasDeTrabalho.preservar({
+                        guardou = ServicosDaTela.preservarCopiaDeTrabalho({
                             id: rascunhoId,
                             tipo: "venda",
                             alvoId: osCarregada || encomendaCarregada || orcamentoCarregado || "",
@@ -322,7 +384,7 @@ FocusScope {
                     const perda = !guardou
                         ? "Não foi possível garantir uma cópia das alterações desta tela. Se abrir a versão guardada, essas alterações serão perdidas."
                         : "O carrinho ficou guardado. Os dados do pagamento ou do orçamento serão perdidos ao abrir a outra versão."
-                    janela.confirmarComManter(
+                    ServicosDaTela.confirmarComManter(
                         "Abrir e perder alterações?",
                         perda,
                         "Descartar e abrir",
@@ -334,6 +396,14 @@ FocusScope {
 
                 abrirGuardada()
             }, "principal", "Ficar nesta tela")
+    }
+
+    AvisoDaEdicao { id: avisoDaEdicao; trabalho: registro }
+    RascunhoDaTela.Registro {
+        id: registro
+        retrato: () => tela.coletarRetrato()
+        tipo: "venda"
+        alvoId: tela.osCarregada || tela.encomendaCarregada || tela.orcamentoCarregado || ""
     }
 
     function guardarRascunhoAgora(efetivar, anotar) {
@@ -373,7 +443,7 @@ FocusScope {
                         resolverMudanca()
                     else {
                         rascunhoFalhou = true
-                        janela.avisar(r.erro, "erro")
+                        ServicosDaTela.avisar(r.erro, "erro")
                     }
                     return false
                 }
@@ -396,20 +466,15 @@ FocusScope {
         const cli = campoCliente.texto.trim() !== "" ? (" · " + campoCliente.texto.trim()) : ""
         const tot = calculo && calculo.total ? (" · R$ " + calculo.total) : ""
         const pedido = {
-            id: rascunhoId,
-            tipo: "venda",
-            alvoId: osCarregada || encomendaCarregada || orcamentoCarregado || "",
             titulo: "Carrinho (" + qtd + cli + tot + ")",
-            estado: coletarRetrato(),
             chaveOperacao: chaveVenda,
             exigeConferencia: exigeConferencia,
             anotar: anotar === true
         }
         if (rascunhoId !== "")
             pedido.resumoEsperado = rascunhoResumo
-        const r = Api.chamar("trabalho_guardar", pedido)
+        const r = registro.guardar(pedido)
         if (r.ok && r.dados) {
-            rascunhoId = r.dados.id || rascunhoId
             if (origemTrabalhoId === "")
                 origemTrabalhoId = rascunhoId
             rascunhoResumo = r.dados.resumoSha256 || ""
@@ -418,49 +483,27 @@ FocusScope {
                 exigeConferencia = true
                 conferenciaAceita = false
             }
-            rascunhoStatus = "Guardado às " + (r.dados.guardadoHora || "")
-            rascunhoFalhou = false
         } else if (r.campo === "resumoEsperado") {
             resolverMudanca()
-        } else {
-            rascunhoStatus = "Não foi possível guardar"
-            rascunhoFalhou = true
-            janela.avisar(r.erro || "Não foi possível guardar o carrinho.", "erro")
+        } else if (!avisoDaEdicao.noAbismo) {
+            ServicosDaTela.avisar(r.erro || "Não foi possível guardar o carrinho.", "erro")
         }
         return r.ok && !!r.dados
     }
 
     function concluirRascunho() {
         timerRascunhoVenda.stop()
-        if (trabalhoDesativadoId !== "") {
-            janela.chamarGerente("trabalho_gerente_concluir", {
-                id: trabalhoDesativadoId,
-                motivo: "Venda concluída ou orçamento salvo pelo gerente"
-            }, () => {})
-            trabalhoDesativadoId = ""
-        } else if (rascunhoId !== "") {
-            const pedido = {
-                id: rascunhoId,
-                tipo: "venda",
-                alvoId: osCarregada || encomendaCarregada || orcamentoCarregado || ""
-            }
-            if (rascunhoResumo !== "")
-                pedido.resumoEsperado = rascunhoResumo
-            const r = Api.chamar("trabalho_concluir", pedido)
-            if (!r.ok)
-                janela.avisar(r.erro, "erro")
-        }
-        rascunhoId = ""
+        const r = registro.concluir("Venda concluída ou orçamento salvo pelo gerente", false, rascunhoResumo)
+        if (r && !r.ok)
+            ServicosDaTela.avisar(r.erro, "erro")
         rascunhoResumo = ""
-        rascunhoStatus = ""
-        rascunhoFalhou = false
     }
 
     function descartarRascunho(depois) {
         timerRascunhoVenda.stop()
         if (trabalhoDesativadoId !== "") {
             const desc = campoCliente.texto.trim() || "Venda em andamento"
-            janela.descartarTrabalhoDesativado(trabalhoDesativadoId, desc, () => {
+            ServicosDaTela.descartarTrabalhoDesativado(trabalhoDesativadoId, desc, () => {
                 trabalhoDesativadoId = ""
                 rascunhoId = ""
                 rascunhoResumo = ""
@@ -492,7 +535,7 @@ FocusScope {
                 if (r.campo === "resumoEsperado")
                     resolverMudanca()
                 else
-                    janela.avisar(r.erro, "erro")
+                    ServicosDaTela.avisar(r.erro, "erro")
                 return
             }
         }
@@ -504,10 +547,9 @@ FocusScope {
             depois()
     }
 
-    Timer {
+    RascunhoDaTela.Relogio {
         id: timerRascunhoVenda
-        interval: 600
-        onTriggered: tela.guardarRascunhoAgora()
+        onVez: tela.guardarRascunhoAgora()
     }
 
     function carregarCaixa() {
@@ -530,8 +572,8 @@ FocusScope {
             // todo o resto ("1.5" + 1 = 2,5); a tela lia o ponto como milhar.
             const r = Api.chamar("numero_somar", { tipo: "quantidade", somar: [lista[i].quantidade || "0", quantidade], subtrair: [] })
             if (!r.ok) {
-                janela.avisar(r.erro, "erro")
-                return
+                ServicosDaTela.avisar(r.erro, "erro")
+                return false
             }
             lista[i] = Object.assign({}, lista[i], { quantidade: r.dados.texto })
             itemAtual = i
@@ -542,11 +584,12 @@ FocusScope {
         carrinho = lista
         recalcular()
         Qt.callLater(() => {
-            if (janela && typeof janela.rolarAteIndice === "function")
-                janela.rolarAteIndice(listaCarrinho, itemAtual, ListView.Contain)
+            if (ServicosDaTela.temRolagemPorIndice)
+                ServicosDaTela.rolarAteIndice(listaCarrinho, itemAtual, ListView.Contain)
             else
                 listaCarrinho.positionViewAtIndex(itemAtual, ListView.Contain)
         })
+        return true
     }
 
     // Texto da lista que está na tela (a pessoa já viu) e o código repetido
@@ -562,53 +605,128 @@ FocusScope {
         const p = separarQuantidade(busca.texto)
         if (p.texto === "")
             return
-        const r = Api.chamar("produto_por_codigo", { texto: p.texto })
-        if (r.ok && r.dados.id) {
-            adicionar(r.dados.id, p.quantidade)
-            limparBusca()
+        if (buscaRecolhida || (buscas.textoReposto && listaResultados.currentIndex < 0)) {
+            buscar(true)
+            buscaRecolhida = false
             return
         }
-        if (r.ok && r.dados.repetidos > 1 && avisadoRepetido !== p.texto) {
+        const r = Api.chamar("produto_por_codigo", { texto: p.texto })
+        if (!r.ok) {
+            ServicosDaTela.avisar(r.erro, "erro")
+            return
+        }
+        const comparando = avisadoRepetido === p.texto && resultadosDe === p.texto
+        if (comparando && r.dados.repetidos <= 1 && resultados.length > 1) {
+            avisadoRepetido = ""
+            resultadosDe = ""
+            resultados = []
             espera.stop()
             buscar()
+            ServicosDaTela.avisar("O código mudou. Confira a lista antes de continuar.", "erro")
+            return
+        }
+        if (r.ok && r.dados.id) {
+            if (adicionar(r.dados.id, p.quantidade))
+                limparBusca()
+            return
+        }
+        if (r.dados.repetidos > 1 && (!comparando || resultados.length !== r.dados.opcoes.length
+                || resultados.some((x,i) => x.id !== r.dados.opcoes[i].id))) {
+            espera.stop()
+            laya.largar()
+            haMaisResultados = false
+            resultados = r.dados.opcoes
+            resultadosDe = p.texto
+            listaResultados.currentIndex = 0
             avisadoRepetido = p.texto
-            janela.avisar("O código “" + p.texto + "” é de " + r.dados.repetidos + " peças. Escolha na lista qual é.", "erro")
+            ServicosDaTela.avisar("O código “" + p.texto + "” é de " + r.dados.repetidos + " peças. Escolha na lista qual é.", "erro")
             return
         }
         if (r.ok && r.dados.esperando > 0 && avisadoRepetido !== p.texto) {
             espera.stop()
             buscar()
             avisadoRepetido = p.texto
-            janela.avisar("O código “" + p.texto + "” ainda não foi confirmado pelo caixa que distribui os códigos. Escolha a peça na lista pelo nome.", "erro")
+            ServicosDaTela.avisar("Confira o código “" + p.texto + "”. Escolha a peça pelo nome.", "erro")
             return
         }
         if (resultadosDe === p.texto && resultados.length > 0 && listaResultados.currentIndex >= 0) {
-            adicionar(resultados[listaResultados.currentIndex].id, p.quantidade)
-            limparBusca()
+            escolherResultado(listaResultados.currentIndex)
+            return
+        }
+        // 025: a lista só tem as parecidas, e nenhuma vem marcada.
+        if (resultadosDe === p.texto && resultados.length > 0 && resultados.every(x => x.achou === "Parecida")) {
+            ServicosDaTela.avisar("Só achei peças parecidas. Escolha uma na lista.", "erro")
             return
         }
         espera.stop()
         buscar()
-        if (resultados.length === 0)
-            janela.avisar("Nenhuma peça com “" + p.texto + "”.", "erro")
     }
 
-    function buscar() {
+    function escolherResultado(indice) {
+        const p = separarQuantidade(busca.texto)
+        if (p.texto !== resultadosDe || indice < 0 || indice >= resultados.length || !buscando || laya.acabouDeTrocar())
+            return
+        const id = resultados[indice].id
+        if (!adicionar(id, p.quantidade))
+            return
+        laya.aprender(resultadosDe, id)
+        limparBusca()
+    }
+
+    // 025: com a lista na tela, o Laya arruma as primeiras e põe as parecidas no fim. A lista de um código repetido, ou que
+    // espera conferência, fica como está.
+    LayaNaBusca { id: laya }
+    function pedirAoLaya(texto) {
+        laya.pedir(texto, false, r => {
+            if (resultadosDe !== texto || separarQuantidade(busca.texto).texto !== texto || avisadoRepetido === texto)
+                return
+            const atual = listaResultados.currentIndex
+            const marcada = atual >= 0 && laya.marcou ? resultados[atual].id : ""
+            resultados = laya.arrumar(resultados, r)
+            // Se a busca comum não achou nada, só há parecidas: quem escolhe uma é a pessoa, e não o Enter.
+            listaResultados.currentIndex = marcada !== "" ? resultados.findIndex(x => x.id === marcada)
+                                         : atual === 0 ? 0 : -1
+        })
+    }
+
+    function buscar(retomando, digitando) {
+        laya.largar()
+        buscaRecolhida = !!retomando && buscas.textoReposto && (!buscasAnteriores || !!carrinho.length)
         const p = separarQuantidade(busca.texto)
         if (p.texto.length < 2) {
             resultados = []
             resultadosDe = ""
             return
         }
-        const r = Api.chamar("produtos_buscar", { texto: p.texto, inativas: false, limite: 30 })
+        const dados = { texto: p.texto, inativas: false, limite: 30 }
+        if (digitando) {
+            Api.consultar(laya.canal, "produtos_buscar", dados, r => {
+                if (separarQuantidade(busca.texto).texto === p.texto)
+                    mostrarBusca(r, p.texto, false)
+            })
+        } else {
+            mostrarBusca(Api.chamar("produtos_buscar", dados), p.texto, retomando)
+        }
+    }
+
+    function mostrarBusca(r, texto, retomando) {
         if (r.ok) {
+            haMaisResultados = !!r.dados.temMais
             resultados = r.dados.itens
-            resultadosDe = p.texto
-            listaResultados.currentIndex = resultados.length > 0 ? 0 : -1
+            resultadosDe = texto
+            listaResultados.currentIndex = !retomando && resultados.length > 0 ? 0 : -1
+            pedirAoLaya(texto)
+        } else {
+            resultados = []
+            resultadosDe = ""
+            listaResultados.currentIndex = -1
+            ServicosDaTela.avisar(r.erro, "erro")
         }
     }
 
     function limparBusca() {
+        laya.largar()
+        buscaRecolhida = false
         busca.texto = ""
         resultados = []
         resultadosDe = ""
@@ -630,14 +748,17 @@ FocusScope {
         carrinho = lista
         recalcular()
         if (lista[i].encomendar && !clienteId)
-            janela.avisar("Escolha o cliente, para avisar quando a peça chegar.", "info")
+            ServicosDaTela.avisar("Escolha o cliente, para avisar quando a peça chegar.", "info")
     }
 
     function removerItem(i) {
+        linhaEncomenda = null
+        pedidoPrimeiro = ""
+        pedidoAlternativo = null
         const lista = carrinho.slice()
         lista.splice(i, 1)
         carrinho = lista
-        itemAtual = Math.min(itemAtual, lista.length - 1)
+        itemAtual = i < itemAtual ? itemAtual - 1 : Math.min(itemAtual, lista.length - 1)
         recalcular()
         busca.focar()
     }
@@ -659,12 +780,17 @@ FocusScope {
         descontoTotal.texto = ""
         orcamentoCarregado = ""
         encomendaCarregada = ""
+        linhaEncomenda = null
+        pedidoPrimeiro = ""
+        pedidoAlternativo = null
         encomendaNumero = 0
         encomendaCaixa = ""
         osCarregada = ""
+        descontoCombinado = ""
         osNumero = 0
         osCaixa = ""
         valeTroca = null
+        pagamentoPendente = null
         itemAtual = -1
         limparBusca()
     }
@@ -674,13 +800,8 @@ FocusScope {
         limparCamposVenda()
     }
 
-    // "1.234,56" → centavos, e de volta (sem ponto de milhar).
-    function centavos(t) {
-        const v = parseFloat(String(t || "").replace(/\./g, "").replace(",", "."))
-        return isNaN(v) ? 0 : Math.round(v * 100)
-    }
-    function reais(c) {
-        return (c / 100).toFixed(2).replace(".", ",")
+    function sugestaoVale(saldo, total) {
+        return JSON.parse(Sistema.sugerir_vale(String(saldo || ""), String(total || "")))
     }
 
     // A seta e o Esc fazem o mesmo (D-V3: limparBuscaAntes só limparia a
@@ -694,11 +815,11 @@ FocusScope {
             verLateral = false
             return
         }
-        if (busca.texto !== "" && janela.limparBuscaAntes(daSeta)) {
+        if (busca.texto !== "" && ServicosDaTela.limparBuscaAntes(daSeta)) {
             limparBusca()
         } else if (trabalhoDesativadoId !== "") {
             guardarRascunhoAgora()
-            janela.confirmarSaidaTrabalhoDesativado(campoCliente.texto.trim() || "Venda em andamento", () => janela.voltar(), rascunhoFalhou)
+            ServicosDaTela.confirmarSaidaTrabalhoDesativado(campoCliente.texto.trim() || "Venda em andamento", () => ServicosDaTela.voltar(), rascunhoFalhou)
         } else if (temRascunhoSignificativo()) {
             ServicosDaTela.confirmarDescarteOuAnotar("Descartar alterações da venda?",
                 "Anotar guarda a venda nos Rascunhos para terminar depois.",
@@ -708,7 +829,7 @@ FocusScope {
             if (rascunhoId !== "")
                 guardarRascunhoAgora()
             if (!mudancaPendente)
-                janela.voltar()
+                ServicosDaTela.voltar()
         }
     }
 
@@ -728,6 +849,7 @@ FocusScope {
     // ---------- Cliente ----------
 
     function atualizarClienteDigitado() {
+        clienteNaoEncontrado = ""
         const t = campoCliente.texto.trim()
         if (t !== clienteNome.trim())
             clienteId = origem.base && t === origem.base.cliente.trim() ? origem.base.clienteId : ""
@@ -743,23 +865,35 @@ FocusScope {
         }
         const r = Api.chamar("pessoas_buscar", { texto: t, papel: "cliente", inativos: false, limite: 6 })
         clientesAchados = r.ok ? r.dados.itens : []
+        clienteNaoEncontrado = r.ok && !clientesAchados.length && !clienteId ? t : ""
     }
 
     function escolherCliente(c) {
         esperaCliente.stop()
+        clienteNaoEncontrado = ""
         clienteId = c.id
         clienteNome = c.nome
         campoCliente.texto = c.nome
         clientesAchados = []
         recalcular()
-
     }
 
     // ---------- Receber ----------
 
+    function conferirFormas() {
+        if (formas.length > 0) return true
+        const f = Api.chamar("formas_pagamento")
+        if (!f.ok || !f.dados.length) {
+            ServicosDaTela.avisar(f.erro || "Não foi possível consultar as formas de pagamento.", "erro")
+            return false
+        }
+        formas = f.dados
+        return true
+    }
+
     function abrirReceber() {
-        if (carrinho.length === 0) {
-            janela.avisar("Passe ou busque pelo menos uma peça.", "erro")
+        if (carrinho.length === 0 && !abrirCaixa) {
+            ServicosDaTela.avisar("Passe ou busque pelo menos uma peça.", "erro")
             busca.focar()
             return
         }
@@ -767,47 +901,84 @@ FocusScope {
             // 016 T086 (dono, 10/12): sem o botão "Caixa", o Receber conduz ao Caixa pela navegação guiada; aberto
             // o caixa, volta aqui e o recebimento abre com o carrinho como estava. Fora da gaveta não há o que abrir
             // aqui (o caixa da loja abre no outro computador): só o aviso calmo.
-            // Revisão Sonnet (10/12): com outra janelinha aberta (o F2 continua valendo sobre ela), a guia não
+            // Revisão Sonnet (10/12): com outra janelinha aberta, a guia não
             // abre por baixo dela; e, se a situação do caixa ainda não foi lida, ela é lida de novo antes de decidir.
-            if (janela.temJanelinhaAberta)
+            if (ServicosDaTela.temJanelinhaAberta)
                 return
             if (!caixaEstado) {
                 carregarCaixa()
                 if (!caixaEstado) {
-                    janela.avisar("Não deu para conferir o caixa agora. Tente de novo em instantes.", "info")
+                    ServicosDaTela.avisar("Não deu para conferir o caixa agora. Tente de novo em instantes.", "erro")
                     return
                 }
                 if (caixaAberto)
                     return abrirReceber()
             }
             if (vendeNaGaveta)
-                janela.avisar(motivoSemCaixa, "info")
+                ServicosDaTela.avisar(motivoSemCaixa, "info")
             else
-                janela.guiar("requisito:caixa.aberto", "", satisfeito => {
+                ServicosDaTela.guiar("requisito:caixa.aberto", carrinho.length ? "Conte o troco da gaveta para receber esta venda."
+                                                                              : "Conte o troco da gaveta para abrir o caixa.", satisfeito => {
                     // A situação do caixa é lida de novo aqui, sem depender da ordem da volta da tela.
                     tela.carregarCaixa()
-                    if (satisfeito && tela.caixaAberto)
+                    if (satisfeito && tela.caixaAberto && tela.carrinho.length)
                         tela.abrirReceber()
-                }, "Caixa aberto. Confira o recebimento e conclua a venda.")
+                    else
+                        tela.focarBusca()
+                }, carrinho.length ? "Caixa aberto. Confira o recebimento e conclua a venda." : "Caixa aberto.")
             return
+        }
+        // F2 também deve confirmar o campo ainda em edição antes de calcular o pagamento.
+        busca.entrada.forceActiveFocus()
+        // Um erro tem de levar ao item ou ao desconto, mesmo com a busca cobrindo o carrinho.
+        if (buscando) {
+            buscaRecolhida = true
+            listaResultados.currentIndex = -1
         }
         recalcular()
         if (calculo && calculo.itens.some(i => i.erro)) {
-            janela.avisar("Corrija o item marcado em rosa.", "erro")
+            itemAtual = calculo.itens.findIndex(i => i.erro)
+            listaCarrinho.irParaLinha(itemAtual, true)
+            listaCarrinho.positionViewAtIndex(itemAtual, ListView.Contain)
+            ServicosDaTela.avisar("Corrija o item destacado no carrinho.", "erro")
+            return
+        }
+        if (calculo && calculo.erroDesconto) {
+            ServicosDaTela.avisar(calculo.erroDesconto, "erro")
+            descontoTotal.focarSempre()
             return
         }
         if (calculo && calculo.erroEncomenda) {
-            janela.avisar(calculo.erroEncomenda, "erro")
+            ServicosDaTela.avisar(calculo.erroEncomenda, "erro")
             campoCliente.focar()
             return
         }
-        receber.abrirCom(calculo.total)
+        if (!calculo) return
+        if (calculo.escolhaEntrega && linhaEncomenda === null) {
+            linhaDaEncomenda.abrirEscolha()
+            return
+        }
+        if (calculo.escolherPedido && !pedidoPrimeiro) {
+            escolherPedido.abrirEscolha()
+            return
+        }
+        if (calculo.confirmarEntrega && calculo.confirmarEntrega !== entregaConfirmada) {
+            const falta = calculo.confirmarEntrega
+            ServicosDaTela.confirmar("Entregou toda a quantidade?", falta + "\nConfirme apenas se o cliente recebeu tudo.",
+                             "Entreguei tudo", () => {
+                tela.entregaConfirmada = falta
+                tela.abrirReceber()
+            })
+            return
+        }
+        if (receber.abrirCom(calculo.total, pagamentoPendente))
+            pagamentoPendente = null
     }
 
     function confirmarCarrinhoAntigo(continuar) {
         if (!exigeConferencia || conferenciaAceita)
             return false
-        janela.confirmarComManter(
+        ServicosDaTela.confirmarComManter(
             "Conferir carrinho",
             "Este carrinho pode já ter sido vendido. Confira em Trocas e devoluções antes de continuar.",
             "Já conferi, continuar",
@@ -831,9 +1002,21 @@ FocusScope {
         if (confirmarCarrinhoAntigo(() => concluir(pagamentos)))
             return
         const encomendas = calculo ? calculo.encomendas : 0
-        const r = Api.gravar("venda_concluir", entrada(pagamentos), chaveVenda)
+        ServicosDaTela.chamarGerente("venda_concluir", pedidoConferido(pagamentos), r => tela.aposConcluir(r, encomendas), chaveVenda)
+    }
+
+    function aposConcluir(r, encomendas) {
         if (!r.ok) {
             receber.erro = r.erro
+            if (r.campo === "vencimentosConferidos")
+                receber.atualizar()
+            if (r.campo === "totalConferido") {
+                recalcular()
+                if (calculo && receber.opened) {
+                    receber.total = calculo.total
+                    receber.atualizar()
+                }
+            }
             if (r.campo === "resumoEsperado")
                 resolverMudanca()
             return
@@ -853,34 +1036,35 @@ FocusScope {
             return
         if (confirmarCarrinhoAntigo(() => salvarOrcamento(dias, observacoes)))
             return
-        const e = entrada()
+        const e = pedidoConferido()
         e.validadeDias = dias
         e.observacoes = observacoes
-        const r = Api.gravar("orcamento_salvar", e, chaveOrcamento)
+        ServicosDaTela.chamarGerente("orcamento_salvar", e, r => tela.aposOrcamento(r), chaveOrcamento)
+    }
+
+    function aposOrcamento(r) {
         if (!r.ok) {
-            janela.avisar(r.erro, "erro")
+            if (r.campo === "totalConferido")
+                recalcular()
+            ServicosDaTela.avisar(r.erro, "erro")
             if (r.campo === "resumoEsperado")
                 resolverMudanca()
             return
         }
         caixaOrcamento.close()
         limparVenda()
-        janela.avisar("Orçamento " + r.dados.numero + " salvo.", "ok")
+        ServicosDaTela.avisar("Orçamento " + r.dados.numero + " salvo.", "ok")
         tela.imprimir("orcamento", r.dados.id)
     }
 
     function imprimir(tipo, id) {
-        const r = JSON.parse(Sistema.imprimir(tipo, id))
-        if (!r.ok)
-            janela.avisar(r.erro, "erro")
-        else if (r.dados.impresso)
-            janela.avisar("Enviado para a impressora.", "ok")
+        Api.imprimir(tipo, id, r => ServicosDaTela.avisarImpressao(r))
     }
 
     Timer {
         id: espera
         interval: 140
-        onTriggered: tela.buscar()
+        onTriggered: tela.buscar(false, true)
     }
     Timer {
         id: esperaCliente
@@ -890,28 +1074,29 @@ FocusScope {
 
     Shortcut {
         sequence: "F2"
-        enabled: tela.StackView.status === StackView.Active && !receber.opened && !concluida.opened
+        enabled: tela.StackView.status === StackView.Active && !ServicosDaTela.temJanelinhaAberta
         onActivated: tela.abrirReceber()
     }
     Shortcut {
         sequence: "F6"
-        enabled: tela.StackView.status === StackView.Active && tela.carrinho.length > 0
+        enabled: tela.StackView.status === StackView.Active && tela.carrinho.length > 0 && !ServicosDaTela.temJanelinhaAberta
         onActivated: caixaOrcamento.abrirCom()
     }
 
     // Setas mexem nos resultados enquanto se digita na busca.
-    Keys.onDownPressed: if (resultados.length > 0) listaResultados.currentIndex = Math.min(listaResultados.currentIndex + 1, listaResultados.count - 1)
-    Keys.onUpPressed: if (resultados.length > 0) listaResultados.currentIndex = Math.max(listaResultados.currentIndex - 1, 0)
+    Keys.onDownPressed: if (resultados.length > 0) { buscaRecolhida = false; laya.andar(listaResultados, 1) }
+    Keys.onUpPressed: if (resultados.length > 0) { buscaRecolhida = false; laya.andar(listaResultados, -1) }
 
     // ---------- Tela ----------
 
     ColumnLayout {
+        id: colunaDaTela
         anchors.fill: parent
-        anchors.margins: Tema.margem - 4
-        anchors.topMargin: Tema.margem - 16
+        anchors.margins: Tema.medida.margem
+        anchors.topMargin: Tema.medida.topo
         // 016 T011 (D20, caso F): o pé encosta na borda; a folga fica por dentro dele.
         anchors.bottomMargin: 0
-        spacing: 12
+        spacing: Tema.baixo ? Tema.e1 : Tema.medio ? Tema.e3 : Tema.medida.entreCartoes
 
         // Topo igual ao do Receber (pílula unida "Vender / Receber"): o
         // olho junto dos botões (016 T080). Sem o botão "Caixa" (016 T086, dono,
@@ -920,14 +1105,7 @@ FocusScope {
         // direita da seta.
         TopoComSeta {
             id: topoDaVenda
-            // A seta de retorno no mesmo lugar das telas com Cabecalho (esta
-            // coluna começa 4 px mais à esquerda e mais acima) e pelo mesmo
-            // caminho do Esc (V-2/V-3). No celular (Android), sem a seta
-            // (pedido do proprietário, 18/11/2026): o "voltar" do Android faz
-            // o mesmo.
             Layout.fillWidth: true
-            Layout.topMargin: 4
-            Layout.leftMargin: 4
             titulo: tela.osCarregada ? "Entregar OS nº " + tela.osNumero + (tela.osCaixa ? " (" + tela.osCaixa + ")" : "")
                     : tela.encomendaCarregada ? "Vender encomenda nº " + tela.encomendaNumero + (tela.encomendaCaixa ? " (" + tela.encomendaCaixa + ")" : "")
                     : tela.orcamentoCarregado ? "Vender orçamento" : "Vender / Receber"
@@ -941,30 +1119,16 @@ FocusScope {
                            ? "caixa da loja no " + tela.nomeDaGaveta + ", aberto por " + tela.caixaEstado.caixaDaLoja.abertoPor
                              + " às " + Qt.formatTime(new Date(tela.caixaEstado.caixaDaLoja.abertoEm), "HH:mm")
                            : "o caixa da loja ainda não foi aberto no " + tela.nomeDaGaveta)
-                       : tela.caixaEstado.caixa + " · caixa fechado: o Receber leva você a abri-lo"
-            onVoltar: tela.janela.retornar(true)
-            complemento: Rectangle {
-                visible: !!tela.valeTroca
-                radius: height / 2
-                color: Tema.verde
-                implicitHeight: 30
-                implicitWidth: textoVale.implicitWidth + 24
-                width: implicitWidth
-                height: implicitHeight
-                Text {
-                    id: textoVale
-                    anchors.centerIn: parent
-                    text: tela.valeTroca ? "Vale-troca nº " + tela.valeTroca.numero + " · R$ " + tela.valeTroca.saldo + " (vai no Receber)" : ""
-                    textFormat: Text.PlainText
-                    color: Tema.verdeEscuro
-                    font.family: Tema.texto
-                    font.weight: Font.DemiBold
-                    font.pixelSize: 14
-                }
+                       : tela.caixaEstado.caixa + " · Caixa fechado"
+            onVoltar: ServicosDaTela.retornar(true)
+            Chip {
+                texto: tela.valeTroca ? "Vale-troca nº " + tela.valeTroca.numero + " · R$ " + Tema.valor(tela.valeTroca.saldo) + " (vai no Receber)" : ""
+                funcao: "certo"
+                width: Math.min(implicitWidth, tela.width - 2 * Tema.medida.margem)
             }
             Rotulo {
                 readonly property bool estadoDoTopo: true
-                visible: tela.rascunhoStatus !== "" && (!tela.igualAOrigem || tela.rascunhoFalhou)
+                visible: tela.rascunhoStatus !== "" && tela.rascunhoStatus !== avisoDaEdicao.dito && (!tela.igualAOrigem || tela.rascunhoFalhou)
                 text: tela.rascunhoStatus
                 color: tela.rascunhoFalhou ? Tema.vermelhoNo(palette.window) : Tema.tintaSuaveNo(palette.window)
             }
@@ -972,6 +1136,67 @@ FocusScope {
             Olho {}
         }
 
+        Linha {
+            visible: !!tela.calculo && (!!tela.calculo.escolhaEntrega || !!tela.calculo.avisoEntrega || !!tela.calculo.escolherPedido)
+            Layout.fillWidth: true
+            Selecao {
+                id: escolherPedido
+                objectName: "pedidoPrimeiro"
+                visible: !!tela.calculo?.escolherPedido
+                Layout.fillWidth: true
+                tituloDaEscolha: "Qual pedido recebe a peça primeiro?"
+                readonly property var alternativas: tela.pedidoAlternativo ? [tela.pedidoAlternativo] : tela.calculo?.outrosPedidos || []
+                readonly property string origem: tela.osCarregada ? "os" : "encomenda"
+                modelo: alternativas.length ? ["Escolha o pedido",
+                    origem === "os" ? "Ordem de serviço nº " + tela.osNumero : "Encomenda nº " + tela.encomendaNumero]
+                    .concat(alternativas.map(p => (p.tipo === "os" ? "Ordem de serviço nº " : "Encomenda nº ") + p.numero))
+                    : ["Escolha o pedido", "Ordem de serviço", "Encomenda"]
+                function sincronizar() {
+                    indice = !tela.pedidoPrimeiro ? 0 : alternativas.length ? (tela.pedidoPrimeiro === origem ? 1 : 2)
+                             : tela.pedidoPrimeiro === "os" ? 1 : 2
+                }
+                onModeloChanged: Qt.callLater(sincronizar)
+                onEscolhido: {
+                    const n = indice
+                    const outro = alternativas[n-2]
+                    tela.pedidoPrimeiro = alternativas.length ? (n === 0 ? "" : n === 1 ? origem : outro.tipo)
+                                                             : ["","os","encomenda"][n]
+                    tela.pedidoAlternativo = outro || null
+                    tela.recalcular()
+                }
+            }
+            Selecao {
+                id: linhaDaEncomenda
+                objectName: "linhaDaEncomenda"
+                visible: !!tela.calculo && !!tela.calculo.escolhaEntrega
+                tituloDaEscolha: "Qual item do carrinho corresponde a “" + (tela.calculo?.escolhaEntrega || "") + "”?"
+                readonly property var opcoes: (tela.calculo?.itens || []).map((item, i) => ({
+                    indice:i, texto:(i+1) + " · " + item.descricao + " · " + item.quantidade + " " + item.unidade,
+                    peca:!item.servico && !item.apagada
+                })).filter(o => o.peca)
+                modelo: ["Escolher item da encomenda", "Vender sem entregar"].concat(opcoes.map(o => o.texto))
+                Layout.fillWidth: true
+                onModeloChanged: Qt.callLater(sincronizar)
+                function sincronizar() {
+                    indice = tela.linhaEncomenda === null ? 0 : tela.linhaEncomenda === -1 ? 1
+                             : Math.max(0,opcoes.findIndex(o=>o.indice === tela.linhaEncomenda) + 2)
+                }
+                onEscolhido: {
+                    tela.linhaEncomenda = indice === 0 ? null : indice === 1 ? -1 : opcoes[indice - 2].indice
+                    tela.pedidoPrimeiro = ""
+                    tela.pedidoAlternativo = null
+                    tela.recalcular()
+                }
+            }
+            Nota {
+                readonly property bool ehAviso: true
+                ProtecaoAviso {}
+                visible: text !== ""
+                text: tela.calculo?.avisoEntrega || ""
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+            }
+        }
         Pilulas {
             nome: "Vender ou Receber"
             visible: !tela.osCarregada && !tela.encomendaCarregada && !tela.orcamentoCarregado
@@ -981,280 +1206,297 @@ FocusScope {
                 if (id !== "receber")
                     return
                 if (tela.trabalhoDesativadoId !== "")
-                    tela.descartarRascunho(() => tela.janela.substituir("TelaReceber", {}))
-                else if (tela.carrinho.length > 0)
-                    tela.janela.confirmar("Ir para Receber?", "Os itens do carrinho serão tirados. Nada foi gravado ainda.",
-                                          "Ir para Receber", () => tela.descartarRascunho(() => tela.janela.substituir("TelaReceber", {})), "perigo")
+                    tela.descartarRascunho(() => ServicosDaTela.substituir("TelaReceber", buscas.passar()))
+                else if (tela.temRascunhoSignificativo())
+                    ServicosDaTela.confirmarComOutro("Ir para Receber?", "Anotar guarda a venda nos Rascunhos para terminar depois.",
+                        "Descartar", () => tela.descartarRascunho(() => ServicosDaTela.substituir("TelaReceber", buscas.passar())),
+                        "Anotar", () => {
+                            if (tela.guardarRascunhoAgora(false, true))
+                                ServicosDaTela.substituir("TelaReceber", buscas.passar())
+                        })
                 else {
                     if (tela.rascunhoId !== "")
                         tela.guardarRascunhoAgora()
-                    tela.janela.substituir("TelaReceber", {})
+                    ServicosDaTela.substituir("TelaReceber", buscas.passar())
                 }
             }
         }
 
         RowLayout {
-            spacing: 18
+            id: meioDaTela
+            spacing: Tema.medida.entreCartoes
             Layout.fillWidth: true
             Layout.fillHeight: true
 
             // ---------- Busca e carrinho ----------
             ColumnLayout {
                 visible: !Tema.estreito || !tela.verLateral
-                spacing: 10
+                spacing: Tema.baixo ? Tema.e1 : Tema.e3
                 Layout.fillWidth: true
+                Layout.preferredWidth: 0
                 Layout.fillHeight: true
 
                 Campo {
                     id: busca
                     icone: "busca"
                     camera: true
-                    altura: 56
-                    tamanhoFonte: 20
-                    dica: Tema.estreito ? "Código, nome ou carro" : "Passe o leitor ou digite qualquer código, nome, modelo ou carro (3* antes = 3 unidades)"
+                    tamanhoFonte: Tema.letra.lista.pixelSize
+                    dica: Tema.estreito ? "Código, nome ou carro" : "Buscar peça por código, nome ou carro"
                     Layout.fillWidth: true
-                    onEditado: espera.restart()
+                    onEditado: { tela.buscaRecolhida = false; buscas.textoReposto = false; espera.restart() }
                     onConfirmado: tela.confirmarBusca()
                 }
 
-                Item {
+                ResultadosBalcao {
+                    id: painelBusca
+                    visible: tela.buscando
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-
-                    // Carrinho
-                    ColumnLayout {
-                        anchors.fill: parent
-                        spacing: 6
-
-                        RowLayout {
-                            visible: tela.carrinho.length > 0 && !listaCarrinho.estreita
-                            spacing: 12
-                            Layout.fillWidth: true
-                            Layout.leftMargin: 16
-                            Layout.rightMargin: 12
-                            Item { Layout.preferredWidth: 26 }
-                            Rotulo { text: "Peça"; Layout.fillWidth: true }
-                            Rotulo { text: "Qtd."; Layout.preferredWidth: 96 }
-                            Rotulo { text: "Preço"; Layout.preferredWidth: 118 }
-                            Rotulo { text: "Desconto"; Layout.preferredWidth: 92 }
-                            Rotulo { text: "Total"; horizontalAlignment: Text.AlignRight; Layout.preferredWidth: 116 }
-                            Item { Layout.preferredWidth: 36 }
-                        }
-
-                        ListView {
-                            ArrastoLista {}
-                            id: listaCarrinho
-                            objectName: "listaDoCarrinho"
-                            // Ao lado do total, na janela média, sobra pouco: as colunas tomariam o lugar do nome.
-                            readonly property bool estreita: Tema.estreito || width < 740
-                            // 016 T011 (D20): a lista vai até a borda; a margem fica só depois do último item.
-                            footer: FolgaDoFim { objectName: "fimDeListaDoCarrinho" }
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            clip: true
-                            spacing: 6
-                            model: tela.calculo ? tela.calculo.itens : []
-                            boundsBehavior: Flickable.StopAtBounds
-                            ScrollBar.vertical: ScrollBar {}
-                            delegate: LinhaCarrinho {
-                                required property var modelData
-                                required property int index
-                                width: listaCarrinho.width
-                                estreita: listaCarrinho.estreita
-                                item: modelData
-                                entrada: tela.carrinho[index] || ({})
-                                indice: index
-                                atual: tela.itemAtual === index
-                                onMudou: (campo, valor) => tela.mudarItem(index, campo, valor)
-                                onRemover: tela.removerItem(index)
-                                onSelecionar: tela.itemAtual = index
-                                onAbrirPeca: if (modelData.produtoId) tela.janela.abrir("TelaPeca", { produtoId: modelData.produtoId })
-                                onEncomendar: tela.alternarEncomenda(index)
-                            }
-
-                            // Meio da tela limpo, sem mensagem nem ícone (0.9.15): com o
-                            // caixa fechado, o "Receber" leva a abri-lo (016 T086).
-                        }
+                    itens: tela.resultados
+                    haMais: tela.haMaisResultados
+                    termo: tela.resultadosDe
+                    onEscolher: i => tela.escolherResultado(i)
+                    onLimpar: tela.limparBusca()
+                }
+                SuperficieCartao {
+                    id: quadroCarrinho
+                    visible: !tela.buscando
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.preferredHeight: quadroCarrinho.Layout.maximumHeight
+                    Layout.maximumHeight: listaCarrinho.count ? cabecalhoCarrinho.height + margem + listaCarrinho.contentHeight
+                                                              : Tema.medida.janelinhaLista / 2
+                    readonly property real margem: cabecalhoCarrinho.visible ? 0 : Tema.raioCartao
+                    CabecalhoLista {
+                        id: cabecalhoCarrinho
+                        width: parent.width
+                        visible: listaCarrinho.count > 0 && !listaCarrinho.estreita
+                        height: visible ? implicitHeight : 0
+                        colunasDaLista: [
+                            {largura: Tema.medida.folgaLinha}, {titulo: "Peça"},
+                            {titulo: "Qtd.", largura: 2 * Tema.medida.campo, direita: true},
+                            {titulo: "Preço R$", largura: 2 * Tema.medida.linha, direita: true},
+                            {titulo: "Desconto", largura: 2 * Tema.medida.rotuloValor, direita: true},
+                            {titulo: "Total R$", largura: 2 * Tema.medida.linha, direita: true},
+                            {largura: Tema.medida.alvo}
+                        ]
                     }
-
-                    // Resultados da busca (por cima do carrinho)
-                    SuperficieCartao {
-                        visible: tela.resultados.length > 0 && busca.texto.trim() !== ""
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.top: parent.top
-                        height: Math.min(listaResultados.contentHeight + 12, parent.height)
-                        radius: Tema.raio
-                        z: 10
-
-                        ListView {
-                            ArrastoLista {}
-                            id: listaResultados
-                            objectName: "listaDeResultados"
-                            // 016 T011 (D20): a lista vai até a borda; a margem fica só depois do último item.
-                            footer: FolgaDoFim { objectName: "fimDeListaDeResultados" }
-                            anchors.fill: parent
-                            anchors.margins: 6
-                            clip: true
-                            spacing: 2
-                            model: tela.resultados
-                            currentIndex: -1
-                            highlightMoveDuration: 0
-                            boundsBehavior: Flickable.StopAtBounds
-                            ScrollBar.vertical: ScrollBar {}
-                            onCurrentIndexChanged: if (currentIndex >= 0) janela.rolarAteIndice(listaResultados, currentIndex, ListView.Contain)
-                            delegate: Rectangle {
-                                id: faixaDaLista
-                                required property var modelData
-                                required property int index
-                                readonly property bool atual: listaResultados.currentIndex === index
-                                readonly property bool estreita: Tema.estreito || width < 600
-                                width: listaResultados.width
-                                height: 54
-                                radius: Tema.raioCampo
-                                // Faixas alternadas (V-6): no roxo, clara e escura com o texto invertido.
-                                readonly property bool par: (index + 1) % 2 === 0
-                                color: atual ? Tema.atual : sobre.hovered ? (Tema.roxo ? Qt.darker(Tema.faixa(faixaDaLista.par), 1.05) : Tema.azul) : Tema.faixa(faixaDaLista.par)
-                                palette.window: Tema.superficie(color)
-                                RowLayout {
-                                    anchors.fill: parent
-                                    anchors.leftMargin: 12
-                                    anchors.rightMargin: 12
-                                    spacing: faixaDaLista.estreita ? 8 : 14
-                                    Text {
-                                        text: modelData.codigo
-                                        textFormat: Text.PlainText
-                                        color: atual ? Tema.tintaAtual : Tema.tintaSuaveDaFaixa(faixaDaLista.par)
-                                        font.family: Tema.texto
-                                        font.weight: Font.DemiBold
-                                        font.pixelSize: 14
-                                        visible: !faixaDaLista.estreita
-                                        Layout.preferredWidth: 64
-                                    }
-                                    ColumnLayout {
-                                        spacing: 0
-                                        Layout.fillWidth: true
-                                        Item {
-                                            Layout.fillWidth: true
-                                            implicitHeight: nomeVenda.implicitHeight
-                                            Text {
-                                                id: nomeVenda
-                                                width: Math.min(implicitWidth, parent.width - (achouVenda.visible ? achouVenda.implicitWidth + 8 : 0))
-                                                text: modelData.nome
-                                                textFormat: Text.PlainText
-                                                color: atual ? Tema.tintaAtual : Tema.tintaDaFaixa(faixaDaLista.par)
-                                                font.family: Tema.titulo
-                                                font.weight: Font.Bold
-                                                font.pixelSize: 19
-                                                elide: Text.ElideRight
-                                            }
-                                            Balao {
-                                                id: achouVenda
-                                                x: nomeVenda.width + 8
-                                                anchors.verticalCenter: nomeVenda.verticalCenter
-                                                texto: modelData.achou || ""
-                                                escuro: atual
-                                            }
-                                        }
-                                        Text {
-                                            // Na estreita, o "oferta" vem aqui: ao lado do preço, tomava o lugar do nome.
-                                            text: [faixaDaLista.estreita && modelData.oferta ? "oferta" : "", faixaDaLista.estreita ? modelData.codigo : "", faixaDaLista.estreita ? modelData.local : "", modelData.marca, modelData.codigoOriginal, modelData.aplicacoes].filter(x => !!x).join("  ·  ")
-                                            textFormat: Text.PlainText
-                                            color: atual ? Tema.claroSuave(0.75) : Tema.tintaSuaveDaFaixa(faixaDaLista.par)
-                                            font.family: Tema.serifa
-                                            font.italic: true
-                                            font.pixelSize: 13
-                                            elide: Text.ElideRight
-                                            Layout.fillWidth: true
-                                        }
-                                    }
-                                    Text {
-                                        text: modelData.local
-                                        textFormat: Text.PlainText
-                                        color: atual ? Tema.tintaAtual : Tema.tintaSuaveDaFaixa(faixaDaLista.par)
-                                        font.family: Tema.texto
-                                        font.pixelSize: 14
-                                        elide: Text.ElideRight
-                                        visible: !faixaDaLista.estreita
-                                        Layout.preferredWidth: 90
-                                    }
-                                    Rectangle {
-                                        radius: height / 2
-                                        color: modelData.estoqueBaixo && !atual ? Tema.rosa : "transparent"
-                                        implicitWidth: Math.max(faixaDaLista.estreita ? 0 : 80, txtEst.implicitWidth + 16)
-                                        implicitHeight: txtEst.implicitHeight + 6
-                                        Text {
-                                            id: txtEst
-                                            anchors.centerIn: parent
-                                            text: modelData.servico ? "serviço" : modelData.estoque + " " + modelData.unidade
-                                            textFormat: Text.PlainText
-                                            color: modelData.estoqueBaixo ? (atual ? Tema.vermelhoSobre : Tema.vermelho) : (atual ? Tema.tintaAtual : Tema.tinta)
-                                            font.family: Tema.texto
-                                            font.weight: Font.Bold
-                                            font.pixelSize: 15
-                                        }
-                                    }
-                                    Text {
-                                        text: (modelData.oferta && !faixaDaLista.estreita ? "oferta  " : "") + (modelData.preco ? "R$ " + modelData.preco : "—")
-                                        textFormat: Text.PlainText
-                                        color: atual ? Tema.tintaAtual : Tema.tintaDaFaixa(faixaDaLista.par)
-                                        font.family: Tema.texto
-                                        font.weight: Font.Bold
-                                        font.pixelSize: faixaDaLista.estreita ? 16 : 18
-                                        horizontalAlignment: Text.AlignRight
-                                        // O preço alto em oferta alarga a coluna; não passa por cima do estoque.
-                                        Layout.preferredWidth: faixaDaLista.estreita ? -1 : Math.max(110, implicitWidth)
-                                    }
-                                }
-                                HoverHandler { id: sobre; cursorShape: Qt.PointingHandCursor }
-                                PressaoLinha { id: pressaoLinha1 }
-                                TapHandler {
-                                    onTapped: p => {
-                                        if (!pressaoLinha1.clique(p)) return
-                                        tela.adicionar(modelData.id, tela.separarQuantidade(busca.texto).quantidade)
-                                        tela.limparBusca()
-                                    }
-                                }
+                    ListaBase {
+                        id: listaCarrinho
+                        objectName: "listaDoCarrinho"
+                        footer: FolgaDoFim { objectName: "fimDeListaDoCarrinho" }
+                        anchors.fill: parent
+                        anchors.topMargin: cabecalhoCarrinho.height + quadroCarrinho.margem
+                        // As duas vistas do carrinho precisam arredondar cada
+                        // linha no mesmo pixel, também nas escalas fracionárias.
+                        readonly property real inicioVisivel: mapToItem(null, 0, 0).y - contentY
+                        reuseItems: true
+                        readonly property bool estreita: Tema.estreito || width < Tema.medida.janelinhaMaxima - Tema.e6
+                        // Manter as linhas durante a edição de um desconto, inclusive o foco e o cursor.
+                        model: tela.calculo ? tela.calculo.itens.length : 0
+                        onCountChanged: irParaLinha(tela.itemAtual, true)
+                        readonly property int itemAtual: tela.itemAtual
+                        onItemAtualChanged: irParaLinha(itemAtual, true)
+                        // O vão pode encolher a lista de novo enquanto o primeiro aviso ainda está em movimento.
+                        // Depois de assentar, acertar só o campo em edição, sem tentar encaixar a linha inteira.
+                        onHeightChanged: if (tela.corte > 0 && activeFocus) Qt.callLater(mostrarCampo)
+                        function mostrarCampo() {
+                            const c = ServicosDaTela.activeFocusItem
+                            if (!activeFocus || !(c instanceof TextInput) || height < c.height)
+                                return
+                            const y = c.mapToItem(listaCarrinho, 0, 0).y
+                            if (y < 0)
+                                contentY = Math.max(originY, contentY + y - Tema.e2)
+                            else if (y + c.height > height)
+                                contentY = Math.min(originY + contentHeight - height, contentY + y + c.height - height + Tema.e2)
+                        }
+                        // O Qt retém a linha atual fora da vista. Soltar o editor ainda na peça de origem,
+                        // antes de reciclar o campo ou a lixeira para outra peça.
+                        onContentYChanged: {
+                            const l = currentItem
+                            if (l && l.activeFocus && !l.cursorNaLinha && (l.y + l.height <= contentY || l.y >= contentY + height)) {
+                                l.recolherCursor()
+                                currentIndex = -1
                             }
                         }
+                        delegate: LinhaCarrinho {
+                            id: linhaDaVenda
+                            required property int index
+                            width: listaCarrinho.width
+                            transform: Translate {
+                                y: {
+                                    if (!linhaDaVenda.layer.enabled)
+                                        return 0
+                                    const d = linhaDaVenda.Screen.devicePixelRatio
+                                    const topo = (listaCarrinho.inicioVisivel + linhaDaVenda.y) * d
+                                    return (Math.round(topo) - topo) / d
+                                }
+                            }
+                            estreita: listaCarrinho.estreita
+                            item: tela.calculo && tela.calculo.itens[index] ? tela.calculo.itens[index] : ({})
+                            entrada: tela.carrinho[index] || ({})
+                            indice: index
+                            atual: tela.itemAtual === index
+                            onMudou: (campo, valor) => tela.mudarItem(index, campo, valor)
+                            onRemover: tela.removerItem(index)
+                            onAbrirPeca: if (item.produtoId) ServicosDaTela.abrir("TelaPeca", { produtoId: item.produtoId })
+                            onEncomendar: tela.alternarEncomenda(index)
+                        }
+
+                    }
+                    EstadoVazio {
+                        anchors.fill: parent
+                        visible: !tela.carrinho.length
+                        icone: height > 4 * Tema.medida.linha ? "carrinho" : ""
+                        titulo: "Carrinho vazio"
+                        texto: height > 3 * Tema.medida.linha ? "Digite o nome da peça ou passe o leitor de código de barras." : ""
+                        acao: height > 2 * Tema.medida.linha ? "Buscar peça" : ""
+                        comoLink: true
+                        onAcionado: tela.focarBusca()
                     }
                 }
+                RowLayout {
+                    id: atalhos
+                    visible: !tela.buscando && !Tema.celular
+                    Layout.fillWidth: true
+                    // O vão de aviso pode cortar a fileira dos atalhos. Reservar o espaço dele acima dos links.
+                    readonly property real fim: tela.height - (colunaDaTela.y + meioDaTela.y) - height - Tema.e2
+                    readonly property real corte: tela.corte - colunaDaTela.y - meioDaTela.y
+                    Layout.bottomMargin: Tema.e2 + (corte > 0 && corte <= fim + height && corte >= fim ? fim + height - corte + Tema.e2 : 0)
+                    spacing: Tema.e2
+                    Botao {
+                        visible: !Tema.fino
+                        text: "F11 · Buscar peça"
+                        tipo: "discreto"
+                        pequeno: true
+                        onClicked: ServicosDaTela.abrirBuscaLivreF11()
+                    }
+                    Text {
+                        visible: atalhos.width >= Tema.medida.janelinha
+                        text: "3* antes do código = 3 unidades"
+                        font: Tema.letra.apoio
+                        color: Tema.tintaSuave
+                    }
+                    Item { Layout.fillWidth: true }
+                    LinkAcao {
+                        id: botaoOrcamento
+                        objectName: "salvarOrcamento"
+                        text: "Salvar como orçamento"
+                        leftPadding: Tema.medida.subaba
+                        Text { text: "F6"; font: Tema.letra.rotulo; color: botaoOrcamento.cor; anchors.verticalCenter: parent.verticalCenter }
+                        descricao: "F6 · Salvar como orçamento"
+                        enabled: tela.carrinho.length > 0
+                        onClicked: caixaOrcamento.abrirCom()
+                    }
+                }
+                Item { Layout.fillHeight: true; Layout.preferredHeight: 0; visible: !tela.buscando }
             }
 
             // ---------- Cliente e total ----------
             // No celular, fica numa "página" à parte (botão no rodapé).
-            // 016 T011 (D20, caso F): o total é o pé e encosta na borda; a folga do fim fica por dentro dele. A coluna
-            // rola quando não cabe na janela: em 1024 × 600 com peças no carrinho os botões ficavam fora da tela.
+            // 016 T011 (D20, caso F): o total é o pé e encosta na borda; a folga do fim fica por dentro dele. Quando a coluna não
+            // cabe (janela baixa, avisos abertos), o total e os botões ficam presos embaixo, inteiros, e o que rola é o resto.
+            Item {
+                id: ladoDoTotal
+                // A sombra dos cartões passa da coluna: quem corta é a moldura da rolagem, mais larga que ela.
+                readonly property real beirada: Tema.estreito ? 0 : Tema.sombraCartao.desfoque
+                // O corte do vão, contado daqui, e a distância que os botões guardam dele.
+                readonly property real corte: tela.corte > 0 ? tela.corte - colunaDaTela.y - meioDaTela.y - y : 0
+                readonly property real folga: Tema.e2
+                // O total (numa linha só ou embaixo do rótulo) e a altura do pé inteiro.
+                readonly property real emLinha: Math.ceil(letraDoTotal.height)
+                readonly property real emPilha: rotuloDoTotal.implicitHeight + faixaDoTotal.espacamento + emLinha
+                readonly property real alto: emPilha + botaoReceber.height + faixaDoTotal.espacamento
+                                             + (Tema.celular ? Tema.toqueMinimo + faixaDoTotal.espacamento : 0)
+                // Onde fica cada parte do pé, e até onde vai o que rola. `emLinha`: "Total a pagar" ao lado do valor.
+                readonly property var pe: {
+                    const e = faixaDoTotal.espacamento, dentro = faixaDoTotal.preenchimento
+                    const receber = alto - emPilha - e
+                    // No próprio cartão: onde o pé começa e o que sobra embaixo dele, com a janela inteira.
+                    const fundo = Math.max(Tema.margem, dentro + e) + Tema.alturaSombraCartao
+                    const comeco = beirada + colunaDoTotal.implicitHeight - fundo - alto
+                    const sobra = height + (corte > 0 ? Tema.altura - tela.height : 0) - comeco - alto
+                    // Se o corte atravessa os campos acima do total, deixe a pessoa rolar até o desconto inteiro.
+                    if (sobra >= fundo && (corte <= 0 || corte >= comeco - folga)) {
+                        // Cabe: só o que o corte partiria desce para baixo dele, com o que vem depois.
+                        const l = []
+                        let y = comeco
+                        for (const a of [emPilha, receber]) {
+                            if (corte > 0 && y < corte + folga && y + a > corte - folga)
+                                y = corte + folga
+                            l.push(y)
+                            y += a + e
+                        }
+                        if (corte === 0 || y - e + folga + Tema.alturaSombraCartao <= height)
+                            return { preso: false, emLinha: false, total: l[0], receber: l[1], topo: height, rola: height }
+                    }
+                    // Preso embaixo. Encurtar o total antes de tirar o cliente da vista.
+                    for (const total of [emPilha, emLinha]) {
+                        const l = empilhar([total, receber], sobra >= fundo ? sobra : Tema.margem)
+                        const topo = l[0] - dentro, rola = corte > 0 && l[0] > corte ? corte : topo - colunaDoTotal.spacing
+                        if (total === emLinha || rola - beirada >= 2 * Tema.medida.linha)
+                            return { preso: true, emLinha: total === emLinha, total: l[0], receber: l[1], topo: topo, rola: rola }
+                    }
+                }
+                // De baixo para cima, sem partir nada: o que não cabe embaixo do corte acaba logo acima dele. `margem`: a folga
+                // do pé da tela, que diminui se for para mais um botão caber embaixo.
+                function empilhar(partes, margem) {
+                    const e = faixaDoTotal.espacamento, lugares = []
+                    let y = height - margem
+                    if (corte > 0) {
+                        let soma = folga
+                        for (let i = partes.length - 1; i > 0 && corte + soma + partes[i] + folga + Tema.alturaSombraCartao <= height; --i)
+                            soma += partes[i] + e
+                        y = Math.max(y, corte + soma - e)
+                    }
+                    for (let i = partes.length - 1; i >= 0; --i) {
+                        if (corte > 0 && y > corte - folga && y - partes[i] < corte + (i > 0 ? folga : faixaDoTotal.preenchimento))
+                            y = corte - folga
+                        lugares[i] = y - partes[i]
+                        y = lugares[i] - e
+                    }
+                    return lugares
+                }
+                visible: !tela.buscando && (!Tema.estreito || tela.verLateral)
+                Layout.leftMargin: -beirada
+                Layout.rightMargin: -beirada
+                Layout.topMargin: -beirada
+                Layout.preferredWidth: Tema.estreito ? -1 : tela.larguraTotal + 2 * beirada
+                Layout.maximumWidth: Tema.estreito ? Number.POSITIVE_INFINITY : tela.larguraTotal + 2 * beirada
+                Layout.fillWidth: Tema.estreito
+                Layout.fillHeight: true
+            Item {
+                width: parent.width
+                height: ladoDoTotal.pe.rola
+                clip: ladoDoTotal.pe.preso
             Flickable {
                 ArrastoLista {}
                 id: rolagemDoTotal
                 objectName: "rolagemDoTotal"
-                visible: !Tema.estreito || tela.verLateral
-                Layout.preferredWidth: Tema.estreito ? -1 : 340
-                Layout.maximumWidth: Tema.estreito ? Number.POSITIVE_INFINITY : 340
-                Layout.fillWidth: Tema.estreito
-                Layout.fillHeight: true
+                anchors { fill: parent; leftMargin: ladoDoTotal.beirada; rightMargin: ladoDoTotal.beirada; topMargin: ladoDoTotal.beirada }
                 contentWidth: width
-                contentHeight: colunaDoTotal.height
-                clip: contentHeight > height
+                contentHeight: !ladoDoTotal.pe.preso ? height
+                               : colunaDoTotal.implicitHeight - ladoDoTotal.alto
                 interactive: contentHeight > height
                 boundsBehavior: Flickable.StopAtBounds
+                SeguirFoco { rolagem: rolagemDoTotal }
             ColumnLayout {
                 id: colunaDoTotal
                 width: rolagemDoTotal.width
-                height: Math.max(implicitHeight, rolagemDoTotal.height)
-                spacing: tela.baixa ? 6 : tela.compacta ? 8 : 12
+                spacing: tela.baixa ? Tema.e2 : Tema.medida.entreCartoes
 
                 Faixa {
-                    titulo: "Cliente"
-                    subtitulo: tela.clienteId ? "cadastrado" : "opcional"
-                    preenchimento: tela.baixa ? 12 : tela.compacta ? 16 : (Tema.estreito ? 16 : 22)
-                    espacamento: tela.baixa ? 6 : tela.compacta ? 8 : 14
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Text { text: "Cliente"; font: Tema.letra.tituloCartao; color: Tema.tinta; Layout.fillWidth: true }
+                        Chip { texto: tela.clienteId ? "Cadastrado" : "Opcional"; funcao: tela.clienteId ? "certo" : "neutro" }
+                    }
+                    preenchimento: tela.baixa ? Tema.e3 : tela.compacta || Tema.estreito ? Tema.e5 : Tema.e6
+                    espacamento: tela.baixa ? Tema.e1 : Tema.e3
                     Layout.fillWidth: true
                     Campo {
                         id: campoCliente
                         dica: "Nome, CPF, telefone ou placa"
-                        icone: "pessoa"
                         Layout.fillWidth: true
                         onEditado: {
                             tela.atualizarClienteDigitado()
@@ -1262,17 +1504,29 @@ FocusScope {
                             timerRascunhoVenda.restart()
                         }
                     }
+                    LinkAcao {
+                        id: cadastrarCliente
+                        visible: tela.clienteNaoEncontrado !== "" && tela.clienteNaoEncontrado === campoCliente.texto.trim()
+                        descricao: "Cadastrar “" + tela.clienteNaoEncontrado + "”"
+                        text: tamanhoDoNome.advanceWidth + Tema.medida.alvo <= campoCliente.width ? descricao : "Cadastrar cliente"
+                        TextMetrics { id: tamanhoDoNome; font: cadastrarCliente.font; text: cadastrarCliente.descricao }
+                        Layout.maximumWidth: campoCliente.width
+                        onClicked: {
+                            if (tela.guardarRascunhoAgora())
+                                ServicosDaTela.abrir("TelaPessoa", {papel: "cliente"})
+                        }
+                    }
                     Repeater {
                         model: tela.clientesAchados
                         delegate: Rectangle {
                             required property var modelData
                             Layout.fillWidth: true
-                            implicitHeight: 40
-                            radius: Tema.raioCampo
-                            color: sobreCliente.hovered ? Tema.azul : Tema.vela(0.4)
+                            implicitHeight: Math.max(Tema.medida.linha, dadosCliente.implicitHeight + 2 * Tema.e1)
+                            color: sobreCliente.hovered ? Tema.selecao : Tema.zebra
                             ColumnLayout {
-                                anchors.fill: parent
-                                anchors.leftMargin: 10
+                                id: dadosCliente
+                                anchors.centerIn: parent
+                                width: Math.max(0, parent.width - 2 * Tema.e2)
                                 spacing: 0
                                 Text {
                                     text: modelData.nome
@@ -1280,8 +1534,8 @@ FocusScope {
                                     color: Tema.tinta
                                     font.family: Tema.texto
                                     font.weight: Font.DemiBold
-                                    font.pixelSize: 14
-                                    elide: Text.ElideRight
+                                    font.pixelSize: Tema.letra.apoio.pixelSize
+                                    wrapMode: Text.Wrap
                                     Layout.fillWidth: true
                                 }
                                 Text {
@@ -1289,8 +1543,8 @@ FocusScope {
                                     textFormat: Text.PlainText
                                     color: Tema.tintaSuave
                                     font.family: Tema.texto
-                                    font.pixelSize: 12
-                                    elide: Text.ElideRight
+                                    font.pixelSize: Tema.letra.apoio.pixelSize
+                                    wrapMode: Text.Wrap
                                     Layout.fillWidth: true
                                 }
                             }
@@ -1307,16 +1561,17 @@ FocusScope {
                         color: Tema.vermelho
                         font.family: Tema.texto
                         font.weight: Font.DemiBold
-                        font.pixelSize: 13
+                        font.pixelSize: Tema.letra.apoio.pixelSize
                         wrapMode: Text.WordWrap
                         Layout.fillWidth: true
                     }
                 }
 
                 Item {
+                    id: peDaVenda
                     objectName: "peDaVenda"
+                    palette.window: Tema.fundo
                     Layout.fillWidth: true
-                    Layout.fillHeight: true
                     implicitHeight: faixaDoTotal.implicitHeight + Tema.alturaSombraCartao
                     implicitWidth: faixaDoTotal.implicitWidth
                     Faixa {
@@ -1324,16 +1579,24 @@ FocusScope {
                         anchors.fill: parent
                         anchors.bottomMargin: Tema.alturaSombraCartao
                         id: faixaDoTotal
-                        titulo: "Total"
-                        corTitulo: Tema.verdeEscuro
-                        preenchimento: tela.baixa ? 12 : tela.compacta ? 16 : (Tema.estreito ? 16 : 22)
-                        espacamento: tela.baixa ? 6 : tela.compacta ? 8 : 14
+                        emDestaque: true
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text { text: "Total"; font: Tema.letra.tituloCartao; color: Tema.tinta; Layout.fillWidth: true }
+                            Text {
+                                text: tela.calculo ? tela.textoQuantidade() : ""
+                                textFormat: Text.PlainText
+                                font: Tema.letra.apoio
+                                color: Tema.tintaSuave
+                            }
+                        }
+                        preenchimento: tela.baixa ? Tema.e3 : tela.compacta || Tema.estreito ? Tema.e5 : Tema.e6
+                        espacamento: tela.baixa ? Tema.e1 : tela.compacta ? Tema.e3 : Tema.e4
                         Repeater {
                             model: tela.calculo ? [
-                                [tela.textoQuantidade(), ""],
                                 ["Subtotal", "R$ " + tela.calculo.subtotal],
                                 ["Desconto nos itens", tela.calculo.descontoItens !== "0,00" ? "− R$ " + tela.calculo.descontoItens : ""]
-                            ].filter((l, i) => l[0] && (l[1] !== "" || i === 0)) : []
+                            ].filter((l, i) => l[0] && (l[1] !== "" || i === 0)) : [["Subtotal", "R$ 0,00"]]
                             delegate: RowLayout {
                                 required property var modelData
                                 Layout.fillWidth: true
@@ -1342,7 +1605,7 @@ FocusScope {
                                     textFormat: Text.PlainText
                                     color: Tema.tintaSuave
                                     font.family: Tema.texto
-                                    font.pixelSize: 15
+                                    font.pixelSize: Tema.letra.corpo.pixelSize
                                     Layout.fillWidth: true
                                 }
                                 Text {
@@ -1350,7 +1613,7 @@ FocusScope {
                                     textFormat: Text.PlainText
                                     color: Tema.tinta
                                     font.family: Tema.texto
-                                    font.pixelSize: 15
+                                    font.pixelSize: Tema.letra.corpo.pixelSize
                                 }
                             }
                         }
@@ -1360,43 +1623,32 @@ FocusScope {
                             dica: "R$ ou %"
                             numerico: true
                             maximo: 10
-                            erro: tela.calculo ? tela.calculo.erroDesconto : ""
                             Layout.fillWidth: true
-                            onEditado: if (tela.carrinho.length > 0) timerRascunhoVenda.restart()
-                            onConfirmado: tela.recalcular()
-                            onSaiu: tela.recalcular()
+                            onEditado: {
+                                tela.descontoCombinado = ""
+                                tela.recalcular()
+                            }
+                        }
+                        Nota {
+                            objectName: "reaisDoTotal"
+                            visible: descontoTotal.texto.trim().endsWith("%") && !!tela.calculo && !tela.calculo.erroDesconto
+                            text: visible ? Tema.sigiloTexto("Desconto de R$ " + tela.calculo.desconto) : ""
+                            Layout.fillWidth: true
+                        }
+                        Nota {
+                            readonly property bool ehAviso: true
+                            ProtecaoAviso {}
+                            objectName: "gerenteNoDesconto"
+                            visible: !!tela.calculo && !!tela.calculo.exigeGerente
+                            text: "O desconto passou do limite. Peça a senha de um gerente."
+                            Layout.fillWidth: true
                         }
                         Item { Layout.fillHeight: true }
-                        Rotulo { text: "Total a pagar"; color: Tema.verdeEscuro }
-                        Text {
-                            text: "R$ " + (tela.calculo ? tela.calculo.total : "0,00")
-                            textFormat: Text.PlainText
-                            color: Tema.tinta
-                            font.family: Tema.texto
-                            font.weight: Font.Bold
-                            font.pixelSize: tela.baixa ? 30 : tela.compacta ? 36 : 46
-                            fontSizeMode: Text.HorizontalFit
-                            minimumPixelSize: 24
+                        // O lugar do total e dos botões (`pe`), que ficam fora da rolagem.
+                        Item {
+                            id: lugarDoPe
                             Layout.fillWidth: true
-                        }
-                        Botao {
-                            text: "Receber"
-                            icone: "check"
-                            atalho: "F2"
-                            altura: tela.baixa ? 42 : tela.compacta ? 46 : 52
-                            font.pixelSize: 18
-                            // 016 T086: com o caixa fechado também (leva a abri-lo).
-                            enabled: tela.carrinho.length > 0
-                            Layout.fillWidth: true
-                            onClicked: tela.abrirReceber()
-                        }
-                        Botao {
-                            text: "Salvar como orçamento"
-                            tipo: "secundario"
-                            atalho: "F6"
-                            enabled: tela.carrinho.length > 0
-                            Layout.fillWidth: true
-                            onClicked: caixaOrcamento.abrirCom()
+                            Layout.preferredHeight: ladoDoTotal.alto
                         }
                         // A folga do fim por dentro do pé: o último botão termina Tema.margem antes da borda.
                         Item {
@@ -1406,13 +1658,87 @@ FocusScope {
                 }
             }
             }
+            }
+            Item {
+                id: peDoTotal
+                x: ladoDoTotal.beirada + faixaDoTotal.preenchimento
+                width: parent.width - 2 * x
+                height: parent.height
+                palette.window: faixaDoTotal.color
+                Item {
+                    objectName: "peDaVendaPreso"
+                    visible: ladoDoTotal.pe.preso
+                    // A sombra cai no papel de parede. A paleta do texto acima é a de dentro do cartão.
+                    palette.window: Tema.fundo
+                    x: -faixaDoTotal.preenchimento
+                    y: ladoDoTotal.pe.topo
+                    width: rolagemDoTotal.width
+                    height: parent.height - y
+                    SuperficieCartao {
+                        objectName: "peDaVendaPresoCartao"
+                        emDestaque: true
+                        anchors.fill: parent
+                        anchors.bottomMargin: Tema.alturaSombraCartao
+                    }
+                }
+                FontMetrics { id: letraDoTotal; font: valorDoTotal.font }
+                GridLayout {
+                    y: ladoDoTotal.pe.total
+                    width: parent.width
+                    columns: ladoDoTotal.pe.emLinha ? 2 : 1
+                    rowSpacing: faixaDoTotal.espacamento
+                    columnSpacing: Tema.e3
+                    Rotulo { id: rotuloDoTotal; text: "Total a pagar"; color: Tema.tintaSuave }
+                    Text {
+                        id: valorDoTotal
+                        text: "R$ " + (tela.calculo ? tela.calculo.total : "0,00")
+                        textFormat: Text.PlainText
+                        color: Tema.acao
+                        font.family: Tema.texto
+                        font.weight: Font.Bold
+                        font.pixelSize: tela.baixa ? Tema.letra.numero.pixelSize : tela.compacta ? Tema.letra.tituloJanelinha.pixelSize : Tema.letra.titulo.pixelSize
+                        fontSizeMode: Text.HorizontalFit
+                        minimumPixelSize: Tema.raioCartao
+                        horizontalAlignment: ladoDoTotal.pe.emLinha ? Text.AlignRight : Text.AlignLeft
+                        Layout.fillWidth: true
+                    }
+                }
+                Botao {
+                    id: botaoReceber
+                    objectName: "receberNoTotal"
+                    y: ladoDoTotal.pe.receber
+                    width: parent.width
+                    text: tela.abrirCaixa ? "Abrir caixa" : "Receber"
+                    icone: tela.abrirCaixa ? "caixa" : "nota"
+                    atalho: "F2"
+                    motivoDesabilitado: "Passe ou busque pelo menos uma peça."
+                    font.pixelSize: Tema.letra.lista.pixelSize
+                    // 016 T086: com o caixa fechado também (leva a abri-lo).
+                    enabled: tela.abrirCaixa || tela.carrinho.length > 0
+                    onClicked: tela.abrirReceber()
+                }
+                Botao {
+                    visible: Tema.celular
+                    y: botaoReceber.y + botaoReceber.height + faixaDoTotal.espacamento
+                    width: parent.width
+                    text: "Salvar como orçamento"
+                    tipo: "secundario"
+                    enabled: tela.carrinho.length > 0
+                    onClicked: caixaOrcamento.abrirCom()
+                }
+            }
+            }
         }
         // Celular: total sempre à vista, com o botão de receber.
         Item {
             objectName: "peDaVendaEstreita"
-            visible: Tema.estreito && !tela.verLateral
+            visible: Tema.estreito && !tela.verLateral && !tela.buscando
             Layout.fillWidth: true
-            implicitHeight: rodapeLinha.implicitHeight + 20 + Tema.margem
+            // O corte do vão não parte o total nem o Receber: o pé sobe para cima dele.
+            readonly property real embaixo: tela.corte > 0 ? tela.height - tela.corte : 0
+            readonly property real fim: height - rodapeLinha.y - rodapeLinha.height
+            Layout.bottomMargin: embaixo > fim && embaixo < height - rodapeLinha.y ? embaixo - fim : 0
+            implicitHeight: rodapeLinha.implicitHeight + Tema.e5 + Tema.margem
             SuperficieCartao {
                 objectName: "peDaVendaEstreitaCartao"
                 anchors.fill: parent
@@ -1420,11 +1746,11 @@ FocusScope {
                 radius: Tema.raio
                 RowLayout {
                     id: rodapeLinha
-                    x: 12
-                    width: parent.width - 24
+                    x: Tema.e3
+                    width: parent.width - 2 * x
                     anchors.verticalCenter: parent.verticalCenter
                     anchors.verticalCenterOffset: (Tema.alturaSombraCartao - Tema.margem) / 2
-                    spacing: 10
+                    spacing: Tema.e2
                     ColumnLayout {
                         spacing: 0
                         Layout.fillWidth: true
@@ -1439,9 +1765,9 @@ FocusScope {
                             color: Tema.tinta
                             font.family: Tema.texto
                             font.weight: Font.Bold
-                            font.pixelSize: 26
+                            font.pixelSize: Tema.letra.numero.pixelSize
                             fontSizeMode: Text.HorizontalFit
-                            minimumPixelSize: 16
+                            minimumPixelSize: Tema.letra.corpo.pixelSize
                             Layout.fillWidth: true
                         }
                         Text {
@@ -1450,16 +1776,16 @@ FocusScope {
                             color: Tema.verdeEscuro
                             font.family: Tema.texto
                             font.weight: Font.DemiBold
-                            font.pixelSize: 14
+                            font.pixelSize: Tema.letra.apoio.pixelSize
                             elide: Text.ElideRight
                             Layout.fillWidth: true
                         }
                     }
                     Botao {
-                        text: "Receber"
-                        icone: "check"
-                        altura: 48
-                        enabled: tela.carrinho.length > 0
+                        text: tela.abrirCaixa ? "Abrir caixa" : "Receber"
+                        icone: tela.abrirCaixa ? "caixa" : "nota"
+                        altura: Tema.medida.seta
+                        enabled: tela.abrirCaixa || tela.carrinho.length > 0
                         onClicked: tela.abrirReceber()
                     }
                 }
@@ -1472,7 +1798,6 @@ FocusScope {
         id: receber
         // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
         titulo: "Receber R$ " + receber.total
-        tamanhoTitulo: 34
         property string total: "0,00"
         property string erro: ""
         // O aviso do vale-troca sumido (restaurarPagamento) sai sozinho quando o pagamento fecha (nada falta).
@@ -1484,7 +1809,15 @@ FocusScope {
             : "O total da venda mudou de R$ " + totalConferido + " para R$ " + total
               + " depois que este pagamento foi preenchido. Confira o valor de cada forma."
         property var calc: null
-        width: Math.min(660, Tema.largura - 24)
+        width: Math.min(Tema.medida.janelinhaMaxima, Tema.largura - 2 * Tema.e3)
+        property string formaAtiva: "dinheiro"
+
+        function moverForma(origem, passo) {
+            const botoes = Array.from(faixaFormas.children).filter(b => b.visible && b.enabled && b.clicked)
+            const n = botoes.indexOf(origem) + passo
+            if (n >= 0 && n < botoes.length)
+                botoes[n].forceActiveFocus(Qt.TabFocusReason)
+        }
 
         RascunhoDaTela.ComparacaoDaFicha { id: inicioPagamento }
         // A comparação usa as mesmas chaves do núcleo: "valor" é dinheiro, "parcelas" e "quantidade" são números.
@@ -1524,11 +1857,10 @@ FocusScope {
                 escolhaVale.indice = iv
             campoVale.texto = iv >= 0 ? valorVale : ""
             if (iv < 0 && valorVale !== "") {
-                // O aviso fica também dentro do Receber, junto do pagamento a refazer.
+                // O aviso fica dentro do Receber, junto do pagamento a refazer: ele já está aberto (abrirCom).
                 const msgVale = "O vale-troca guardado não está mais disponível. Escolha outra forma para o valor de R$ " + valorVale + "."
                 receber.erro = msgVale
                 receber.erroVale = msgVale
-                ServicosDaTela.avisar(msgVale, "info")
             }
             campoParcelas.texto = String(est.parcelas ?? "1")
             campoVencimento.texto = est.primeiroVencimento ?? ""
@@ -1563,39 +1895,63 @@ FocusScope {
         }
 
         function abrirCom(total, estado) {
+            if (!tela.conferirFormas()) return false
+            const veio = estado || (tela.trabalhoDesativadoId !== "" ? tela.pagamentoDoRascunho : null)
+            const rv = Api.chamar("vales_abertos", { id: tela.clienteId })
+            if (!rv.ok && (tela.valeTroca || veio?.vale?.valor)) {
+                ServicosDaTela.avisar(rv.erro, "erro")
+                return false
+            }
             receber.total = total
             receber.totalConferido = total
             receber.erro = ""
             receber.erroVale = ""
+            formaAtiva = "dinheiro"
             for (let i = 0; i < repFormas.count; i++)
                 repFormas.itemAt(i).campo.texto = ""
             campoParcelas.texto = "1"
             campoVencimento.texto = ""
             painelCheque.limpar()
-            const rv = Api.chamar("vales_abertos", { id: tela.clienteId })
             tela.vales = rv.ok ? rv.dados : []
             campoVale.texto = ""
             let iv = tela.valeTroca ? tela.vales.findIndex(v => v.id === tela.valeTroca.id) : -1
-            if (iv < 0 && tela.clienteId)
+            if (iv < 0 && tela.valeTroca && !estado)
+                ServicosDaTela.avisar("Não encontrei o vale desta troca. Confira o pagamento.", "erro")
+            if (!tela.valeTroca && tela.clienteId)
                 iv = tela.vales.findIndex(v => v.clienteId === tela.clienteId)
             escolhaVale.indice = Math.max(0, iv)
             receber.open()
             const dinheiro = repFormas.itemAt(0)
             if (iv >= 0 && tela.valeTroca) {
                 // Veio da troca: o vale já entra; o resto fica no dinheiro.
-                const usar = Math.min(tela.centavos(tela.vales[iv].saldo), tela.centavos(total))
-                campoVale.texto = tela.reais(usar)
-                const resto = tela.centavos(total) - usar
-                dinheiro.campo.texto = resto > 0 ? tela.reais(resto) : ""
+                const sugestao = tela.sugestaoVale(tela.vales[iv].saldo, total)
+                campoVale.texto = sugestao.vale
+                dinheiro.campo.texto = sugestao.dinheiro
             } else {
                 dinheiro.campo.texto = total
             }
             inicioPagamento.fixar(dadosPagamento())
-            const veio = estado || (tela.trabalhoDesativadoId !== "" ? tela.pagamentoDoRascunho : null)
             if (veio)
                 restaurarPagamento(veio)
             atualizar()
-            dinheiro.campo.focar()
+            // Um rascunho dividido reabre todos os valores, inclusive o que foi deixado pela metade.
+            if (!dinheiro.campo.texto && campoVale.texto) {
+                formaAtiva = "vale"
+                campoVale.focar()
+            } else {
+                // Se só havia Pix, por exemplo, retomar no Pix. Dinheiro continua a um toque.
+                let primeira = dinheiro
+                for (let i = 0; i < repFormas.count; ++i) {
+                    const linha = repFormas.itemAt(i)
+                    if (linha.campo.texto && !linha.campo.somenteLeitura) {
+                        primeira = linha
+                        break
+                    }
+                }
+                formaAtiva = primeira.forma
+                primeira.campo.focar()
+            }
+            return true
         }
 
         function pagamentos() {
@@ -1611,15 +1967,23 @@ FocusScope {
         }
 
         function atualizar() {
+            campoParcelas.erro = ""
             const r = Api.chamar("venda_calcular", tela.entrada(pagamentos()))
-            if (r.ok)
-                calc = r.dados
-            if (erroVale !== "" && r.ok && calc && calc.falta === "0,00") {
+            if (!r.ok) {
+                calc = null
+                erro = r.erro
+                timerRascunhoVenda.restart()
+                return
+            }
+            if (!calc && !erroVale)
+                erro = ""
+            calc = r.dados
+            if (erroVale !== "" && calc.falta === "0,00") {
                 if (erro === erroVale)
                     erro = ""
                 erroVale = ""
             }
-            if (r.ok && calc.falta === "0,00" && calc.troco === "0,00")
+            if (calc.falta === "0,00" && calc.troco === "0,00")
                 totalConferido = total
             if (tela.carrinho.length > 0)
                 timerRascunhoVenda.restart()
@@ -1629,7 +1993,16 @@ FocusScope {
         // resposta vale só para esta tentativa: se a venda não for concluída (o carrinho não pôde ser guardado, o Pix a
         // mais recusado), o aviso continua na janelinha e no rascunho, e a próxima tentativa pergunta de novo.
         function concluir() {
-            if (avisoTotal === "" || !calc || calc.troco === "0,00") {
+            if (!calc) {
+                atualizar()
+                return
+            }
+            if (calc.crediario && calc.crediario.valor !== "0,00" && (!/^\d+$/.test(campoParcelas.texto) || Number(campoParcelas.texto) < 1)) {
+                campoParcelas.erro = "Informe o número de parcelas."
+                campoParcelas.focarSempre()
+                return
+            }
+            if (avisoTotal === "" || calc.troco === "0,00") {
                 tela.concluir(pagamentos())
                 return
             }
@@ -1637,14 +2010,20 @@ FocusScope {
                                               () => tela.concluir(pagamentos()), "perigo", "Conferir o pagamento")
         }
 
-        // Clicar no nome da forma põe nela o que falta. Se nada falta (o
-        // valor veio todo em dinheiro), leva o total para esta forma.
+        // Calcule sem mexer nos campos. Se a consulta falhar, o pagamento digitado fica inteiro.
+        function faltaCom(lista) {
+            const r = Api.chamar("venda_calcular", tela.entrada(lista))
+            if (r.ok) return r.dados.falta
+            calc = null
+            erro = r.erro
+            return null
+        }
         function completarVale() {
-            campoVale.texto = ""
-            atualizar()
-            const saldo = tela.centavos(tela.vales[escolhaVale.indice].saldo)
-            const falta = calc ? tela.centavos(calc.falta) : 0
-            campoVale.texto = tela.reais(Math.min(saldo, falta))
+            const falta = faltaCom(pagamentos().filter(p => p.forma !== "vale"))
+            if (falta === null) return
+            const saldo = tela.vales[escolhaVale.indice].saldo
+            formaAtiva = "vale"
+            campoVale.texto = tela.sugestaoVale(saldo, falta).vale
             atualizar()
             campoVale.focar()
         }
@@ -1671,21 +2050,25 @@ FocusScope {
             }
             botaoConcluir.forceActiveFocus()
         }
-        function completar(linha) {
-            linha.campo.texto = ""
-            atualizar()
-            if (calc && calc.falta === "0,00") {
+        function completar(linha, naEntrega) {
+            let falta = faltaCom(pagamentos().filter(p => p.forma !== linha.forma))
+            if (falta === null) return
+            if (naEntrega) {
+                campoParcelas.texto = "1"
+            } else if (falta === "0,00") {
+                falta = faltaCom(pagamentos().filter(p => p.forma === "vale"))
+                if (falta === null) return
                 for (let i = 0; i < repFormas.count; i++)
                     repFormas.itemAt(i).campo.texto = ""
-                atualizar()
             }
-            linha.campo.texto = calc ? calc.falta : ""
+            formaAtiva = linha.forma
+            linha.campo.texto = falta
             atualizar()
-            linha.campo.focar()
+            if (!naEntrega) linha.campo.focar()
         }
 
         contentItem: ColumnLayout {
-            spacing: 12
+            spacing: tela.baixa || Tema.estreito ? Tema.e1 : Tema.e3
             // H06 (7.2): o miolo rola quando a janelinha não cabe na janela
             // (crediário em 1366 × 768, celular); o que falta, o erro e o
             // "Concluir venda" ficam sempre à vista, embaixo.
@@ -1703,102 +2086,125 @@ FocusScope {
                 implicitHeight: mioloReceber.implicitHeight
                 boundsBehavior: Flickable.StopAtBounds
                 ScrollBar.vertical: ScrollBar {}
+                SeguirFoco { rolagem: rolagemReceber }
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                Layout.minimumHeight: Math.min(mioloReceber.implicitHeight, 120)
+                // Só uma linha de cada vez na janela baixa com avisos: maior, o "Concluir venda" sai do cartão.
+                Layout.minimumHeight: Math.min(mioloReceber.implicitHeight, Tema.medida.linhaDupla)
 
                 ColumnLayout {
                     id: mioloReceber
                     x: rolagemReceber.folga
                     width: rolagemReceber.width - 2 * rolagemReceber.folga
-                    spacing: 12
-                Nota {
-                    text: "Clique no nome da forma para pôr nela o que falta. Dá para dividir entre várias."
-                    font.pixelSize: 14
-                    Layout.fillWidth: true
-                }
+                    spacing: tela.baixa || Tema.estreito ? Tema.e1 : Tema.e3
                 SuperficieCartao {
                     visible: !!tela.calculo && tela.calculo.encomendas > 0
                     Layout.fillWidth: true
                     radius: Tema.raioCampo
-                    implicitHeight: linhaSinal.implicitHeight + 16
+                    implicitHeight: linhaSinal.implicitHeight + 2 * Tema.e2
                     RowLayout {
                         id: linhaSinal
-                        x: 14
-                        y: 8
-                        width: parent.width - 24
-                        spacing: 10
+                        x: Tema.e4
+                        y: Tema.e2
+                        width: parent.width - 2 * x
+                        spacing: Tema.e2
                         Nota {
                             text: "Tem encomenda. Recebeu um sinal? Digite o sinal na forma usada e deixe o resto para a entrega (fica no Receber)."
-                            font.pixelSize: 14
+                            font.pixelSize: Tema.letra.apoio.pixelSize
                             Layout.fillWidth: true
                         }
                         Botao {
                             text: "Resto na entrega"
                             tipo: "secundario"
-                            altura: 36
+                            altura: Tema.medida.aba
                             onClicked: {
                                 for (let i = 0; i < repFormas.count; i++) {
                                     const l = repFormas.itemAt(i)
-                                    if (l.forma === "crediario") {
-                                        campoParcelas.texto = "1"
-                                        l.campo.texto = ""
-                                        receber.atualizar()
-                                        l.campo.texto = receber.calc ? receber.calc.falta : ""
-                                        receber.atualizar()
-                                    }
+                                    if (l.forma === "crediario")
+                                        receber.completar(l, true)
                                 }
                             }
                         }
                     }
                 }
-                // Vale-troca (só quando há vale com saldo)
-                Linha {
-                    visible: tela.vales.length > 0
-                    spacing: 12
+                Flow {
+                    id: faixaFormas
                     Layout.fillWidth: true
+                    spacing: Tema.e2
+                    Repeater {
+                        id: botoesFormas
+                        model: tela.formas
+                        delegate: Botao {
+                            id: botaoDaForma
+                            required property int index
+                            required property var modelData
+                            readonly property var linha: repFormas.count > index ? repFormas.itemAt(index) : null
+                            text: modelData.nome + (modelData.disponivel ? "" : " · em breve")
+                            tipo: receber.formaAtiva === modelData.forma ? "principal" : "secundario"
+                            altura: Tema.medida.aba
+                            enabled: modelData.disponivel
+                            icone: !cheio && linha && linha.campo.texto !== "" ? "check" : ""
+                            Keys.onRightPressed: receber.moverForma(botaoDaForma, 1)
+                            Keys.onLeftPressed: receber.moverForma(botaoDaForma, -1)
+                            onClicked: {
+                                if (linha && receber.formaAtiva === linha.forma && linha.campo.texto === "")
+                                    receber.formaAtiva = ""
+                                else if (linha)
+                                    receber.completar(linha)
+                            }
+                        }
+                    }
                     Botao {
+                        id: botaoDoVale
                         text: "Vale-troca"
-                        tipo: "secundario"
-                        Layout.preferredWidth: 220
+                        visible: tela.vales.length > 0
+                        tipo: receber.formaAtiva === "vale" ? "principal" : "secundario"
+                        altura: Tema.medida.aba
+                        Keys.onLeftPressed: receber.moverForma(botaoDoVale, -1)
                         onClicked: receber.completarVale()
                     }
+                }
+                // Vale-troca (só quando há vale com saldo)
+                Linha {
+                    visible: tela.vales.length > 0 && (campoVale.texto !== "" || receber.formaAtiva === "vale" || tela.vales.length > 1)
+                    spacing: Tema.e3
+                    Layout.fillWidth: true
                     Selecao {
                         id: escolhaVale
                         // Revisão 33, B4: a janelinha diz o que se escolhe (antes abria com o "Escolha" genérico).
                         tituloDaEscolha: "Qual vale-troca usar"
-                        modelo: tela.vales.map(v => v.rotulo)
+                        modelo: tela.vales.map(v => Tema.sigiloTexto(v.rotulo))
                         Layout.fillWidth: true
                         onEscolhido: receber.atualizar()
                     }
                     Campo {
                         id: campoVale
+                        rotulo: "Vale-troca"
                         prefixo: "R$"
                         numerico: true
                         maximo: 14
-                        Layout.preferredWidth: 150
+                        Layout.preferredWidth: Tema.medida.janelinha / 3
                         onEditado: receber.atualizar()
                         onConfirmado: receber.seguinte(campoVale)
                     }
                 }
-                Repeater {
-                    id: repFormas
-                    model: tela.formas
-                    delegate: Linha {
-                        required property var modelData
-                        readonly property string forma: modelData.forma
-                        property alias campo: valor
-                        spacing: 12
-                        Layout.fillWidth: true
-                        Botao {
-                            text: modelData.nome + (modelData.disponivel ? "" : " · em breve")
-                            tipo: "secundario"
-                            enabled: modelData.disponivel
-                            Layout.preferredWidth: 220
-                            onClicked: receber.completar(parent)
-                        }
-                        Campo {
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: Tema.fino ? 1 : 2
+                    columnSpacing: Tema.e4
+                    rowSpacing: Tema.e2
+                    uniformCellWidths: true
+                    Repeater {
+                        id: repFormas
+                        model: tela.formas
+                        delegate: Campo {
                             id: valor
+                            required property var modelData
+                            required property int index
+                            readonly property string forma: modelData.forma
+                            readonly property var campo: valor
+                            rotulo: modelData.nome
+                            visible: texto !== "" || receber.formaAtiva === forma
                             prefixo: "R$"
                             numerico: true
                             maximo: 14
@@ -1806,8 +2212,17 @@ FocusScope {
                             Layout.fillWidth: true
                             onEditado: receber.atualizar()
                             onConfirmado: receber.seguinte(valor)
+                            entrada.onActiveFocusChanged: if (entrada.activeFocus) receber.formaAtiva = forma
+                            // Pelo teclado, Tab continua indo ao botão da próxima forma.
+                            entrada.KeyNavigation.tab: index + 1 < botoesFormas.count ? botoesFormas.itemAt(index + 1) : null
                         }
                     }
+                }
+                Nota {
+                    visible: receber.opened && !!receber.calc && receber.pagamentos().length === 1
+                    text: "Toque em outra forma para dividir o pagamento."
+                    font: Tema.letra.apoio
+                    Layout.fillWidth: true
                 }
                 // Crediário: parcelas e vencimentos
                 SuperficieCartao {
@@ -1816,17 +2231,30 @@ FocusScope {
                     visible: !!cred && cred.valor !== "0,00"
                     Layout.fillWidth: true
                     radius: Tema.raioCampo
-                    implicitHeight: colunaCred.implicitHeight + 24
+                    implicitHeight: colunaCred.implicitHeight + 2 * Tema.e3
                     ColumnLayout {
                         id: colunaCred
-                        x: 14
-                        y: 12
-                        width: parent.width - 28
-                        spacing: 8
+                        x: Tema.e4
+                        y: Tema.e3
+                        width: parent.width - 2 * x
+                        spacing: Tema.e2
+                        Chip {
+                            readonly property var credito: painelCred.cred
+                            texto: credito?.disponivel == null ? ""
+                                  : credito.excesso ? "Passa do limite em R$ " + Tema.valor(credito.excesso)
+                                  : credito.disponivel ? "Limite disponível R$ " + Tema.valor(credito.disponivel)
+                                  : "Sem limite de crédito"
+                            funcao: credito?.excesso ? "atencao" : credito?.disponivel ? "certo" : "neutro"
+                            Layout.maximumWidth: colunaCred.width
+                        }
                         RowLayout {
-                            spacing: 10
+                            spacing: Tema.e2
                             Layout.fillWidth: true
-                            Rotulo { text: "Crediário"; Layout.fillWidth: true }
+                            Rotulo {
+                                text: tela.clienteNome || "Crediário"
+                                Layout.fillWidth: true
+                                visible: !Tema.fino
+                            }
                             Pilulas {
                                 nome: "Prazo do crediário"
                                 numeroPara: campoParcelas
@@ -1846,7 +2274,7 @@ FocusScope {
                             }
                         }
                         Linha {
-                            spacing: 12
+                            spacing: Tema.e3
                             Layout.fillWidth: true
                             Campo {
                                 id: campoParcelas
@@ -1854,7 +2282,7 @@ FocusScope {
                                 sufixo: "×"
                                 numerico: true
                                 maximo: 2
-                                Layout.preferredWidth: 110
+                                Layout.preferredWidth: 2 * Tema.medida.linha
                                 onEditado: receber.atualizar()
                             }
                             Campo {
@@ -1866,8 +2294,8 @@ FocusScope {
                                 onEditado: receber.atualizar()
                             }
                         }
-                        Flow {
-                            spacing: 14
+                        ColumnLayout {
+                            spacing: Tema.e2
                             Layout.fillWidth: true
                             Repeater {
                                 model: painelCred.cred ? painelCred.cred.parcelas : []
@@ -1875,9 +2303,9 @@ FocusScope {
                                     required property var modelData
                                     text: modelData.numero + "ª  " + modelData.vencimento + "  R$ " + modelData.valor
                                     textFormat: Text.PlainText
-                                    color: Tema.tinta
+                                    color: Tema.tintaNo(palette.window)
                                     font.family: Tema.texto
-                                    font.pixelSize: 14
+                                    font.pixelSize: Tema.letra.apoio.pixelSize
                                 }
                             }
                         }
@@ -1887,12 +2315,12 @@ FocusScope {
                                 readonly property bool ehAviso: true
                                 ProtecaoAviso {}
                                 required property var modelData
-                                text: "⚠ " + modelData
+                                text: Tema.sigiloTexto(modelData)
                                 textFormat: Text.PlainText
-                                color: Tema.vermelho
+                                color: Tema.vermelhoNo(palette.window)
                                 font.family: Tema.texto
                                 font.weight: Font.DemiBold
-                                font.pixelSize: 14
+                                font.pixelSize: Tema.letra.apoio.pixelSize
                                 wrapMode: Text.WordWrap
                                 Layout.fillWidth: true
                             }
@@ -1903,10 +2331,10 @@ FocusScope {
                             visible: text !== ""
                             text: painelCred.cred ? painelCred.cred.erro : ""
                             textFormat: Text.PlainText
-                            color: Tema.vermelho
+                            color: Tema.vermelhoNo(palette.window)
                             font.family: Tema.texto
                             font.weight: Font.DemiBold
-                            font.pixelSize: 14
+                            font.pixelSize: Tema.letra.apoio.pixelSize
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true
                         }
@@ -1922,18 +2350,34 @@ FocusScope {
             }
             RowLayout {
                 Layout.fillWidth: true
-                Layout.topMargin: 6
+                Text {
+                    text: "Total informado"
+                    font: Tema.letra.corpo
+                    color: Tema.tintaNo(palette.window)
+                    Layout.fillWidth: true
+                }
+                Text {
+                    text: receber.calc?.pago ? "R$ " + receber.calc.pago : "—"
+                    textFormat: Text.PlainText
+                    font: Tema.letra.tituloCartao
+                    color: Tema.tintaNo(palette.window)
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
                 Text {
                     readonly property bool ehAviso: true
                     ProtecaoAviso { visible: parent.falta }
                     readonly property bool falta: !!receber.calc && receber.calc.falta !== "0,00"
                     text: !receber.calc ? "" : falta ? "Falta R$ " + receber.calc.falta
-                          : receber.calc.troco !== "0,00" ? "Troco R$ " + receber.calc.troco : "Valor certo"
+                          : "Troco R$ " + receber.calc.troco
                     textFormat: Text.PlainText
-                    color: falta ? Tema.vermelho : Tema.verdeEscuro
+                    color: falta ? Tema.vermelhoNo(palette.window) : Tema.verdeEscuroNo(palette.window)
                     font.family: Tema.texto
                     font.weight: Font.Bold
-                    font.pixelSize: 30
+                    font.pixelSize: Tema.letra.numero.pixelSize
+                    fontSizeMode: Text.HorizontalFit
+                    minimumPixelSize: Tema.letra.corpo.pixelSize
                     Layout.fillWidth: true
                 }
             }
@@ -1943,16 +2387,16 @@ FocusScope {
                 visible: text !== ""
                 text: [receber.avisoTotal, receber.erro].filter(t => t !== "").join("\n")
                 textFormat: Text.PlainText
-                color: Tema.vermelho
+                color: Tema.vermelhoNo(palette.window)
                 font.family: Tema.texto
                 font.weight: Font.DemiBold
-                font.pixelSize: 15
+                font.pixelSize: Tema.letra.corpo.pixelSize
                 wrapMode: Text.WordWrap
                 Layout.fillWidth: true
             }
             Linha {
                 Layout.alignment: Qt.AlignRight
-                spacing: 10
+                spacing: Tema.e2
                 Botao {
                     id: botaoConcluir
                     text: "Concluir venda"
@@ -1971,31 +2415,32 @@ FocusScope {
         soInforma: true
         // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
         titulo: tela.ultimaVenda ? "Venda " + tela.ultimaVenda.numero + " concluída" : ""
-        tamanhoTitulo: 34
-        width: Math.min(520, Tema.largura - 24)
-        padding: 32
         cor: Tema.cartao
         contentItem: ColumnLayout {
-            spacing: 12
+            spacing: Tema.e3
+            Chip { texto: "Pagamento registrado."; funcao: "certo" }
             Text {
                 visible: !!tela.ultimaVenda && tela.ultimaVenda.troco !== "0,00"
                 text: tela.ultimaVenda ? "Troco R$ " + tela.ultimaVenda.troco : ""
                 textFormat: Text.PlainText
-                color: Tema.verdeEscuro
+                color: Tema.verdeEscuroNo(palette.window)
                 font.family: Tema.texto
                 font.weight: Font.Bold
-                font.pixelSize: 44
+                font.pixelSize: Tema.medida.aba
+                Layout.fillWidth: true
+                fontSizeMode: Text.HorizontalFit
+                minimumPixelSize: Tema.letra.tituloCartao.pixelSize
             }
             Nota {
                 text: tela.ultimaVenda ? "Total R$ " + tela.ultimaVenda.total + " · " + tela.ultimaVenda.pagamentos.map(p => p.nome).join(" + ") : ""
-                font.pixelSize: 16
+                font.pixelSize: Tema.letra.corpo.pixelSize
                 Layout.fillWidth: true
             }
             Nota {
                 visible: tela.encomendasNaVenda > 0
                 text: tela.encomendasNaVenda === 1 ? "Encomenda anotada. Ela aparece em Estoque › Encomendas para pedir ao fornecedor."
                                                    : tela.encomendasNaVenda + " encomendas anotadas. Elas aparecem em Estoque › Encomendas."
-                font.pixelSize: 16
+                font.pixelSize: Tema.letra.corpo.pixelSize
                 Layout.fillWidth: true
             }
             Nota {
@@ -2003,21 +2448,23 @@ FocusScope {
                 text: !tela.ultimaVenda || tela.ultimaVenda.parcelas.length === 0 ? ""
                       : "Crediário em " + tela.ultimaVenda.parcelas.length + "× · 1ª vence " + tela.ultimaVenda.parcelas[0].vencimento
                         + ". Imprima o comprovante para o cliente assinar."
-                font.pixelSize: 16
+                font.pixelSize: Tema.letra.corpo.pixelSize
                 Layout.fillWidth: true
             }
             Linha {
                 Layout.alignment: Qt.AlignRight
-                Layout.topMargin: 8
-                spacing: 10
+                Layout.topMargin: Tema.e2
+                spacing: Tema.e2
                 Botao {
                     text: "Imprimir comprovante"
+                    icone: "impressora"
                     tipo: "secundario"
                     onClicked: tela.imprimir("venda", tela.ultimaVenda.id)
                 }
                 Botao {
                     id: botaoNova
                     text: "Nova venda"
+                    icone: "mais"
                     atalho: "Enter"
                     onClicked: concluida.close()
                 }
@@ -2032,18 +2479,22 @@ FocusScope {
         id: caixaOrcamento
         // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
         titulo: "Salvar como orçamento"
-        tamanhoTitulo: 32
-        width: Math.min(520, Tema.largura - 24)
 
         RascunhoDaTela.ComparacaoDaFicha { id: inicioOrcamento }
         readonly property bool alterado: inicioOrcamento.mudou(dados())
         function dados() {
-            return {validadeDias: String(parseInt(validade.texto) || 0), observacoes: obsOrcamento.texto}
+            return {validadeDias: validade.texto, observacoes: obsOrcamento.texto}
         }
         function abrirCom(estado) {
             if (opened && !estado)
                 return
-            validade.texto = String(tela.janela.estado.validadeOrcamento || 7)
+            if (!estado && tela.pagamentoPendente) {
+                ServicosDaTela.avisar("Confira o pagamento em Receber antes de fazer um orçamento.", "erro")
+                return
+            }
+            const loja = ServicosDaTela.estado
+            validade.erro = ""
+            validade.texto = String(loja.validadeOrcamento || 7)
             obsOrcamento.texto = ""
             inicioOrcamento.fixar(dados())
             const veio = estado || (tela.trabalhoDesativadoId !== "" ? tela.orcamentoDoRascunho : null)
@@ -2083,39 +2534,95 @@ FocusScope {
         }
 
         contentItem: ColumnLayout {
-            spacing: 14
+            spacing: tela.baixa || Tema.estreito ? Tema.e1 : Tema.e4
+            Text {
+                text: tela.clienteNome || "Balcão"
+                textFormat: Text.PlainText
+                font: Tema.letra.tituloCartao
+                color: Tema.tintaNo(palette.window)
+                wrapMode: Text.Wrap
+                Layout.fillWidth: true
+            }
             Nota {
-                text: (tela.clienteNome ? "Para " + tela.clienteNome + ". " : "Sem cliente (dá para escolher na faixa Cliente). ")
+                text: (tela.clienteNome ? "" : "Dá para escolher no quadro Cliente. ")
                       + "O orçamento não mexe no estoque; depois ele vira venda com um clique."
                 Layout.fillWidth: true
             }
-            Linha {
-                spacing: 10
+            // Em janela baixa, a data desce e dá lugar às observações ao lado do prazo.
+            GridLayout {
+                columns: 2
+                rowSpacing: tela.baixa || Tema.estreito ? Tema.e1 : Tema.e4
+                columnSpacing: Tema.e2
+                Layout.fillWidth: true
                 Campo {
                     id: validade
-                    onEditado: timerRascunhoVenda.restart()
+                    Layout.row: 0
+                    Layout.column: 0
+                    Layout.alignment: Qt.AlignTop
+                    onEditado: { erro = ""; timerRascunhoVenda.restart() }
                     rotulo: "Válido por"
                     sufixo: "dias"
                     numerico: true
                     maximo: 3
-                    Layout.preferredWidth: 140
+                    Layout.preferredWidth: 2 * Tema.medida.linhaDupla
+                    onConfirmado: obsOrcamento.focar()
+                }
+                Text {
+                    objectName: "dataDaValidade"
+                    text: {
+                        const dias = validade.texto.trim()
+                        if (!/^\d+$/.test(dias) || Number(dias) < 1 || Number(dias) > 365) return ""
+                        const ate = new Date()
+                        ate.setDate(ate.getDate() + Number(dias))
+                        return "até " + Qt.formatDate(ate, "dd/MM/yyyy")
+                    }
+                    textFormat: Text.PlainText
+                    color: Tema.tintaNo(palette.window)
+                    font: Tema.letra.corpo
+                    Layout.row: tela.baixa ? 1 : 0
+                    Layout.column: tela.baixa ? 0 : 1
+                    Layout.fillWidth: !tela.baixa
+                    Layout.alignment: Qt.AlignBottom
+                    Layout.bottomMargin: Tema.e3
+                    wrapMode: Text.Wrap
+                }
+                AreaTexto {
+                    id: obsOrcamento
+                    corretor: "orcamento_salvar"
+                    valorEnviado: d => d.observacoes
+                    onEditado: timerRascunhoVenda.restart()
+                    rotulo: "Observações"
+                    dica: "Ex.: prazo de entrega, peça sob encomenda"
+                    Layout.row: tela.baixa ? 0 : 1
+                    Layout.column: tela.baixa ? 1 : 0
+                    Layout.rowSpan: tela.baixa ? 2 : 1
+                    Layout.columnSpan: tela.baixa ? 1 : 2
+                    Layout.fillWidth: true
                 }
             }
-            AreaTexto {
-                id: obsOrcamento
-                corretor: "orcamento_salvar"
-                valorEnviado: d => d.observacoes
-                onEditado: timerRascunhoVenda.restart()
-                rotulo: "Observações"
-                dica: "Ex.: prazo de entrega, peça sob encomenda"
-                Layout.fillWidth: true
-            }
             RowLayout {
-                Layout.alignment: Qt.AlignRight
+                Layout.fillWidth: true
+                spacing: Tema.e2
+                Text {
+                    text: "Total   R$ " + (tela.calculo?.total || "0,00")
+                    textFormat: Text.PlainText
+                    font: Tema.letra.tituloCartao
+                    color: Tema.tintaNo(palette.window)
+                    wrapMode: Text.Wrap
+                    Layout.fillWidth: true
+                }
                 Botao {
                     text: "Salvar e imprimir"
-                    icone: "check"
-                    onClicked: tela.salvarOrcamento(parseInt(validade.texto) || 0, obsOrcamento.texto)
+                    icone: "impressora"
+                    onClicked: {
+                        const dias = validade.texto.trim()
+                        if (!/^\d+$/.test(dias) || Number(dias) < 1 || Number(dias) > 365) {
+                            validade.erro = "Use de 1 a 365 dias."
+                            validade.focarSempre()
+                            return
+                        }
+                        tela.salvarOrcamento(Number(dias), obsOrcamento.texto)
+                    }
                 }
             }
         }
@@ -2123,7 +2630,7 @@ FocusScope {
     }
 
     StackView.onActivated: {
-        if (janela && janela.retornandoDeF11)
+        if (ServicosDaTela.retornandoDeF11)
             return
         carregarCaixa()
         const f = Api.chamar("formas_pagamento")
@@ -2142,7 +2649,7 @@ FocusScope {
                 encomendaCaixa = r.dados.caixa || ""
                 orcamentoCarregado = ""
             } else {
-                janela.avisar(r.erro, "erro")
+                ServicosDaTela.avisar(r.erro, "erro")
             }
         }
         if (orcamentoId !== "") {
@@ -2155,7 +2662,7 @@ FocusScope {
                 descontoTotal.texto = r.dados.desconto
                 orcamentoCarregado = r.dados.orcamentoId
             } else {
-                janela.avisar(r.erro, "erro")
+                ServicosDaTela.avisar(r.erro, "erro")
             }
         }
         if (osId !== "") {
@@ -2167,12 +2674,12 @@ FocusScope {
                 clienteNome = r.dados.clienteNome
                 descontoTotal.texto = r.dados.desconto
                 osCarregada = r.dados.osId
+                descontoCombinado = r.dados.desconto || ""
                 osNumero = r.dados.numero
                 osCaixa = r.dados.caixa || ""
                 orcamentoCarregado = ""
-                encomendaCarregada = ""
             } else {
-                janela.avisar(r.erro, "erro")
+                ServicosDaTela.avisar(r.erro, "erro")
             }
         }
         if (valeId !== "") {
@@ -2190,6 +2697,8 @@ FocusScope {
         }
         if (abrindoOrigem)
             campoCliente.texto = clienteNome
+        else if (clienteNaoEncontrado !== "" && campoCliente.texto.trim() === clienteNaoEncontrado)
+            buscarCliente()
         if (abrindoOrigem && carrinho.length && !rascunhoId)
             origem.fixar(dadosDaVenda())
         recalcular()
@@ -2206,7 +2715,7 @@ FocusScope {
         }
         if (trabalhoDesativadoId !== "" && inicioGerente === "")
             inicioGerente = JSON.stringify(coletarRetrato())
-        if (!janela || !janela.retornandoDeF11)
+        if (!ServicosDaTela.retornandoDeF11)
             busca.focar()
     }
 }

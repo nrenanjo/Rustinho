@@ -78,13 +78,13 @@ pub fn caixas_conhecidos(conn: &Connection) -> Resultado<Vec<CaixaConhecido>> {
     for id in ids.into_iter().filter(|d| !d.is_empty() && *d != eu) {
         let chave = chaves.get(&id).cloned().unwrap_or_default();
         #[allow(clippy::type_complexity)]
-        let par: Option<(String, Option<i64>, Option<String>, Option<f64>, Option<String>)> = conn
+        let par: Option<(String, Option<i64>, Option<String>, Option<f64>, Option<String>, String)> = conn
             .query_row(
                 "SELECT nome, esquema, compativel_em, julianday('now') - julianday(compativel_em),
-                        strftime('%d/%m/%Y %H:%M', compativel_em, 'localtime')
+                        strftime('%d/%m/%Y %H:%M', compativel_em, 'localtime'), coalesce(recursos, '')
                    FROM sync_par WHERE dispositivo = ?1",
                 [&id],
-                |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?, l.get(4)?)),
+                |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?, l.get(4)?, l.get(5)?)),
             )
             .optional()?;
         let mut nome = par.as_ref().map(|p| p.0.clone()).unwrap_or_default();
@@ -114,11 +114,15 @@ pub fn caixas_conhecidos(conn: &Connection) -> Resultado<Vec<CaixaConhecido>> {
         let retirada: Option<Value> = config::ler(conn, &format!("{PREFIXO_RETIRADO}{id}"))?
             .filter(|v| !beta && !v.trim().is_empty())
             .map(|v| serde_json::from_str(&v).unwrap_or(json!({})));
-        let (esquema, compativel_em, dias, compativel_em_texto) = match &par {
-            Some((_, e, c, d, t)) => {
-                (*e, c.clone().unwrap_or_default(), d.map(|d| d.floor() as i64), t.clone().unwrap_or_default())
-            }
-            None => (None, String::new(), None, String::new()),
+        let (esquema, compativel_em, dias, compativel_em_texto, recursos) = match &par {
+            Some((_, e, c, d, t, r)) => (
+                *e,
+                c.clone().unwrap_or_default(),
+                d.map(|d| d.floor() as i64),
+                t.clone().unwrap_or_default(),
+                r.as_str(),
+            ),
+            None => (None, String::new(), None, String::new(), ""),
         };
         let pendencias_recebidas: i64 = conn.query_row(
             &format!(
@@ -150,20 +154,16 @@ pub fn caixas_conhecidos(conn: &Connection) -> Resultado<Vec<CaixaConhecido>> {
         } else if esquema != Some(estrutura::versao_da_estrutura() as i64) {
             // Etapa B da 0.9.20: a troca espera os dois ficarem com a mesma versão. O rascunho de OS não depende disso.
             ("compativel", texto_da_estrutura(Some(estrutura::versao_da_estrutura() as i64), esquema).to_string())
+        } else if !recursos_obrigatorios(recursos.split(',')) {
+            ("compativel", PROTOCOLO_DIFERENTE.to_string())
         } else if let Some(texto) = texto_da_espera(conn, &id)? {
             ("compativel", texto.to_string())
         } else {
             ("compativel", "Versão compatível, confirmada na última troca de dados.".to_string())
         };
         let txt = |k: &str| retirada.as_ref().and_then(|r| r[k].as_str().map(str::to_string)).unwrap_or_default();
-        let anuncia_saidas: Option<bool> = conn
-            .query_row(
-                "SELECT instr(',' || recursos || ',', ?2) > 0 FROM sync_par WHERE dispositivo = ?1",
-                [&id, &format!(",{RECURSO_SAIDAS},")],
-                |l| l.get(0),
-            )
-            .optional()?;
-        let aviso_saidas = if beta && anuncia_saidas == Some(false) && situacao != "retirado" {
+        let anuncia_saidas = recursos.split(',').any(|r| r == RECURSO_SAIDAS);
+        let aviso_saidas = if beta && par.is_some() && !anuncia_saidas && situacao != "retirado" {
             TEXTO_SAIDAS_SEM_EFEITO.to_string()
         } else {
             String::new()
@@ -272,6 +272,7 @@ pub struct Pendencia {
     pub ultimo_erro: String,
     pub criado_em: String,
     pub pode_arquivar: bool,
+    pub aviso_ao_arquivar: &'static str,
     pub arquivada_por: String,
     pub arquivada_motivo: String,
 }
@@ -360,11 +361,12 @@ fn uma_linha_por_mudanca(estados: &str, mais: &str) -> String {
 }
 
 /// O nome do que ficou guardado: o da tabela ou, numa mudança inteira (`partes` > 0), o do que ela traz.
-fn o_que_ficou(conn: &Connection, tabela: &str, op: Option<&str>, partes: i64) -> Resultado<String> {
-    Ok(match op {
-        Some(op) if partes > 0 => espera::o_que_traz(conn, op, partes)?.nome().to_string(),
-        _ => nome_da_tabela(tabela).to_string(),
-    })
+fn o_que_ficou(conn: &Connection, tabela: &str, op: Option<&str>, partes: i64) -> Resultado<(String, bool)> {
+    if let Some(op) = op.filter(|_| partes > 0) {
+        let traz = espera::o_que_traz(conn, op, partes)?;
+        return Ok((traz.nome().into(), matches!(traz, espera::Traz::Peca { ja_existe: false, .. })));
+    }
+    Ok((nome_da_tabela(tabela).into(), false))
 }
 
 /// O motivo, como a tela o diz. No banco, a parte que esperava as outras "depende de outra"; se o gerente a arquivou
@@ -461,6 +463,7 @@ pub fn pendencias_da_troca(conn: &Connection) -> Resultado<Vec<Pendencia>> {
                 o_que: String::new(),
                 texto_motivo: texto_do_motivo(&motivo).into(),
                 pode_arquivar: estado == "pendente" && lado == "recebida" && motivo != "incompativel_esquema",
+                aviso_ao_arquivar: "",
                 lado,
                 par,
                 alteracao_id: l.get(2)?,
@@ -480,13 +483,21 @@ pub fn pendencias_da_troca(conn: &Connection) -> Resultado<Vec<Pendencia>> {
         .collect::<Result<_, _>>()?;
     let mut pronta = Vec::with_capacity(lista.len());
     for (mut p, partes, op, de_antes, horas) in lista {
-        p.o_que = o_que_ficou(conn, &p.tabela, op.as_deref(), partes)?;
+        let (nome, peca_ausente) = o_que_ficou(conn, &p.tabela, op.as_deref(), partes)?;
+        p.o_que = nome;
         if p.estado == "pendente" {
             dizer_o_que_espera(&mut p);
         } else if p.estado == "arquivada_manual" && p.lado == "recebida" {
             let op = op.as_deref().filter(|_| partes > 0);
-            if let Some(mais) = espera::da_peca_arquivada(conn, &p.alteracao_id, op)? {
-                acrescentar(&mut p.detalhe, mais);
+            match espera::da_peca_arquivada(conn, &p.alteracao_id, op)? {
+                Some(espera::AvisoDaPeca::Guardada) => {
+                    acrescentar(&mut p.detalhe, espera::TEXTO_PRECOS_COM_A_ARQUIVADA);
+                }
+                Some(espera::AvisoDaPeca::Voltou(texto)) => {
+                    p.detalhe = texto.into();
+                    p.ultimo_erro.clear();
+                }
+                None => {}
             }
             if vale_nos_outros(&p.o_que) {
                 let parou = p.motivo == PAROU_NO_MEIO;
@@ -510,6 +521,41 @@ pub fn pendencias_da_troca(conn: &Connection) -> Resultado<Vec<Pendencia>> {
             p.detalhe = texto.into();
             p.ultimo_erro = String::new();
             p.pode_arquivar = true;
+        }
+        if p.pode_arquivar {
+            p.aviso_ao_arquivar = match p.o_que.as_str() {
+                espera::MUDANCA_DE_PRECOS => {
+                    "Ficam de fora os novos preços de todas as peças desta mudança, em todas as tabelas que ela inclui."
+                }
+                espera::PECA_E_PRECOS if !peca_ausente => {
+                    "A ficha continua como está. Os novos preços ficam de fora em todas as tabelas da mudança."
+                }
+                espera::PECA_E_PRECOS => {
+                    "Ficam de fora os novos preços desta peça em todas as tabelas da mudança. Se alguém salvar a \
+                     ficha em outro caixa, mesmo que só mude o preço, a peça pode voltar com os preços e o estoque."
+                }
+                "Cadastro de peça" if p.estado == "esperando" => {
+                    "Todas as partes desta mudança ficam de fora. Isso inclui os preços que ainda chegarem para esta \
+                     peça, em todas as tabelas da mudança."
+                }
+                _ if partes == 0 && p.tabela == "produto" => {
+                    let ausente = conn
+                        .prepare_cached(
+                            "SELECT 1 FROM sync_pendencia WHERE lado = 'recebida' AND par = '' AND alteracao_id = ?1
+                              AND operacao = 'gravar' AND CASE WHEN json_valid(chave) THEN
+                                  json_type(chave, '$[0]') = 'text' AND NOT EXISTS (
+                                      SELECT 1 FROM produto WHERE id = json_extract(chave, '$[0]')) END",
+                        )?
+                        .exists([&p.alteracao_id])?;
+                    if ausente {
+                        "Se alguém salvar a ficha em outro caixa, mesmo que só mude o preço, a peça pode voltar aqui."
+                    } else {
+                        "Esta mudança fica de fora. A ficha continua como está."
+                    }
+                }
+                _ if partes == 0 && p.tabela == "produto_preco" => "O novo preço não entra nesta tabela.",
+                _ => "",
+            };
         }
         pronta.push(p);
     }
@@ -599,19 +645,23 @@ pub struct PendenciaEncerrada {
 pub fn historico_da_troca(conn: &Connection, limite: i64) -> Resultado<HistoricoDaTroca> {
     let conhecidos = caixas_conhecidos(conn)?;
     let nomes: HashMap<String, String> = conhecidos.iter().map(|c| (c.dispositivo.clone(), c.nome.clone())).collect();
+    let relogio = super::ajustes::coluna_do_relogio(conn);
     let mut caixas = Vec::new();
     for c in &conhecidos {
-        let linha: Option<(String, String, String)> = conn
+        let linha: Option<(String, String, String, i64)> = conn
             .query_row(
-                "SELECT COALESCE(strftime('%d/%m/%Y %H:%M', sincronizado_em, 'localtime'), ''),
-                        COALESCE(strftime('%d/%m/%Y %H:%M', visto_em, 'localtime'), ''),
-                        erro
-                   FROM sync_par WHERE dispositivo = ?1",
+                &format!(
+                    "SELECT COALESCE(strftime('%d/%m/%Y %H:%M', sincronizado_em, 'localtime'), ''),
+                            COALESCE(strftime('%d/%m/%Y %H:%M', visto_em, 'localtime'), ''),
+                            erro, {relogio}
+                       FROM sync_par WHERE dispositivo = ?1"
+                ),
                 [&c.dispositivo],
-                |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?)),
+                |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?)),
             )
             .optional()?;
-        let (sincronizado_em, visto_em, erro) = linha.unwrap_or_default();
+        let (sincronizado_em, visto_em, erro, diferenca) = linha.unwrap_or_default();
+        let erro = super::ajustes::aviso_da_ultima_troca(&sincronizado_em, diferenca, erro);
         caixas.push(TrocaComCaixa {
             dispositivo: c.dispositivo.clone(),
             nome: c.nome.clone(),
@@ -662,7 +712,14 @@ pub fn historico_da_troca(conn: &Connection, limite: i64) -> Resultado<Historico
         .collect::<Result<_, _>>()?;
     let mut encerradas = Vec::with_capacity(lista.len());
     for (mut e, tabela, partes, op) in lista {
-        e.o_que = o_que_ficou(conn, &tabela, op.as_deref(), partes)?;
+        e.o_que = o_que_ficou(conn, &tabela, op.as_deref(), partes)?.0;
+        if e.estado == "resolvida"
+            && e.lado == "recebida"
+            && !e.arquivada_motivo.is_empty()
+            && (e.o_que == espera::PECA_E_PRECOS || tabela == "produto")
+        {
+            acrescentar(&mut e.texto_motivo, "A peça arquivada voltou. Confira os preços e o estoque em Peças.");
+        }
         encerradas.push(e);
     }
     Ok(HistoricoDaTroca { caixas, encerradas })
@@ -758,7 +815,8 @@ pub fn geracao(conn: &Connection) -> Resultado<String> {
 
 /// O maior número de alteração deste banco.
 pub(super) fn seq_maxima(conn: &Connection) -> Resultado<i64> {
-    Ok(conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM alteracao", [], |l| l.get(0))?)
+    let sql = format!("SELECT COALESCE(MAX(seq), 0) FROM alteracao WHERE {PARA_ENVIAR}");
+    Ok(conn.query_row(&sql, [], |l| l.get(0))?)
 }
 
 /// Depois de restaurar um backup neste caixa: a numeração das alterações
@@ -793,15 +851,21 @@ pub fn registrar_caixa_novo(conn: &Connection, atual: Option<&str>, nome: Option
             "Este computador não informa a própria identidade, então não dá para registrá-lo como caixa novo aqui.",
         ));
     };
+    // Conferir o nome que será gravado antes de mudar a identidade e o prefixo.
+    let nome = crate::texto::limpar(nome.unwrap_or_default());
+    let nome = nome.as_str();
+    let origem = crate::texto::limpar(&config::nome_caixa(conn)?);
+    if nome.is_empty() || nome.to_lowercase() == origem.to_lowercase() {
+        return Err(Erro::campo("nome", "Dê a este caixa um nome diferente do caixa de origem."));
+    }
+    config::validar_nome_caixa(nome)?;
     let velho = crate::faixas::dispositivo(conn)?;
     let novo = tempo::novo_id();
     // A troca de dados recomeça do zero com cada caixa (o banco continua
     // com tudo o que já tinha) e com um identificador de troca novo.
     let seq = seq_maxima(conn)?;
     config::gravar(conn, "dispositivo_id", &novo)?;
-    if let Some(n) = nome.map(str::trim).filter(|n| !n.is_empty()) {
-        config::gravar(conn, "caixa_nome", &n.chars().take(60).collect::<String>())?;
-    }
+    config::gravar(conn, "caixa_nome", nome)?;
     depois_de_restaurar(conn, seq)?;
     crate::faixas::depois_de_registrar_caixa_novo(conn, &velho, atual)?;
     Ok(novo)

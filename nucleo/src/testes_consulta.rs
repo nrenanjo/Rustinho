@@ -329,11 +329,61 @@ fn sessao_que_muda_esquece_as_consultas_pedidas() {
             let _ = tx3.send(r);
         }),
     );
+    let tx4 = tx.clone();
+    let pedido = s
+        .consultar_impressao(
+            "lista_compra",
+            "",
+            Box::new(move |r| {
+                let _ = tx4.send(r);
+            }),
+        )
+        .unwrap();
+    assert!(s.impressao_vigente(&pedido));
+    ok(&mut s, "caixa_estado", json!({}));
     ok(&mut s, "sair", json!({}));
+    assert!(!s.impressao_vigente(&pedido));
     solta.send(()).unwrap();
     assert!(rx.recv_timeout(Duration::from_millis(800)).is_err(), "nada pedido antes de sair chegou depois");
     drop(s);
     let _ = std::fs::remove_dir_all(&pasta);
+}
+
+#[test]
+fn ser05_extrato_identifica_o_cliente_so_dentro_do_pdf() {
+    let (pasta, _, mut s) = loja("extrato", 0);
+    let mut ficha = ok(&mut s, "pessoa_nova", json!({"papel":"cliente"}));
+    ficha["nome"] = json!("Cliente de teste");
+    let cliente = ok(&mut s, "pessoa_salvar", ficha);
+    let (envia, recebe) = mpsc::channel();
+    s.consultar_impressao("extrato", cliente["id"].as_str().unwrap(), Box::new(move |r| envia.send(r).unwrap()))
+        .unwrap();
+    let resposta: Value = serde_json::from_str(&recebe.recv_timeout(Duration::from_secs(10)).unwrap()).unwrap();
+    assert_eq!(resposta["ok"], true);
+    let dados = &resposta["dados"];
+    assert!(dados["html"].as_str().unwrap().contains("Cliente de teste"));
+    let arquivo = PathBuf::from(dados["caminho"].as_str().unwrap());
+    let nome = arquivo.file_name().unwrap().to_str().unwrap();
+    assert!(nome.starts_with("extrato-") && nome.ends_with(".pdf"));
+    assert!(!nome.contains("clientedeteste"));
+    drop(s);
+    std::fs::remove_dir_all(pasta).unwrap();
+}
+
+#[test]
+fn ser05_mesma_impressao_pelo_leitor_e_pela_consulta_direta() {
+    let (_pasta, _db, mut s) = loja("ser05", 2);
+    for (nome, senha) in [("Ana", "12345678"), ("Bia", "1111")] {
+        entrar(&mut s, nome, senha);
+        for tipo in ["lista_compra", "dre", "caixa", "etiquetas"] {
+            let normal = s.chamar("impressao", &json!({"tipo":tipo, "id":""}).to_string());
+            let (envia, recebe) = mpsc::channel();
+            let pedido = s.consultar_impressao(tipo, "", Box::new(move |r| envia.send(r).unwrap())).unwrap();
+            let retorno = recebe.recv_timeout(Duration::from_secs(10)).unwrap();
+            assert!(s.impressao_vigente(&pedido));
+            assert!(retorno == normal, "resposta diferente para {tipo}");
+        }
+    }
 }
 
 /// T6/T7: restaurar um backup. Enquanto o banco é trocado, a tarefa de

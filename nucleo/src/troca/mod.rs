@@ -1,6 +1,7 @@
 //! Troca de dados entre caixas: transporte, rede local, caminhos e identidade da loja.
 
 pub mod caminhos;
+pub mod fluxo;
 pub(crate) mod historia;
 pub mod juncao;
 pub mod loja;

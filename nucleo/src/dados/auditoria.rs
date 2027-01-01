@@ -113,6 +113,88 @@ pub fn recentes(conn: &Connection, limite: i64) -> Resultado<Vec<RegistroGeral>>
     Ok(linhas.collect::<Result<_, _>>()?)
 }
 
+/// Vínculo do fechamento, inclusive quando mudaram a descrição ou categoria da conta.
+pub(crate) fn comissoes_de_outros(
+    conn: &Connection,
+    apenas: Option<&str>,
+) -> Resultado<std::collections::BTreeMap<String, String>> {
+    let Some(quem) = apenas else { return Ok(Default::default()) };
+    let mut q = conn.prepare_cached(
+        "SELECT f.conta_pagar_id,c.vencimento FROM comissao_fechamento f
+        JOIN conta_pagar c ON c.id=f.conta_pagar_id WHERE f.usuario_id IS NOT ?1 AND f.usuario_id NOT IN (SELECT anterior FROM usuario_vinculo WHERE principal=?1)",
+    )?;
+    let linhas = q.query_map([quem], |l| Ok((l.get(0)?, l.get(1)?)))?;
+    Ok(linhas.collect::<Result<_, _>>()?)
+}
+
+/// O registro completo permanece no banco. O histórico do caixa filtra antes de serializar.
+pub(crate) fn recentes_para(conn: &Connection, limite: i64, apenas: Option<&str>) -> Resultado<Vec<RegistroGeral>> {
+    let mut lista = recentes(conn, limite)?;
+    let Some(eu) = apenas else { return Ok(lista) };
+    let ocultas = comissoes_de_outros(conn, Some(eu))?;
+    let antigos = conn
+        .prepare("SELECT anterior FROM usuario_vinculo WHERE principal=?1")?
+        .query_map([eu], |l| l.get::<_, String>(0))?
+        .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
+    let mut q = conn.prepare_cached(
+        "SELECT m.motivo FROM caixa_movimento m JOIN pagamento p
+        ON p.caixa_movimento_id=m.id OR (m.origem_tipo='pagamento_estornado' AND p.id=m.origem_id)
+        JOIN comissao_fechamento f ON f.conta_pagar_id=p.conta_pagar_id WHERE f.usuario_id IS NOT ?1 AND f.usuario_id NOT IN (SELECT anterior FROM usuario_vinculo WHERE principal=?1)
+        UNION SELECT m.descricao FROM movimento_conta m JOIN pagamento p
+        ON m.origem_tipo='pagamento_estornado' AND p.id=m.origem_id
+        JOIN comissao_fechamento f ON f.conta_pagar_id=p.conta_pagar_id WHERE f.usuario_id IS NOT ?1 AND f.usuario_id NOT IN (SELECT anterior FROM usuario_vinculo WHERE principal=?1)",
+    )?;
+    let motivos =
+        q.query_map([eu], |l| l.get::<_, String>(0))?.collect::<Result<std::collections::BTreeSet<_>, _>>()?;
+    lista.retain_mut(|r| {
+        if r.acao.starts_with("comissao.") {
+            return r.entidade == "usuario" && (r.entidade_id == eu || antigos.contains(&r.entidade_id));
+        }
+        if r.entidade == "conta_pagar" && ocultas.contains_key(&r.entidade_id) {
+            return false;
+        }
+        if matches!(r.acao.as_str(), "caixa.sangria" | "caixa.suprimento" | "caixa.caixa_fechado") {
+            for detalhe in &r.detalhes {
+                if let Some((_, motivo)) = detalhe.split_once(" · ") {
+                    if motivos.contains(motivo)
+                        || motivo
+                            .strip_prefix("Estorno do pagamento: ")
+                            .is_some_and(|s| motivos.contains(&format!("Pagamento: {s}")))
+                    {
+                        return false;
+                    }
+                }
+            }
+        }
+        if r.entidade == "produto" || (r.entidade == "usuario" && r.entidade_id != eu) {
+            r.detalhes.retain(|d| !d.to_lowercase().starts_with("comissão"));
+        }
+        true
+    });
+    Ok(lista)
+}
+
+/// A reserva sobrevive à restauração. Repor o registro original se ainda
+/// não estava na cópia, com os gatilhos de sincronização já ativos.
+pub(crate) fn repor_transferencias(atual: &Connection, copia: &Connection) -> Resultado<()> {
+    let mut consulta = atual.prepare(
+        "SELECT id,quando,usuario_id,dispositivo,acao,entidade,entidade_id,detalhes
+         FROM auditoria WHERE acao='fiscal.serie_transferida'",
+    )?;
+    let mut gravar = copia.prepare(
+        "INSERT INTO auditoria(id,quando,usuario_id,dispositivo,acao,entidade,entidade_id,detalhes)
+         VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING",
+    )?;
+    let mut linhas = consulta.query([])?;
+    while let Some(linha) = linhas.next()? {
+        for i in 0..8 {
+            gravar.raw_bind_parameter(i + 1, linha.get::<_, rusqlite::types::Value>(i)?)?;
+        }
+        gravar.raw_execute()?;
+    }
+    Ok(())
+}
+
 fn descrever(acao: &str) -> &'static str {
     match acao {
         "produto.criar" => "cadastrou a peça",
@@ -121,6 +203,7 @@ fn descrever(acao: &str) -> &'static str {
         "usuario.criar" => "criou o usuário",
         "pessoa.criar" => "cadastrou",
         "pessoa.alterar" => "alterou",
+        "compra.fornecedor" => "escolheu o fornecedor da compra",
         "compra.importar" => "importou o XML",
         "compra.entrada" => "deu entrada pela compra",
         "compra.lancar" => "lançou no estoque",
@@ -141,8 +224,12 @@ fn descrever(acao: &str) -> &'static str {
         "fiscal.ligar" => "ligou o uso do certificado A3 e a integração fiscal",
         "fiscal.ambiente" => "trocou o ambiente fiscal",
         "fiscal.descoberta" => "confirmou um dado fiscal tirado das notas da loja",
+        "fiscal.serie_transferida" => "transferiu uma série de notas para outro caixa",
         "fiscal.desligar" => "desligou o uso do certificado A3 e a integração fiscal",
         "usuario.alterar" => "alterou o usuário",
+        "relogio.recuo" => "registrou o recuo do relógio e suspendeu a contagem de inatividade",
+        "relogio.confirmar" => "conferiu a data e a hora do computador",
+        "usuario.senha_errada" => "autorizou uma tentativa com senha de caixa incorreta",
         "usuario.senha_fora_da_politica" => "entrou com senha fora da política",
         "receber.lancar" => "lançou dívida",
         "receber.receber" => "recebeu",
@@ -155,6 +242,7 @@ fn descrever(acao: &str) -> &'static str {
         "pagar.cancelar" => "tirou a conta",
         "pagar.pagar" => "pagou",
         "pagar.estornar" => "estornou um pagamento",
+        "pagar.conferir_estorno" => "conferiu o destino do estorno de um pagamento",
         "financeiro.conta" => "salvou a conta da loja",
         "financeiro.movimento" => "lançou movimento",
         "financeiro.transferir" => "transferiu",
@@ -171,6 +259,7 @@ fn descrever(acao: &str) -> &'static str {
         "produto.juntar_completar" => "completou a junção da peça",
         "produto.juncao_escolher" => "escolheu em qual peça a juntada fica",
         "produto.juncao_reativar" => "tirou a peça do círculo de junções",
+        "comissao.alterar" => "alterou o percentual de comissão",
         "comissao.fechar" => "fechou a comissão",
         "comissao.reabrir" => "desfez o fechamento da comissão",
         "encomenda.criar" => "anotou a encomenda",
@@ -202,6 +291,7 @@ fn descrever(acao: &str) -> &'static str {
         "caixa.suprimento" => "fez um suprimento",
         // 016 T076: o caixa da loja toda (o computador da gaveta escolhido, trocado ou desligado).
         "caixa.loja_toda" => "mudou o caixa da loja toda",
+        "loja.documentos" => "informou os dados da loja",
         "categoria.criar" => "criou a categoria",
         "categoria.alterar" => "alterou a categoria",
         "codigos.assumir" => "passou a distribuir as faixas de códigos",
@@ -221,6 +311,8 @@ fn descrever(acao: &str) -> &'static str {
         "os.situacao" => "mudou a etapa da OS",
         "os.entregar" => "entregou a OS",
         "os.cancelar" => "cancelou a OS",
+        "os.devolver_diferenca" => "registrou a devolução da diferença na ordem de serviço",
+        "os.conferir_devolucao" => "conferiu uma devolução repetida na ordem de serviço",
         "os.rascunho" => "salvou um rascunho de OS",
         "os.rascunho_excluir" => "excluiu um rascunho de OS",
         "os.alterar" => "alterou a OS",
@@ -237,6 +329,8 @@ fn descrever(acao: &str) -> &'static str {
         "produto.importar_compra" => "cadastrou peça ao importar compra",
         "produto.desfazer_provisorio" => "removeu peça provisória ao desfazer compra",
         "produto.gtin_importado" => "gravou GTIN do XML na peça",
+        "produto.retirar_fornecedor" => "retirou o código do fornecedor",
+        "produto.retirar_gtin" | "produto.retirar_barras" => "retirou códigos de barras da peça",
         "unidade.criar" => "cadastrou a unidade",
         // 016 T074 e T075: apagar uma unidade de medida e apagar uma peça.
         "unidade.apagar" => "apagou a unidade",
@@ -260,6 +354,37 @@ fn descrever(acao: &str) -> &'static str {
 #[cfg(test)]
 mod testes {
     use super::descrever;
+
+    #[test]
+    fn dad10_historico_geral_ordenado_sem_tabela_temporaria() {
+        let b = crate::banco::Banco::em_memoria().unwrap();
+        for id in ["a", "b", "c"] {
+            b.conn
+                .execute(
+                    "INSERT INTO auditoria (id, quando, dispositivo, acao, entidade_id)
+                 VALUES (?1, '2099-01-01T09:00:00Z', 'teste', 'teste', ?1)",
+                    [id],
+                )
+                .unwrap();
+        }
+        let ultimos = super::recentes(&b.conn, 2).unwrap();
+        assert_eq!((&*ultimos[0].entidade_id, &*ultimos[1].entidade_id), ("c", "b"));
+        let mut consulta = b
+            .conn
+            .prepare(
+                "EXPLAIN QUERY PLAN SELECT a.quando, a.id, a.acao, u.nome
+               FROM auditoria a LEFT JOIN usuario u ON u.id = a.usuario_id
+              ORDER BY a.quando DESC, a.id DESC LIMIT 300",
+            )
+            .unwrap();
+        let plano = consulta
+            .query_map([], |l| l.get::<_, String>(3))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+            .join(" ");
+        assert!(!plano.contains("TEMP B-TREE"), "{plano}");
+    }
 
     /// As ações que o código grava a partir de uma variável (não dá para ler do texto).
     // B-R3-1 da revisão R3 da 006: as ações da troca de dados (R9, B-N4) também vão por uma variável.

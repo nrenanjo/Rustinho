@@ -232,8 +232,13 @@ pub fn conferir(conn: &Connection, data: &str) -> Resultado<Conferencia> {
     let mut sem_cest = Vec::new();
     let mut a_definir = Vec::new();
     let mut substituto = Vec::new();
+    // A UF e a data são as mesmas só durante esta conferência. A escolha manual faz parte da chave.
+    let mut por_grupo = std::collections::BTreeMap::new();
     for (id, codigo, nome, marca, ncm, cest, csosn) in &pecas {
-        let t = tributacao(conn, &uf, cest, csosn, data)?;
+        let t = match por_grupo.entry((cest.as_str(), csosn.as_str())) {
+            std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::btree_map::Entry::Vacant(e) => e.insert(tributacao(conn, &uf, cest, csosn, data)?),
+        };
         let item = |motivo: String| PecaFiscal {
             id: id.clone(),
             codigo: codigo.clone(),
@@ -1265,7 +1270,26 @@ mod comandos {
         // R24 (DP-23): trocar o CSOSN das peças (aqui, pelo automático) é do
         // gerente; cada troca fica no registro da peça.
         p.exigir("csosn")?;
-        let tx = p.conn.transaction()?;
+        let tx = p.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let atual = fiscal::conferir(&tx, &fiscal::hoje(&tx)?)?;
+        let conferidos = d.conferidos.iter().map(|p| (&p.id, p)).collect::<std::collections::BTreeMap<_, _>>();
+        let ids = d.ids.iter().collect::<std::collections::BTreeSet<_>>();
+        if ids.is_empty()
+            || ids.len() != d.ids.len()
+            || ids.len() != d.conferidos.len()
+            || ids.len() != atual.conflitos.len()
+            || !atual.conflitos.iter().all(|p| {
+                ids.contains(&p.id)
+                    && conferidos
+                        .get(&p.id)
+                        .is_some_and(|c| c.cest == p.cest && c.csosn == p.csosn && c.sugerido == p.sugerido)
+            })
+        {
+            return Err(crate::erro::Erro::campo(
+                "conferidos",
+                "A lista ou os códigos mudaram. Confira as peças e confirme de novo.",
+            ));
+        }
         let n = fiscal::usar_automatico(&tx, p.disp, p.usuario_id, &d.ids)?;
         tx.commit()?;
         Ok(json!({ "alteradas": n, "conferencia": fiscal::conferir(p.conn, &fiscal::hoje(p.conn)?)? }))
@@ -1305,6 +1329,15 @@ mod comandos {
     #[serde(default)]
     struct Ids {
         ids: Vec<String>,
+        conferidos: Vec<Conferido>,
+    }
+
+    #[derive(Deserialize)]
+    struct Conferido {
+        id: String,
+        cest: String,
+        csosn: String,
+        sugerido: String,
     }
 
     #[derive(Deserialize, Default)]
@@ -1946,10 +1979,36 @@ mod testes {
     fn fis_p5_a_regra_futura_do_programa_nao_se_exclui() {
         let b = Banco::em_memoria().unwrap();
         let u = crate::usuarios::criar(&b.conn, &b.dispositivo, "Maria", "1234", true).unwrap();
-        // RS, pneus fora da ST a partir de 01/01/2027: futura, do programa.
-        let r = achar(&regras(&b.conn).unwrap(), "rs-pneus-sem-st").clone();
-        assert_eq!(r.situacao, "futura");
-        assert!(excluir_regra(&b.conn, &b.dispositivo, &u.id, "rs-pneus-sem-st").is_err());
+        let id = "rs-pneus-sem-st";
+        // Só o relógio desta conexão é fixo. Brasília ainda está em dezembro quando o UTC já virou o ano.
+        for (instante, fuso, local, estado) in [
+            ("2027-01-01T01:00:00Z", "-03:00", "2026-12-31 22:00:00", "futura"),
+            ("2027-01-01T01:00:00Z", "+00:00", "2027-01-01 01:00:00", "vigente"),
+            ("2027-01-01T02:59:59Z", "-03:00", "2026-12-31 23:59:59", "futura"),
+            ("2027-01-01T03:00:00Z", "-03:00", "2027-01-01 00:00:00", "vigente"),
+        ] {
+            let hora: String = b.conn.query_row("SELECT datetime(?1, ?2)", [instante, fuso], |l| l.get(0)).unwrap();
+            assert_eq!(hora, local);
+            b.conn
+                .create_scalar_function("date", 2, rusqlite::functions::FunctionFlags::SQLITE_UTF8, move |ctx| {
+                    if ctx.get::<String>(0)? != "now" || ctx.get::<String>(1)? != "localtime" {
+                        return Err(rusqlite::Error::InvalidQuery);
+                    }
+                    Ok(hora[..10].to_owned())
+                })
+                .unwrap();
+            assert_eq!(hoje(&b.conn).unwrap(), &local[..10]);
+            let lista = regras(&b.conn).unwrap();
+            let r = achar(&lista, id);
+            assert_eq!(r.vigente_de, "01/01/2027");
+            assert_eq!(r.origem, "rustinho");
+            assert_eq!(r.situacao, estado, "{local}");
+            assert_eq!(r.ja_valeu, estado == "vigente");
+            let erro = excluir_regra(&b.conn, &b.dispositivo, &u.id, id).unwrap_err();
+            let motivo = if estado == "futura" { "veio com o Rustinho" } else { "já valeu" };
+            assert!(matches!(&erro, Erro::Validacao { mensagem, .. } if mensagem.contains(motivo)), "{erro:?}");
+            assert_eq!(achar(&regras(&b.conn).unwrap(), id).situacao, estado);
+        }
     }
 
     /// O dia `dias` a partir de hoje, "dd/mm/aaaa".
